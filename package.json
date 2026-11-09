@@ -1,0 +1,34 @@
+{
+  "name": "galxai",
+  "version": "0.1.0",
+  "description": "HEAV3NS Federated Inference Fabric & Durable Execution Router under strict Joyzoning conventions.",
+  "type": "module",
+  "bin": {
+    "joy": "./bin/joy.mjs",
+    "joy-check": "./bin/joy-check.mjs",
+    "docs-check": "./bin/docs-check.mjs",
+    "joy-trinity": "./bin/joy-trinity.mjs"
+  },
+  "scripts": {
+    "audit": "node bin/joy-check.mjs .",
+    "check": "node bin/joy-check.mjs .",
+    "doctor": "node bin/joy-check.mjs . --doctor",
+    "heal": "node bin/joy-check.mjs . --heal",
+    "test": "cargo test",
+    "trinity": "node bin/joy-trinity.mjs",
+    "trinity:selftest": "node bin/joy-trinity.mjs selftest",
+    "trinity:doctor": "node bin/joy-trinity.mjs doctor",
+    "verify": "cargo test && node bin/joy-check.mjs . && node bin/joy-trinity.mjs selftest"
+  },
+  "keywords": [
+    "joyzoning",
+    "heav3ns",
+    "galxai",
+    "federated-inference",
+    "durable-execution",
+    "rust"
+  ],
+  "author": "HEAV3NS",
+  "license": "MIT"
+}
+

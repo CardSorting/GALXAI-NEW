@@ -1,0 +1,45 @@
+# GALXAI — HEAV3NS Federated Inference Fabric
+
+> Federated Inference & Durable Execution Router built on Cloudflare Edge primitives (Workers, Durable Objects, D1, Queues, R2) and aligned from GALXAI under strict Joy-Zoning v10 + DDD governance.
+
+## Start here
+- [AGENTS.md](AGENTS.md): Operational protocol, five coding rules, and 8-point self-check rubric
+- [SOUL.md](SOUL.md): Seven operating principles for coding agents
+- [VALIDATION_REPORT.md](VALIDATION_REPORT.md): Conformance evidence (100% Joyzoning PASS, 0 blocking violations)
+- [README.md](README.md): Architecture overview, quickstart, and layer map
+
+## Core rules (summary)
+- Zones: DOMAIN (src/domain), CORE (src/core, execution, federation), INFRASTRUCTURE (src/crypto.rs, ledger, providers, storage), PLUMBING (src/plumbing), UI (src/api.rs, main, tests)
+- Every file has a [LAYER: <ZONE>] header within its first 10,000 characters, matching its folder/mapping
+- Domain: zero I/O, zero infrastructure/UI imports. Plumbing: stateless, imports no other zone. UI: never imports infrastructure
+- Relative imports: at most 3 "../". No runtime import cycles. Core depends on I<Name> traits in src/domain/interfaces/
+
+## Commands
+- Audit: `node bin/joy-check.mjs .` (exit 0 pass, 1 violations)
+- Native test suite: `cargo test`
+- Full verify: `npm run verify` (or `cargo test && node bin/joy-check.mjs .`)
+- Doctor report: `node bin/joy-check.mjs . --doctor`
+
+## Specifications & Workflows
+- [spec/00-CANONICAL-MODEL.md](spec/00-CANONICAL-MODEL.md)
+- [spec/01-SYNTAX-AND-HEADERS.md](spec/01-SYNTAX-AND-HEADERS.md)
+- [spec/02-DEPENDENCY-AND-COMPOSITION-RULES.md](spec/02-DEPENDENCY-AND-COMPOSITION-RULES.md)
+- [spec/03-METRICS-AND-FORENSICS.md](spec/03-METRICS-AND-FORENSICS.md)
+- [spec/04-ENFORCEMENT-AND-LENIENCY.md](spec/04-ENFORCEMENT-AND-LENIENCY.md)
+- [spec/05-PORTABLE-SUBSTRATE-TRINITY.md](spec/05-PORTABLE-SUBSTRATE-TRINITY.md)
+- [workflows/01-TRIAD-AUDIT-PLANNING.md](workflows/01-TRIAD-AUDIT-PLANNING.md)
+- [workflows/02-TACTICAL-REFACTORING-SOPS.md](workflows/02-TACTICAL-REFACTORING-SOPS.md)
+- [workflows/03-ADOPTING-IN-EXISTING-PROJECTS.md](workflows/03-ADOPTING-IN-EXISTING-PROJECTS.md)
+- [workflows/04-EXECUTION-ERGONOMICS-JOYRIDE.md](workflows/04-EXECUTION-ERGONOMICS-JOYRIDE.md)
+- [workflows/05-PORTABLE-SPIDER-AND-BROCCOLIDB.md](workflows/05-PORTABLE-SPIDER-AND-BROCCOLIDB.md)
+
+## Documentation Suite (Diátaxis)
+- [docs/README.md](docs/README.md): Master documentation portal
+- [docs/CONSTITUTION.md](docs/CONSTITUTION.md): Sovereign Constitution
+- [docs/PROJECT_MAP.md](docs/PROJECT_MAP.md): 1-to-1 map of zones, files, and contracts
+- [docs/knowledgebase/README.md](docs/knowledgebase/README.md): Knowledgebase (KB-01..05)
+- [docs/wiki/README.md](docs/wiki/README.md): Engineering wiki
+- [docs/adr/README.md](docs/adr/README.md): Architecture Decision Records (ADR-0001..0006)
+- [docs/playbooks/README.md](docs/playbooks/README.md): Operational playbooks (PB-001..005)
+- [docs/post-mortems/README.md](docs/post-mortems/README.md): SRE postmortems (PM-001..005)
+

@@ -100,9 +100,15 @@ pub fn parse_layer_tag(content: &str) -> Option<ArchitecturalLayer> {
 /// Determines the geographical layer of a file path based on Joy-Zoning conventions.
 pub fn get_path_layer(file_path: &str) -> ArchitecturalLayer {
     let normalized = file_path.replace('\\', "/");
-    if normalized.contains("src/domain/") || normalized.ends_with("/src/domain.rs") {
+    if normalized.contains("src/domain/")
+        || normalized.starts_with("spec/")
+        || normalized.ends_with("/src/domain.rs")
+    {
         ArchitecturalLayer::Domain
-    } else if normalized.contains("src/core/") || normalized.ends_with("/src/core.rs") {
+    } else if normalized.contains("src/core/")
+        || normalized.starts_with("workflows/")
+        || normalized.ends_with("/src/core.rs")
+    {
         ArchitecturalLayer::Core
     } else if normalized.contains("src/infrastructure/")
         || normalized.ends_with("/src/infrastructure.rs")
@@ -205,7 +211,9 @@ pub fn validate_joy_zoning(file_path: &str, content: &str) -> JoyZoningValidatio
         // Check geographic alignment for files inside zoned directories
         let normalized = file_path.replace('\\', "/");
         let is_zoned_dir = normalized.contains("src/domain/")
+            || normalized.starts_with("spec/")
             || normalized.contains("src/core/")
+            || normalized.starts_with("workflows/")
             || normalized.contains("src/infrastructure/")
             || normalized.contains("src/plumbing/")
             || normalized.contains("src/ui/");
@@ -218,70 +226,74 @@ pub fn validate_joy_zoning(file_path: &str, content: &str) -> JoyZoningValidatio
         }
     }
 
-    // 2. Validate unidirectional layering constraints
-    for (line_no, imported_layer, seg) in extract_crate_imported_layers(content) {
-        if let Err(msg) = effective_layer.can_import(imported_layer) {
-            errors.push(format!("{file_name}:{line_no}: {msg} (imported crate::{seg})"));
-        }
-    }
+    let is_rust = file_path.ends_with(".rs");
 
-    // 3. Validate forbidden I/O or synchronization primitives in Domain layer
-    if effective_layer == ArchitecturalLayer::Domain {
-        let forbidden = [
-            "tokio::",
-            "axum::",
-            "std::fs::",
-            "std::net::",
-            "RwLock",
-            "Mutex",
-            "broadcast::",
-        ];
+    if is_rust {
+        // 2. Validate unidirectional layering constraints
+        for (line_no, imported_layer, seg) in extract_crate_imported_layers(content) {
+            if let Err(msg) = effective_layer.can_import(imported_layer) {
+                errors.push(format!("{file_name}:{line_no}: {msg} (imported crate::{seg})"));
+            }
+        }
+
+        // 3. Validate forbidden I/O or synchronization primitives in Domain layer
+        if effective_layer == ArchitecturalLayer::Domain {
+            let forbidden = [
+                "tokio::",
+                "axum::",
+                "std::fs::",
+                "std::net::",
+                "RwLock",
+                "Mutex",
+                "broadcast::",
+            ];
+            for (idx, line) in content.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                for term in forbidden {
+                    if trimmed.contains(term) {
+                        errors.push(format!(
+                            "{file_name}:{}: Architectural Violation: Forbidden I/O or lock primitive '{term}' in Domain layer.",
+                            idx + 1
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 4. Validate Domain file bloat (smell check if > 500 lines and > 3 structs/enums)
+        if effective_layer == ArchitecturalLayer::Domain {
+            let total_lines = content.lines().count();
+            let type_count = content
+                .lines()
+                .filter(|l| {
+                    let t = l.trim();
+                    t.starts_with("pub struct ") || t.starts_with("pub enum ")
+                })
+                .count();
+            if total_lines > 500 && type_count > 3 {
+                errors.push(format!(
+                    "{file_name}: Multiple domain aggregates/types ({type_count}) in a large file ({total_lines} lines) — split into bounded sub-modules."
+                ));
+            }
+        }
+
+        // 5. Check for unguarded `.read().unwrap()` or `.write().unwrap()` lock poison hazards
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim();
             if trimmed.starts_with("//") {
                 continue;
             }
-            for term in forbidden {
-                if trimmed.contains(term) {
-                    errors.push(format!(
-                        "{file_name}:{}: Architectural Violation: Forbidden I/O or lock primitive '{term}' in Domain layer.",
-                        idx + 1
-                    ));
-                }
+            let lock_read = ["read", "()", ".", "unwrap", "()"].concat();
+            let lock_write = ["write", "()", ".", "unwrap", "()"].concat();
+            if trimmed.contains(&lock_read) || trimmed.contains(&lock_write) {
+                errors.push(format!(
+                    "{file_name}:{}: Reliability Smell — raw RwLock unwrap detected; use SharedState for poison resilience.",
+                    idx + 1
+                ));
             }
-        }
-    }
-
-    // 4. Validate Domain file bloat (smell check if > 500 lines and > 3 structs/enums)
-    if effective_layer == ArchitecturalLayer::Domain {
-        let total_lines = content.lines().count();
-        let type_count = content
-            .lines()
-            .filter(|l| {
-                let t = l.trim();
-                t.starts_with("pub struct ") || t.starts_with("pub enum ")
-            })
-            .count();
-        if total_lines > 500 && type_count > 3 {
-            errors.push(format!(
-                "{file_name}: Multiple domain aggregates/types ({type_count}) in a large file ({total_lines} lines) — split into bounded sub-modules."
-            ));
-        }
-    }
-
-    // 5. Check for unguarded `.read().unwrap()` or `.write().unwrap()` lock poison hazards
-    for (idx, line) in content.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        let lock_read = ["read", "()", ".", "unwrap", "()"].concat();
-        let lock_write = ["write", "()", ".", "unwrap", "()"].concat();
-        if trimmed.contains(&lock_read) || trimmed.contains(&lock_write) {
-            errors.push(format!(
-                "{file_name}:{}: Reliability Smell — raw RwLock unwrap detected; use SharedState for poison resilience.",
-                idx + 1
-            ));
         }
     }
 

@@ -10,6 +10,8 @@ pub mod plumbing;
 pub mod providers;
 pub mod storage;
 
+pub use self::api::*;
+
 use crypto::CredentialVault;
 use execution::{DispatchQueue, HeavensFabric, StreamHubDO};
 use federation::{FederationRouter, ShardRegistry};

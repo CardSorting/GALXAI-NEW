@@ -1,0 +1,92 @@
+// [LAYER: DOMAIN]
+//! Formal Contractual Sovereignty traits for infrastructure adapters.
+//! Following HEAV3NS-JOY conventions: Every infrastructure capability consumed by Core
+//! is bound to a formal `I<ClassName>` contract in `src/domain/interfaces/`.
+
+use chrono::{DateTime, Utc};
+
+use crate::domain::types::{
+    EncryptedCredential, ExecutionRun, FabricError, ProviderKind, ResultManifest, Shard,
+    WorkloadPool,
+};
+
+/// Formal contract for tenant credential encryption and key derivation.
+pub trait ICredentialVault {
+    fn encrypt_credential(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+        revision: u32,
+        plaintext_api_key: &str,
+    ) -> Result<EncryptedCredential, FabricError>;
+    fn decrypt_credential(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+        cred: &EncryptedCredential,
+    ) -> Result<String, FabricError>;
+}
+
+/// Formal contract for D1 system of record, run lifecycle, and transactional outbox.
+pub trait ID1Ledger {
+    fn register_tenant_token(&self, tenant_id: &str, token: &str);
+    fn authenticate_token(&self, token: &str) -> Result<String, FabricError>;
+    fn upsert_shard(&self, shard: Shard) -> Result<(), FabricError>;
+    fn get_shard_for_tenant(&self, tenant_id: &str, shard_id: &str) -> Result<Shard, FabricError>;
+    fn list_shards_for_tenant(&self, tenant_id: &str) -> Vec<Shard>;
+    fn upsert_pool(&self, pool: WorkloadPool) -> Result<(), FabricError>;
+    fn get_pool_for_tenant(&self, tenant_id: &str, pool_id: &str) -> Result<WorkloadPool, FabricError>;
+    fn list_pools_for_tenant(&self, tenant_id: &str) -> Vec<WorkloadPool>;
+    fn get_run_for_tenant(&self, tenant_id: &str, run_id: &str) -> Result<ExecutionRun, FabricError>;
+    fn list_runs_for_tenant(&self, tenant_id: &str) -> Vec<ExecutionRun>;
+}
+
+/// Formal contract for R2 immutable object storage, event segments, and ResultManifest durability.
+pub trait IR2ObjectStore {
+    fn put_bytes(&self, key: &str, data: Vec<u8>);
+    fn put_if_absent(&self, key: &str, data: Vec<u8>) -> bool;
+    fn get_bytes(&self, key: &str) -> Result<Vec<u8>, FabricError>;
+    fn load_manifest(&self, tenant_id: &str, run_id: &str) -> Result<ResultManifest, FabricError>;
+}
+
+/// Formal contract for inference provider requests.
+pub trait IProviderRequest {
+    fn model_name(&self) -> &str;
+    fn is_streaming(&self) -> bool;
+}
+
+/// Formal contract for provider adapter dispatch and fault simulation.
+pub trait IProviderAdapterRegistry {
+    fn clear_faults(&self);
+}
+
+/// Formal contract for tenant BYOK shard access and availability.
+pub trait IShard {
+    fn shard_id(&self) -> &str;
+    fn tenant_id(&self) -> &str;
+    fn provider(&self) -> ProviderKind;
+    fn max_concurrency(&self) -> usize;
+    fn is_available_at(&self, now: DateTime<Utc>) -> bool;
+    fn has_capacity(&self) -> bool;
+}
+
+impl IShard for Shard {
+    fn shard_id(&self) -> &str {
+        &self.shard_id
+    }
+    fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+    fn provider(&self) -> ProviderKind {
+        self.provider
+    }
+    fn max_concurrency(&self) -> usize {
+        self.max_concurrency
+    }
+    fn is_available_at(&self, now: DateTime<Utc>) -> bool {
+        Shard::is_available_at(self, now)
+    }
+    fn has_capacity(&self) -> bool {
+        Shard::has_capacity(self)
+    }
+}

@@ -1,0 +1,16 @@
+# Rust build artifacts
+/target/
+
+# Node
+node_modules/
+
+# Joy state & cache
+.joy-state/
+.joy-lock
+.broccolidb/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.bak
+

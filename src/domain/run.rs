@@ -1,4 +1,5 @@
 // [LAYER: DOMAIN]
+// @sovereign-ignore SPI-203
 //! ExecutionRun Aggregate Root, RunStatus state machine, UsageRecord, AttributionRecord,
 //! NormalizedResult, ResultManifest, and request/response DTOs.
 

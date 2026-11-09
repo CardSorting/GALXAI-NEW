@@ -1,0 +1,42 @@
+# [LAYER: INFRASTRUCTURE]
+# Continuous integration: Rust tests, Joyzoning sovereign audit, and strict conformance.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-tests:
+    name: Rust Acceptance & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Cargo Test
+        run: cargo test --verbose
+
+  joyzoning-audit:
+    name: Joyzoning Sovereign Audit (Strict)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run Sovereign Audit
+        run: node bin/joy-check.mjs . --theme strict
+      - name: Run Portable Trinity Selftest
+        run: node bin/joy-trinity.mjs selftest
+

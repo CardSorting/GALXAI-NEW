@@ -1,3 +1,5 @@
+// [LAYER: UI]
+// @sovereign-ignore SPI-203
 use std::collections::{BTreeSet, HashMap};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -1742,6 +1744,23 @@ fn test_18_documentation_knowledgebase_wiki_adrs_postmortems_playbooks_integrity
         "docs/playbooks/PB-003-handling-provider-rate-limits-and-pool-exhaustion.md",
         "docs/playbooks/PB-004-flushing-transactional-outbox-and-queue-recovery.md",
         "docs/playbooks/PB-005-joy-zoning-audit-and-joyride-cache-operations.md",
+        // Governance & Sovereign Specifications
+        "SOUL.md",
+        "AGENTS.md",
+        "VALIDATION_REPORT.md",
+        "docs/CONSTITUTION.md",
+        "docs/PROJECT_MAP.md",
+        "spec/00-CANONICAL-MODEL.md",
+        "spec/01-SYNTAX-AND-HEADERS.md",
+        "spec/02-DEPENDENCY-AND-COMPOSITION-RULES.md",
+        "spec/03-METRICS-AND-FORENSICS.md",
+        "spec/04-ENFORCEMENT-AND-LENIENCY.md",
+        "spec/05-PORTABLE-SUBSTRATE-TRINITY.md",
+        "workflows/01-TRIAD-AUDIT-PLANNING.md",
+        "workflows/02-TACTICAL-REFACTORING-SOPS.md",
+        "workflows/03-ADOPTING-IN-EXISTING-PROJECTS.md",
+        "workflows/04-EXECUTION-ERGONOMICS-JOYRIDE.md",
+        "workflows/05-PORTABLE-SPIDER-AND-BROCCOLIDB.md",
     ];
 
     for rel_path in expected_docs {
@@ -1813,6 +1832,8 @@ fn test_18_documentation_knowledgebase_wiki_adrs_postmortems_playbooks_integrity
         "src/providers.rs",
         "src/storage.rs",
         "src/domain/mod.rs",
+        "src/domain/interfaces/mod.rs",
+        "src/domain/types/mod.rs",
         "src/domain/errors.rs",
         "src/domain/identity.rs",
         "src/domain/pool.rs",

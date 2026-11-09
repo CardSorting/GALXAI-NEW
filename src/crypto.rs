@@ -6,7 +6,8 @@ use aes_gcm::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::domain::{EncryptedCredential, FabricError};
+use crate::domain::interfaces::ICredentialVault;
+use crate::domain::types::{EncryptedCredential, FabricError};
 
 #[derive(Clone)]
 pub struct CredentialVault {
@@ -124,6 +125,27 @@ impl CredentialVault {
 
         String::from_utf8(plaintext)
             .map_err(|e| FabricError::EncryptionError(format!("utf8 decode failed: {e}")))
+    }
+}
+
+impl ICredentialVault for CredentialVault {
+    fn encrypt_credential(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+        revision: u32,
+        plaintext_api_key: &str,
+    ) -> Result<EncryptedCredential, FabricError> {
+        self.encrypt(tenant_id, shard_id, revision, plaintext_api_key)
+    }
+
+    fn decrypt_credential(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+        cred: &EncryptedCredential,
+    ) -> Result<String, FabricError> {
+        self.decrypt(tenant_id, shard_id, cred)
     }
 }
 

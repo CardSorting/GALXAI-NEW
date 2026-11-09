@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use chrono::Utc;
 
 use crate::crypto::sha256_hex;
-use crate::domain::{
+use crate::domain::interfaces::IR2ObjectStore;
+use crate::domain::types::{
     ChatMessage, FabricError, NormalizedResult, ProviderKind, ResultManifest, RunEvent,
     RunStatus, UsageRecord,
 };
@@ -208,6 +209,24 @@ impl R2ObjectStore {
             });
         }
         Ok(manifest)
+    }
+}
+
+impl IR2ObjectStore for R2ObjectStore {
+    fn put_bytes(&self, key: &str, data: Vec<u8>) {
+        R2ObjectStore::put_bytes(self, key, data);
+    }
+
+    fn put_if_absent(&self, key: &str, data: Vec<u8>) -> bool {
+        R2ObjectStore::put_if_absent(self, key, data)
+    }
+
+    fn get_bytes(&self, key: &str) -> Result<Vec<u8>, FabricError> {
+        R2ObjectStore::get_bytes(self, key)
+    }
+
+    fn load_manifest(&self, tenant_id: &str, run_id: &str) -> Result<ResultManifest, FabricError> {
+        R2ObjectStore::load_manifest(self, tenant_id, run_id)
     }
 }
 

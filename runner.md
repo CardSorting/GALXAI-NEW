@@ -1,3 +1,5 @@
+<!-- [LAYER: UI] -->
+
 Okay. This is the distinction we need to get absolutely right.
 
 The execution plane is not complete when HEAV3NS successfully sends a request to an inference provider. It's complete when the user receives a usable, attributable, persisted result.

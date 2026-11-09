@@ -1,11 +1,45 @@
 {
+  "$schema": "https://heav3ns-joy.local/schemas/spider.spec.json",
   "project": "galxai",
   "architecture": "Joy-Zoning v10 + DDD",
+  "description": "HEAV3NS Federated Inference Fabric & Durable Execution Router under strict Joyzoning conventions.",
+  "layers": {
+    "domain": [
+      "src/domain",
+      "spec"
+    ],
+    "core": [
+      "src/core",
+      "src/execution.rs",
+      "src/federation.rs",
+      "src/lib.rs",
+      "workflows"
+    ],
+    "infrastructure": [
+      "src/infrastructure",
+      "src/crypto.rs",
+      "src/ledger.rs",
+      "src/providers.rs",
+      "src/storage.rs",
+      "configs"
+    ],
+    "plumbing": [
+      "src/plumbing",
+      "src/utils"
+    ],
+    "ui": [
+      "src/ui",
+      "src/api.rs",
+      "src/main.rs",
+      "bin",
+      "tests"
+    ]
+  },
   "resources": {
     "domain": {
       "path": "src/domain",
       "domain": "domain",
-      "description": "Pure DDD Aggregates, Entities, Value Objects, Specifications, and Domain Events"
+      "description": "Pure DDD Aggregates, Entities, Value Objects, Specifications, Domain Events, and Formal Interfaces"
     },
     "core": {
       "path": "src/core",
@@ -27,6 +61,14 @@
       "domain": "ui",
       "description": "Axum HTTP Gateway, SSE Event Delivery, and Diagnostic/Management Endpoints"
     }
-  }
+  },
+  "compositionRoots": [
+    "src/main.rs",
+    "src/lib.rs",
+    "tests/acceptance.rs",
+    "bin/joy.mjs",
+    "bin/joy-check.mjs",
+    "bin/docs-check.mjs",
+    "bin/joy-trinity.mjs"
+  ]
 }
-

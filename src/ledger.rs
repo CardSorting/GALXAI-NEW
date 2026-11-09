@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::domain::{
+use crate::domain::interfaces::ID1Ledger;
+use crate::domain::types::{
     AttributionRecord, Capability, ExecutionRun, FabricError, OutboxDispatchEntry, ProviderKind,
     RunStatus, Shard, UsageRecord, WorkloadPool,
 };
@@ -476,6 +477,48 @@ impl D1Ledger {
             .filter(|a| a.tenant_id == tenant_id)
             .cloned()
             .collect()
+    }
+}
+
+impl ID1Ledger for D1Ledger {
+    fn register_tenant_token(&self, tenant_id: &str, token: &str) {
+        D1Ledger::register_tenant_token(self, tenant_id, token);
+    }
+
+    fn authenticate_token(&self, token: &str) -> Result<String, FabricError> {
+        D1Ledger::authenticate_token(self, token)
+    }
+
+    fn upsert_shard(&self, shard: Shard) -> Result<(), FabricError> {
+        D1Ledger::upsert_shard(self, shard)
+    }
+
+    fn get_shard_for_tenant(&self, tenant_id: &str, shard_id: &str) -> Result<Shard, FabricError> {
+        D1Ledger::get_shard_for_tenant(self, tenant_id, shard_id)
+    }
+
+    fn list_shards_for_tenant(&self, tenant_id: &str) -> Vec<Shard> {
+        D1Ledger::list_shards_for_tenant(self, tenant_id)
+    }
+
+    fn upsert_pool(&self, pool: WorkloadPool) -> Result<(), FabricError> {
+        D1Ledger::upsert_pool(self, pool)
+    }
+
+    fn get_pool_for_tenant(&self, tenant_id: &str, pool_id: &str) -> Result<WorkloadPool, FabricError> {
+        D1Ledger::get_pool_for_tenant(self, tenant_id, pool_id)
+    }
+
+    fn list_pools_for_tenant(&self, tenant_id: &str) -> Vec<WorkloadPool> {
+        D1Ledger::list_pools_for_tenant(self, tenant_id)
+    }
+
+    fn get_run_for_tenant(&self, tenant_id: &str, run_id: &str) -> Result<ExecutionRun, FabricError> {
+        D1Ledger::get_run_for_tenant(self, tenant_id, run_id)
+    }
+
+    fn list_runs_for_tenant(&self, tenant_id: &str) -> Vec<ExecutionRun> {
+        D1Ledger::list_runs_for_tenant(self, tenant_id)
     }
 }
 

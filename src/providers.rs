@@ -1,7 +1,8 @@
 // [LAYER: INFRASTRUCTURE]
 use std::collections::HashMap;
 
-use crate::domain::{ChatMessage, FabricError, ProviderKind, UsageRecord};
+use crate::domain::interfaces::{IProviderAdapterRegistry, IProviderRequest};
+use crate::domain::types::{ChatMessage, FabricError, ProviderKind, UsageRecord};
 use crate::plumbing::sync::SharedState;
 
 #[derive(Debug, Clone)]
@@ -143,6 +144,23 @@ impl ProviderAdapterRegistry {
                 total_tokens: prompt_tokens + completion_tokens,
             },
         })
+    }
+}
+
+impl IProviderRequest for ProviderRequest {
+    fn model_name(&self) -> &str {
+        &self.model
+    }
+
+    fn is_streaming(&self) -> bool {
+        self.stream
+    }
+}
+
+impl IProviderAdapterRegistry for ProviderAdapterRegistry {
+    fn clear_faults(&self) {
+        let mut guard = self.faults_by_shard_or_key.write();
+        guard.clear();
     }
 }
 
