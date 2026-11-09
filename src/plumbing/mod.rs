@@ -1,0 +1,10 @@
+// [LAYER: PLUMBING]
+//! Pure, stateless utilities, poison-resilient synchronization primitives, cryptographic helpers,
+//! and Joy-Zoning v10 architectural boundary linters.
+//!
+//! Plumbing modules have zero dependencies on Domain, Core, Infrastructure, or UI layers.
+
+pub mod crypto;
+pub mod joy_zoning;
+pub mod sync;
+

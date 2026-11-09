@@ -1,0 +1,295 @@
+// [LAYER: UI]
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde_json::json;
+
+use crate::domain::{
+    FabricError, PoolRegistrationRequest, RunSubmissionRequest, ShardRegistrationRequest,
+    WorkloadPool,
+};
+use crate::execution::HeavensFabric;
+
+pub fn build_router(fabric: HeavensFabric) -> Router {
+    Router::new()
+        .route(
+            "/v1/shards",
+            post(register_shard_handler).get(list_shards_handler),
+        )
+        .route(
+            "/v1/pools",
+            post(register_pool_handler).get(list_pools_handler),
+        )
+        .route("/v1/runs", post(submit_run_handler).get(list_runs_handler))
+        .route("/v1/runs/:run_id", get(get_run_status_handler))
+        .route("/v1/runs/:run_id/events", get(get_run_events_handler))
+        .route("/v1/runs/:run_id/result", get(get_run_result_handler))
+        .route("/v1/runs/:run_id/manifest", get(get_run_manifest_handler))
+        .route("/v1/usage", get(get_tenant_usage_handler))
+        .with_state(fabric)
+}
+
+fn extract_tenant(headers: &HeaderMap, fabric: &HeavensFabric) -> Result<String, FabricError> {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(FabricError::Unauthorized)?;
+    let token = auth
+        .strip_prefix("Bearer ")
+        .or_else(|| auth.strip_prefix("bearer "))
+        .ok_or(FabricError::Unauthorized)?;
+    fabric.ledger.authenticate_token(token.trim())
+}
+
+fn map_error(err: FabricError) -> Response {
+    let (status, code) = match &err {
+        FabricError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+        FabricError::CrossTenantAccess { .. } => (StatusCode::FORBIDDEN, "cross_tenant_forbidden"),
+        FabricError::ShardNotFound(_)
+        | FabricError::PoolNotFound(_)
+        | FabricError::RunNotFound(_)
+        | FabricError::ArtifactNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
+        FabricError::UnsupportedCapability { .. } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_capability",
+        ),
+        FabricError::NoAvailableCapacity { .. } => {
+            (StatusCode::SERVICE_UNAVAILABLE, "no_available_capacity")
+        }
+        FabricError::DuplicateExecutionClaim { .. } => (StatusCode::CONFLICT, "duplicate_claim"),
+        FabricError::InvalidStateTransition { .. } => (StatusCode::CONFLICT, "invalid_transition"),
+        FabricError::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+        FabricError::ProviderError { rate_limited, .. } => {
+            if *rate_limited {
+                (StatusCode::TOO_MANY_REQUESTS, "provider_rate_limited")
+            } else {
+                (StatusCode::BAD_GATEWAY, "provider_error")
+            }
+        }
+        FabricError::EncryptionError(_) => (StatusCode::INTERNAL_SERVER_ERROR, "encryption_error"),
+    };
+
+    (
+        status,
+        Json(json!({
+            "error": {
+                "code": code,
+                "message": err.to_string(),
+            }
+        })),
+    )
+        .into_response()
+}
+
+async fn register_shard_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Json(req): Json<ShardRegistrationRequest>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    match fabric.shard_registry.register_shard(
+        &tenant_id,
+        &req.shard_id,
+        req.provider,
+        &req.api_key,
+        req.max_concurrency,
+        req.model_evidence,
+        req.provider_config,
+    ) {
+        Ok(shard) => (StatusCode::CREATED, Json(shard)).into_response(),
+        Err(e) => map_error(e),
+    }
+}
+
+async fn list_shards_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let shards = fabric.ledger.list_shards_for_tenant(&tenant_id);
+    (StatusCode::OK, Json(shards)).into_response()
+}
+
+async fn register_pool_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Json(req): Json<PoolRegistrationRequest>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let pool = WorkloadPool {
+        pool_id: req.pool_id,
+        tenant_id,
+        name: req.name,
+        required_capabilities: req.required_capabilities,
+        supported_models: req.supported_models,
+        shard_ids: req.shard_ids,
+        policy: req.policy,
+        max_pool_concurrency: req.max_pool_concurrency,
+    };
+
+    match fabric.router.register_pool(pool.clone()) {
+        Ok(_) => (StatusCode::CREATED, Json(pool)).into_response(),
+        Err(e) => map_error(e),
+    }
+}
+
+async fn list_pools_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let pools = fabric.ledger.list_pools_for_tenant(&tenant_id);
+    (StatusCode::OK, Json(pools)).into_response()
+}
+
+async fn list_runs_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let runs = fabric.ledger.list_runs_for_tenant(&tenant_id);
+    (StatusCode::OK, Json(runs)).into_response()
+}
+
+async fn submit_run_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Json(req): Json<RunSubmissionRequest>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let idempotency_key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    match fabric.submit_run(&tenant_id, idempotency_key, req) {
+        Ok(resp) => (StatusCode::ACCEPTED, Json(resp)).into_response(),
+        Err(e) => map_error(e),
+    }
+}
+
+async fn get_run_status_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Path(run_id): Path<String>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    match fabric.ledger.get_run_for_tenant(&tenant_id, &run_id) {
+        Ok(run) => (StatusCode::OK, Json(run)).into_response(),
+        Err(e) => map_error(e),
+    }
+}
+
+async fn get_run_events_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Path(run_id): Path<String>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+
+    match fabric.replay_events(&tenant_id, &run_id, last_event_id) {
+        Ok(events) => {
+            let mut sse_body = String::new();
+            for ev in events {
+                let data_str = serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".to_string());
+                sse_body.push_str(&format!(
+                    "id: {}\nevent: {}\ndata: {}\n\n",
+                    ev.id, ev.event, data_str
+                ));
+            }
+            (
+                StatusCode::OK,
+                [("content-type", "text/event-stream")],
+                sse_body,
+            )
+                .into_response()
+        }
+        Err(e) => map_error(e),
+    }
+}
+
+async fn get_run_result_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Path(run_id): Path<String>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    match fabric.retrieve_result(&tenant_id, &run_id) {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => map_error(e),
+    }
+}
+
+async fn get_run_manifest_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Path(run_id): Path<String>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    match fabric.r2.load_manifest(&tenant_id, &run_id) {
+        Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
+        Err(e) => map_error(e),
+    }
+}
+
+async fn get_tenant_usage_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let usage = fabric.ledger.list_attributions_for_tenant(&tenant_id);
+    (StatusCode::OK, Json(usage)).into_response()
+}
+

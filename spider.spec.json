@@ -1,0 +1,32 @@
+{
+  "project": "galxai",
+  "architecture": "Joy-Zoning v10 + DDD",
+  "resources": {
+    "domain": {
+      "path": "src/domain",
+      "domain": "domain",
+      "description": "Pure DDD Aggregates, Entities, Value Objects, Specifications, and Domain Events"
+    },
+    "core": {
+      "path": "src/core",
+      "domain": "core",
+      "description": "Application Orchestration, Federation Routing, JoyRide Execution Cache, and Spider Structural Radar"
+    },
+    "infrastructure": {
+      "path": "src/infrastructure",
+      "domain": "infrastructure",
+      "description": "D1 Ledger, R2 Object Store, Provider Adapters, and Stream/Queue Substrates"
+    },
+    "plumbing": {
+      "path": "src/plumbing",
+      "domain": "plumbing",
+      "description": "Stateless Cryptography, Sync Primitives, and Joy-Zoning Linter Utilities"
+    },
+    "ui": {
+      "path": "src/ui",
+      "domain": "ui",
+      "description": "Axum HTTP Gateway, SSE Event Delivery, and Diagnostic/Management Endpoints"
+    }
+  }
+}
+

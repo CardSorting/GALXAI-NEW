@@ -1,0 +1,73 @@
+<!-- [LAYER: CORE] -->
+
+# KB-05: JoyRide Execution Cache & Joy-Zoning v10 Governance
+
+## 1. Joy-Zoning v10 Architectural Sovereignty (`src/plumbing/joy_zoning.rs`)
+
+`galxai` enforces the **Joy-Zoning v10 + DDD** architectural governance specification configured in [`spider.spec.json`](file:///Users/bozoegg/Desktop/GALXAI/spider.spec.json) and [`stability.config.json`](file:///Users/bozoegg/Desktop/GALXAI/stability.config.json).
+
+### 1.1 The Five-Layer Taxonomy
+
+| Layer | Tag | Allowed Crate Dependencies | Max I/O Entropy | Max Complexity | Purpose |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| **Plumbing** | `[LAYER: PLUMBING]` | None (leaf layer) | `0.0` | `500` | Stateless cryptography (`AesGcmVault`), `SharedState<T>`, Joy-Zoning linter |
+| **Domain** | `[LAYER: DOMAIN]` | `Plumbing`, `Domain` | `0.0` | `5000` | Pure DDD Aggregates, Value Objects, `Specification<T>`, `FabricDomainEvent` |
+| **Core** | `[LAYER: CORE]` | `Plumbing`, `Domain`, `Core`, `Infrastructure` | `0.0` | `3000` | Application orchestration, `FederationRouter`, `JoyRide` cache |
+| **Infrastructure** | `[LAYER: INFRASTRUCTURE]` | `Plumbing`, `Domain`, `Core`, `Infrastructure` | `1.0` | `10000` | `D1Ledger`, `R2ObjectStore`, `ProviderAdapterRegistry`, queues |
+| **UI** | `[LAYER: UI]` | All layers (`Plumbing`, `Domain`, `Core`, `Infrastructure`, `UI`) | `1.0` | `15000` | Axum HTTP Gateway (`src/api.rs`), SSE formatting, status mapping |
+
+### 1.2 Automated Smell & Boundary Checks (`validate_joy_zoning`)
+
+[`validate_joy_zoning`](file:///Users/bozoegg/Desktop/GALXAI/src/plumbing/joy_zoning.rs#L188-L295) validates source files against five rules:
+1. **Mandatory Header Tag**: Every zoned file must declare `// [LAYER: TYPE]` (or `<!-- [LAYER: TYPE] -->` for Markdown) within the first 10,000 characters.
+2. **Principle of Geographic Alignment (PGA)**: Files inside `src/domain/`, `src/core/`, `src/infrastructure/`, `src/plumbing/`, or `src/ui/` must have a `[LAYER: ...]` tag matching their directory path.
+3. **Unidirectional Dependency Enforcement**: `ArchitecturalLayer::can_import` blocks upward imports (e.g., `Plumbing` importing `Domain`, `Domain` importing `Infrastructure`/`Core`/`Ui`, or `Core`/`Infrastructure` importing `Ui`).
+4. **Pure Domain Enforcement**: Rejects any use of `tokio::`, `axum::`, `std::fs::`, `std::net::`, `RwLock`, `Mutex`, or `broadcast::` inside `[LAYER: DOMAIN]` files, and flags domain files exceeding 500 lines with >3 public types.
+5. **Lock Poison Smell Detection**: Flags unguarded `RwLock` read/write `.unwrap()` calls in favor of [`SharedState<T>`](file:///Users/bozoegg/Desktop/GALXAI/src/plumbing/sync.rs#L16-L19).
+
+---
+
+## 2. Poison-Resilient Synchronization (`src/plumbing/sync.rs`)
+
+In multi-tenant concurrent servers, unguarded `std::sync::RwLock` `.unwrap()` calls create a fatal availability hazard: if one thread panics while holding a write lock, the lock becomes permanently poisoned and panics every subsequent tenant request.
+
+[`SharedState<T>`](file:///Users/bozoegg/Desktop/GALXAI/src/plumbing/sync.rs#L16-L70) wraps `Arc<RwLock<T>>` with an atomic `poison_recoveries: Arc<AtomicU64>` counter:
+- On `Err(poisoned)`, it increments `poison_recoveries` (`Ordering::Relaxed`) and recovers the inner guard via `poisoned.into_inner()`.
+- Operators and health endpoints can inspect [`SharedState::poison_recovery_count()`](file:///Users/bozoegg/Desktop/GALXAI/src/plumbing/sync.rs#L67-L69) to detect thread panics without suffering a cross-tenant outage.
+
+---
+
+## 3. JoyRide Execution Cache (`src/core/joyride/`)
+
+**JoyRide** is an in-process, bounded hot-execution cache substrate designed for active execution paths, verification reuse, and workspace indexing.
+
+### 3.1 Cache Kinds & Default Budgets ([`JoyRideBudgetConfig`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/types.rs#L222-L251))
+
+| `JoyRideCacheKind` | Eviction Rank | Default Budget | Purpose |
+| :--- | :---: | :---: | :--- |
+| `HotExecution` | `0` (evicted first) | `4 MiB` | Short-lived hot execution state (`run-hot`) |
+| `ScratchArtifact` | `1` | `8 MiB` | Ephemeral task scratch artifacts (`scratch-artifact`) |
+| `TaskLocal` | `2` | `8 MiB` | Task-scoped intermediate state |
+| `Verification` | `3` | `8 MiB` | Deterministic test/build verification results (`verification`) |
+| `WorkspaceIndex` | `4` (retained longest) | `12 MiB` | Structural workspace and capability indexes |
+
+Global defaults in `JoyRideBudgetConfig::default()`:
+- `max_total_bytes`: `32 MiB`
+- `max_entry_bytes`: `512 KiB`
+- `max_per_task_bytes`: `8 MiB`
+- `max_artifact_count`: `128`
+- `emergency_target_ratio`: `0.35`
+
+### 3.2 Deterministic Canonical Fingerprinting ([`src/core/joyride/keys.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/keys.rs))
+
+[`create_joyride_fingerprint`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/keys.rs#L19-L24) recursively canonicalizes any `serde::Serialize` value by sorting all JSON object keys lexicographically (`canonicalize_json`) before computing its `SHA-256` hex digest.
+
+Specialized key builders include:
+- [`create_run_hot_cache_key(tenant_id, run_id, artifact)`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/keys.rs#L118-L127) -> `joyride:run-hot:<sha256>`
+- [`create_command_result_cache_key(command, cwd, environment_fingerprint)`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/keys.rs#L59-L72) -> `joyride:command-result:<sha256>`
+- [`create_verification_cache_key(...)`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/keys.rs#L74-L97) -> `joyride:verification:<sha256>`
+- [`create_scratch_artifact_cache_key(...)`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/keys.rs#L99-L116) -> `joyride:scratch-artifact:<sha256>`
+
+### 3.3 Bounded Output Summarization ([`src/core/joyride/summaries.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/summaries.rs))
+
+To prevent massive command or model outputs from exhausting hot memory, [`summarize_joyride_command_output(output, max_chars)`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/summaries.rs#L15-L54) preserves the first **65%** (`head_len`) and last **35%** (`tail_len`) of characters when `char_count > max_chars`, inserting a `[JoyRide summary truncated N chars]` marker and recording both `original_bytes` and `summary_bytes`.
