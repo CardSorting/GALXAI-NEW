@@ -75,6 +75,78 @@ impl R2ObjectStore {
         Ok(bytes)
     }
 
+    /// Check if a CAS blob exists for the tenant without loading the entire payload into memory.
+    pub fn cas_blob_exists(&self, tenant_id: &str, hash_hex: &str) -> bool {
+        if !Self::is_valid_sha256_hex(hash_hex) {
+            return false;
+        }
+        let key = Self::cas_key(tenant_id, hash_hex);
+        self.objects.read().contains_key(&key)
+    }
+
+    /// Checks if a CAS blob is actively referenced by any run manifest belonging to the tenant.
+    pub fn is_cas_blob_referenced(&self, tenant_id: &str, hash_hex: &str) -> bool {
+        let hash_lower = hash_hex.to_ascii_lowercase();
+        let prefix = format!("tenants/{tenant_id}/runs/");
+        let guard = self.objects.read();
+        for (k, v) in guard.iter() {
+            if k.starts_with(&prefix) && k.ends_with("/manifest.json") {
+                if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(v) {
+                    if manifest.input_checksum_sha256.eq_ignore_ascii_case(&hash_lower)
+                        || manifest.result_checksum_sha256.eq_ignore_ascii_case(&hash_lower)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Safely delete a CAS blob from the tenant namespace.
+    /// Rejects deletion with BadRequest if the blob is actively referenced by a run manifest.
+    pub fn delete_cas_blob(&self, tenant_id: &str, hash_hex: &str) -> Result<bool, FabricError> {
+        if !Self::is_valid_sha256_hex(hash_hex) {
+            return Err(FabricError::BadRequest(format!(
+                "invalid CAS SHA-256 hash format: {hash_hex}"
+            )));
+        }
+        if self.is_cas_blob_referenced(tenant_id, hash_hex) {
+            return Err(FabricError::BadRequest(format!(
+                "cannot delete CAS blob '{hash_hex}': actively referenced by tenant run manifest"
+            )));
+        }
+        let key = Self::cas_key(tenant_id, hash_hex);
+        let mut guard = self.objects.write();
+        Ok(guard.remove(&key).is_some())
+    }
+
+    /// Garbage collection: scans and deletes unreferenced CAS blobs for the given tenant.
+    /// Referenced blobs are safely retained.
+    pub fn garbage_collect_cas_blobs(&self, tenant_id: &str) -> Result<Vec<String>, FabricError> {
+        let prefix = format!("tenants/{tenant_id}/cas/");
+        let candidate_hashes: Vec<String> = {
+            let guard = self.objects.read();
+            guard
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .filter_map(|k| k.strip_prefix(&prefix).map(|s| s.to_string()))
+                .collect()
+        };
+
+        let mut deleted = Vec::new();
+        for hash in candidate_hashes {
+            if !self.is_cas_blob_referenced(tenant_id, &hash) {
+                let key = Self::cas_key(tenant_id, &hash);
+                let mut guard = self.objects.write();
+                if guard.remove(&key).is_some() {
+                    deleted.push(hash);
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     pub fn put_bytes(&self, key: &str, data: Vec<u8>) {
         let mut guard = self.objects.write();
         guard.insert(key.to_string(), data);
@@ -276,6 +348,22 @@ impl IR2ObjectStore for R2ObjectStore {
 
     fn get_cas_blob(&self, tenant_id: &str, expected_hash: &str) -> Result<Vec<u8>, FabricError> {
         R2ObjectStore::get_cas_blob(self, tenant_id, expected_hash)
+    }
+
+    fn cas_blob_exists(&self, tenant_id: &str, hash_hex: &str) -> bool {
+        R2ObjectStore::cas_blob_exists(self, tenant_id, hash_hex)
+    }
+
+    fn is_cas_blob_referenced(&self, tenant_id: &str, hash_hex: &str) -> bool {
+        R2ObjectStore::is_cas_blob_referenced(self, tenant_id, hash_hex)
+    }
+
+    fn delete_cas_blob(&self, tenant_id: &str, hash_hex: &str) -> Result<bool, FabricError> {
+        R2ObjectStore::delete_cas_blob(self, tenant_id, hash_hex)
+    }
+
+    fn garbage_collect_cas_blobs(&self, tenant_id: &str) -> Result<Vec<String>, FabricError> {
+        R2ObjectStore::garbage_collect_cas_blobs(self, tenant_id)
     }
 }
 

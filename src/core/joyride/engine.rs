@@ -105,7 +105,10 @@ impl JoyRideEngine {
     ) -> Option<JoyRideCacheEntry> {
         if let Some(entry) = guard.entries.remove(key) {
             if let Some(ref handler) = entry.cleanup_handler {
-                handler(&entry);
+                // Safeguard against user cleanup panics poisoning the JoyRide cache state
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handler(&entry);
+                }));
             }
             if is_eviction {
                 guard.eviction_count += 1;
@@ -183,59 +186,7 @@ impl JoyRideEngine {
 
         // 3. 11-point fingerprint validation
         if let Some(vf) = maybe_validation {
-            let mut failed = false;
-            if let Some(ref w_fp) = vf.workspace_fingerprint {
-                if !entry.workspace_fingerprint.is_empty() && &entry.workspace_fingerprint != w_fp {
-                    failed = true;
-                }
-            }
-            if let Some(gen) = vf.generation {
-                if entry.generation > 0 && entry.generation != gen {
-                    failed = true;
-                }
-            }
-            if let Some(ref dep_fp) = vf.dependency_fingerprint {
-                if let Some(ref e_dep) = entry.dependency_fingerprint {
-                    if e_dep != dep_fp {
-                        failed = true;
-                    }
-                }
-            }
-            if let Some(ref lock_fp) = vf.lockfile_fingerprint {
-                if let Some(ref e_lock) = entry.lockfile_fingerprint {
-                    if e_lock != lock_fp {
-                        failed = true;
-                    }
-                }
-            }
-            if let Some(ref git) = vf.git_head {
-                if let Some(ref e_git) = entry.git_head {
-                    if e_git != git {
-                        failed = true;
-                    }
-                }
-            }
-            if let Some(ref env) = vf.environment_fingerprint {
-                if let Some(ref e_env) = entry.environment_fingerprint {
-                    if e_env != env {
-                        failed = true;
-                    }
-                }
-            }
-            if let Some(ref rf_hashes) = vf.relevant_file_hashes {
-                if let Some(ref e_hashes) = entry.relevant_file_hashes {
-                    for (file, expected_hash) in rf_hashes {
-                        if let Some(actual_hash) = e_hashes.get(file) {
-                            if actual_hash != expected_hash {
-                                failed = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if failed {
+            if !crate::core::joyride::explain::validate_fingerprint(entry, vf) {
                 entry.stale_reason = Some(JoyRideInvalidationReason::ValidationFailed);
                 guard.cache_validation_failure_count += 1;
                 guard.stale_reuse_prevention_count += 1;
@@ -493,16 +444,7 @@ impl JoyRideEngine {
 
         let count = keys_to_remove.len();
         for k in keys_to_remove {
-            if let Some(entry) = guard.entries.remove(&k) {
-                if let Some(ref handler) = entry.cleanup_handler {
-                    handler(&entry);
-                }
-                if entry.cache_kind == JoyRideCacheKind::TaskLocal {
-                    guard.task_cleanup_count += 1;
-                } else if entry.cache_kind == JoyRideCacheKind::ScratchArtifact {
-                    guard.scratch_cleanup_count += 1;
-                }
-            }
+            Self::remove_and_cleanup(&mut guard, &k, true);
         }
 
         guard.stale_invalidation_count += count as u64;
@@ -754,12 +696,14 @@ impl JoyRideEngine {
         crate::core::joyride::stats::compute_joyride_stats(&guard.entries, &counters, now)
     }
 
-    /// Flush the entire cache.
+    /// Flush the entire cache, safely catching any user cleanup panics to avoid mutex poisoning.
     pub fn clear(&self) {
         let mut guard = self.state.write();
         for (_, entry) in guard.entries.drain() {
             if let Some(ref handler) = entry.cleanup_handler {
-                handler(&entry);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handler(&entry);
+                }));
             }
         }
     }

@@ -42,7 +42,7 @@ impl TokenCompressionService {
         if char_count == 0 {
             0
         } else {
-            (char_count + 3) / 4
+            char_count.div_ceil(4)
         }
     }
 
@@ -167,8 +167,8 @@ impl TokenCompressionService {
         }
 
         let bytes_saved = original_bytes.saturating_sub(optimized_bytes);
-        let original_tokens = (original_bytes + 3) / 4;
-        let optimized_tokens = (optimized_bytes + 3) / 4;
+        let original_tokens = original_bytes.div_ceil(4);
+        let optimized_tokens = optimized_bytes.div_ceil(4);
         let tokens_saved = original_tokens.saturating_sub(optimized_tokens);
         let compression_ratio = if original_bytes > 0 {
             optimized_bytes as f64 / original_bytes as f64

@@ -740,7 +740,7 @@ impl HeavensFabric {
                 let out = match self.execute_provider_call(tenant_id, run_id, &pool_id, &shard_id, &lease_id, &provider_req) {
                     Ok(o) => o,
                     Err(e) => {
-                        self.single_flight.fail(tenant_id, &work_key.key, e.clone());
+                        self.single_flight.fail_leader(tenant_id, &work_key.key, run_id, e.clone());
                         guard.mark_completed();
                         return Err(e);
                     }
@@ -779,6 +779,10 @@ impl HeavensFabric {
                 return Err(other_err);
             }
             FlightJoinResult::BypassOrFailed(None) => {
+                {
+                    let mut m = self.efficiency_metrics.write();
+                    m.single_flight_bypassed += 1;
+                }
                 let out = self.execute_provider_call(tenant_id, run_id, &pool_id, &shard_id, &lease_id, &provider_req)?;
                 (out, None)
             }
@@ -892,11 +896,11 @@ impl HeavensFabric {
                 };
                 let _ = self.joyride.set(&work_key.key, val, meta);
             }
-            self.single_flight.complete(tenant_id, &work_key.key, &normalized_result);
+            self.single_flight.complete_leader(tenant_id, &work_key.key, run_id, &normalized_result);
         } else {
             // Execution unsafe for reuse (e.g. side-effecting tool calls or empty output).
             // Notify waiting requests to bypass and execute independently using their reserved leases!
-            self.single_flight.bypass(tenant_id, &work_key.key);
+            self.single_flight.bypass_leader(tenant_id, &work_key.key, run_id);
         }
         if let Some(mut g) = leader_guard {
             g.mark_completed();
@@ -1007,22 +1011,73 @@ impl HeavensFabric {
         recovered_result: Option<NormalizedResult>,
     ) -> Result<ExecutionRun, FabricError> {
         let run = self.ledger.get_run_for_tenant(tenant_id, run_id)?;
+
+        // 1. Validate recovered result boundaries prior to state mutation
+        if let Some(ref res) = recovered_result {
+            if res.tenant_id != tenant_id {
+                return Err(FabricError::CrossTenantAccess {
+                    expected: tenant_id.to_string(),
+                    actual: res.tenant_id.clone(),
+                });
+            }
+            if res.run_id != run_id {
+                return Err(FabricError::BadRequest(format!(
+                    "recovered result run_id '{}' does not match run '{}'",
+                    res.run_id, run_id
+                )));
+            }
+            if run.model != res.model {
+                return Err(FabricError::BadRequest(format!(
+                    "recovered result model '{}' does not match run model '{}'",
+                    res.model, run.model
+                )));
+            }
+        }
+
+        // 2. Idempotent Settlement: already settled terminal runs cannot be mutated
+        if run.status == RunStatus::Succeeded || run.status == RunStatus::Delivered {
+            return Ok(run);
+        }
+        if run.status == RunStatus::Failed {
+            if recovered_result.is_some() {
+                // Late provider response cannot overwrite an authoritative terminal failure
+                return Err(FabricError::InvalidStateTransition {
+                    from: RunStatus::Failed,
+                    to: RunStatus::Reconciling,
+                });
+            }
+            return Ok(run);
+        }
+
         if run.status != RunStatus::Unknown {
             return Err(FabricError::InvalidStateTransition {
                 from: run.status,
                 to: RunStatus::Reconciling,
             });
         }
+
+        // 3. Transition to Reconciling
         self.ledger
             .transition_run_status(tenant_id, run_id, RunStatus::Reconciling, None)?;
 
         if let Some(res) = recovered_result {
-            let existing_events = self.r2.list_event_segments(tenant_id, run_id, None)?;
+            let existing_events = match self.r2.list_event_segments(tenant_id, run_id, None) {
+                Ok(evs) => evs,
+                Err(e) => {
+                    let _ = self.ledger.transition_run_status(
+                        tenant_id,
+                        run_id,
+                        RunStatus::Unknown,
+                        Some(format!("reconciliation list events failure: {e}")),
+                    );
+                    return Err(e);
+                }
+            };
             let seg_keys: Vec<String> = existing_events
                 .iter()
                 .map(|e| R2ObjectStore::event_segment_key(tenant_id, run_id, e.id))
                 .collect();
-            let manifest = self.r2.store_result_and_manifest(
+            let manifest = match self.r2.store_result_and_manifest(
                 tenant_id,
                 run_id,
                 res.provider,
@@ -1031,10 +1086,32 @@ impl HeavensFabric {
                 seg_keys,
                 res.usage.clone(),
                 RunStatus::Succeeded,
-            )?;
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = self.ledger.transition_run_status(
+                        tenant_id,
+                        run_id,
+                        RunStatus::Unknown,
+                        Some(format!("reconciliation storage failure: {e}")),
+                    );
+                    return Err(e);
+                }
+            };
             let manifest_key = R2ObjectStore::manifest_key(tenant_id, run_id);
-            let settled = self.ledger
-                .commit_terminal_success(tenant_id, run_id, manifest_key, manifest.usage)?;
+            let settled = match self.ledger
+                .commit_terminal_success(tenant_id, run_id, manifest_key, manifest.usage) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = self.ledger.transition_run_status(
+                        tenant_id,
+                        run_id,
+                        RunStatus::Unknown,
+                        Some(format!("reconciliation ledger commit failure: {e}")),
+                    );
+                    return Err(e);
+                }
+            };
 
             // If the recovered execution is safe for reuse, admit into JoyRide execution cache
             if ExecutionIdentityV1::is_result_safe_for_reuse(&res) {
@@ -1075,6 +1152,11 @@ impl HeavensFabric {
                     };
                     let _ = self.joyride.set(&work_key.key, val, meta);
                 }
+            }
+
+            {
+                let mut m = self.efficiency_metrics.write();
+                m.storage_operations_avoided += 1;
             }
 
             Ok(settled)

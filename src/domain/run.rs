@@ -114,6 +114,10 @@ pub struct InfrastructureEfficiencyMetrics {
     pub estimated_cost_cents_avoided: f64,
     pub measured_latency_avoided_ms: u64,
     pub single_flight_coalesced: u64,
+    #[serde(default)]
+    pub single_flight_bypassed: u64,
+    #[serde(default)]
+    pub storage_operations_avoided: u64,
 }
 
 /// ExecutionRun Aggregate Root owning the lifecycle from admission through result delivery.

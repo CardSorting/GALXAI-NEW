@@ -49,6 +49,10 @@ pub trait IR2ObjectStore {
     fn load_manifest(&self, tenant_id: &str, run_id: &str) -> Result<ResultManifest, FabricError>;
     fn put_cas_blob(&self, tenant_id: &str, data: Vec<u8>) -> (String, String);
     fn get_cas_blob(&self, tenant_id: &str, expected_hash: &str) -> Result<Vec<u8>, FabricError>;
+    fn cas_blob_exists(&self, tenant_id: &str, hash_hex: &str) -> bool;
+    fn is_cas_blob_referenced(&self, tenant_id: &str, hash_hex: &str) -> bool;
+    fn delete_cas_blob(&self, tenant_id: &str, hash_hex: &str) -> Result<bool, FabricError>;
+    fn garbage_collect_cas_blobs(&self, tenant_id: &str) -> Result<Vec<String>, FabricError>;
 }
 
 /// Formal contract for inference provider requests.

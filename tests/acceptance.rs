@@ -1941,9 +1941,11 @@ fn test_19_joyride_engine_budget_pressure_lru_and_invalidation() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    let mut budget = JoyRideBudgetConfig::default();
-    budget.max_total_bytes = 1000; // Small budget for testing eviction
-    budget.max_entry_bytes = 400;
+    let budget = JoyRideBudgetConfig {
+        max_total_bytes: 1000, // Small budget for testing eviction
+        max_entry_bytes: 400,
+        ..Default::default()
+    };
 
     let engine = JoyRideEngine::new(budget);
 
@@ -2092,8 +2094,10 @@ fn test_19_joyride_engine_budget_pressure_lru_and_invalidation() {
     assert!(engine.get("joyride:verify:1", None).is_some());
 
     // 5. 11-point fingerprint validation (workspace fingerprint drift marks stale)
-    let mut vf_mismatch = JoyRideValidationFingerprint::default();
-    vf_mismatch.workspace_fingerprint = Some("ws_different_hash".to_string());
+    let vf_mismatch = JoyRideValidationFingerprint {
+        workspace_fingerprint: Some("ws_different_hash".to_string()),
+        ..Default::default()
+    };
     assert!(engine.get("joyride:ws:1", Some(&vf_mismatch)).is_none());
 
     // 6. Explicit Invalidation by Target
@@ -2645,7 +2649,7 @@ fn test_27_content_addressable_storage_deduplication_and_integrity_verification(
         Err(FabricError::BadRequest(msg)) => {
             assert!(msg.contains("CAS integrity verification failed"));
         }
-        other => panic!("expected CAS integrity verification error, got {:?}", other),
+        other => panic!("expected CAS integrity verification error, got {other:?}"),
     }
 }
 
@@ -2806,7 +2810,7 @@ fn test_30_concurrent_single_flight_coordination_and_zero_duplicate_leader() {
                     waiters.fetch_add(1, Ordering::SeqCst);
                 }
                 FlightJoinResult::BypassOrFailed(err) => {
-                    panic!("Unexpected bypass or failure for thread {i}: {:?}", err);
+                    panic!("Unexpected bypass or failure for thread {i}: {err:?}");
                 }
             }
         }));
@@ -2936,10 +2940,12 @@ fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
     };
 
     // Configure budget: 1000 bytes max per task, 300 max artifact, 2000 max total bytes
-    let mut budget = JoyRideBudgetConfig::default();
-    budget.max_per_task_bytes = 1000;
-    budget.max_artifact_bytes = 300;
-    budget.max_total_bytes = 2_000;
+    let budget = JoyRideBudgetConfig {
+        max_per_task_bytes: 1000,
+        max_artifact_bytes: 300,
+        max_total_bytes: 2_000,
+        ..Default::default()
+    };
     let engine = JoyRideEngine::new(budget);
 
     // 1. Oversized scratch artifact rejection (> max_artifact_bytes)
@@ -3891,6 +3897,1350 @@ fn test_42_reconciled_unknown_run_admitted_to_joyride_cache_and_empty_prompt_rej
     assert!(metrics.operations_avoided >= 1, "Cache hit must record operation avoided");
     assert!(metrics.tokens_saved >= 45, "Cache hit must record tokens saved");
 }
+
+// 43. Single-Flight Obsolete Leader Replacement & Late Completion Race Resilience
+#[test]
+fn test_43_single_flight_obsolete_leader_replacement_and_late_completion_race() {
+    use std::time::Duration;
+    use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+
+    let coordinator = SingleFlightCoordinator::new();
+
+    // 1. Leader 1 enters flight
+    let join1 = coordinator.enter_or_wait_with_stale_threshold(
+        "tenant_A",
+        "key_competing",
+        "run_leader_1",
+        Duration::from_secs(5),
+        Duration::from_millis(30),
+    );
+    let guard1 = match join1 {
+        FlightJoinResult::Leader(g) => g,
+        _ => panic!("Expected leader 1"),
+    };
+
+    // 2. Waiter 1 enters and waits for Leader 1
+    let coord_clone = coordinator.clone();
+    let waiter_1_handle = std::thread::spawn(move || {
+        coord_clone.enter_or_wait_with_stale_threshold(
+            "tenant_A",
+            "key_competing",
+            "run_waiter_1",
+            Duration::from_secs(5),
+            Duration::from_millis(30),
+        )
+    });
+
+    std::thread::sleep(Duration::from_millis(15));
+    assert_eq!(coordinator.waiters_count("tenant_A", "key_competing"), 1);
+
+    // 3. Stale threshold (30ms) elapses while Leader 1 is slow
+    std::thread::sleep(Duration::from_millis(35));
+
+    // 4. Leader 2 enters and triggers stale eviction of Leader 1
+    let join2 = coordinator.enter_or_wait_with_stale_threshold(
+        "tenant_A",
+        "key_competing",
+        "run_leader_2",
+        Duration::from_secs(5),
+        Duration::from_millis(30),
+    );
+    let guard2 = match join2 {
+        FlightJoinResult::Leader(g) => g,
+        _ => panic!("Expected leader 2"),
+    };
+
+    // Waiter 1 must have been awakened with Bypass!
+    let w1_res = waiter_1_handle.join().unwrap();
+    assert!(matches!(w1_res, FlightJoinResult::BypassOrFailed(None)));
+
+    // 5. Waiter 2 enters and waits for Leader 2
+    let coord_clone2 = coordinator.clone();
+    let waiter_2_handle = std::thread::spawn(move || {
+        coord_clone2.enter_or_wait_with_stale_threshold(
+            "tenant_A",
+            "key_competing",
+            "run_waiter_2",
+            Duration::from_secs(5),
+            Duration::from_millis(30),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(15));
+    assert_eq!(coordinator.waiters_count("tenant_A", "key_competing"), 1);
+    assert_eq!(coordinator.in_flight_leader("tenant_A", "key_competing"), Some("run_leader_2".to_string()));
+
+    // 6. Obsolete Leader 1 now completes late!
+    let dummy_res_1 = NormalizedResult {
+        run_id: "run_leader_1".to_string(),
+        tenant_id: "tenant_A".to_string(),
+        provider: ProviderKind::OpenAI,
+        model: "gpt-4o".to_string(),
+        shard_id: "shard_1".to_string(),
+        output_text: "Obsolete result from leader 1".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord::default(),
+        completed_at: Utc::now(),
+    };
+    guard1.complete(&dummy_res_1);
+
+    // CRITICAL: Leader 1's late completion MUST NOT remove Leader 2 from flights or complete Waiter 2!
+    assert_eq!(coordinator.in_flight_leader("tenant_A", "key_competing"), Some("run_leader_2".to_string()));
+    assert_eq!(coordinator.waiters_count("tenant_A", "key_competing"), 1);
+
+    // 7. Leader 2 completes successfully with its authoritative result
+    let dummy_res_2 = NormalizedResult {
+        run_id: "run_leader_2".to_string(),
+        tenant_id: "tenant_A".to_string(),
+        provider: ProviderKind::OpenAI,
+        model: "gpt-4o".to_string(),
+        shard_id: "shard_2".to_string(),
+        output_text: "Authoritative result from leader 2".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord::default(),
+        completed_at: Utc::now(),
+    };
+    guard2.complete(&dummy_res_2);
+
+    let w2_res = waiter_2_handle.join().unwrap();
+    match w2_res {
+        FlightJoinResult::WaitSuccess(res) => {
+            assert_eq!(res.output_text, "Authoritative result from leader 2");
+            assert_eq!(res.run_id, "run_leader_2");
+        }
+        _ => panic!("Expected WaitSuccess for waiter 2"),
+    }
+
+    assert_eq!(coordinator.active_flights_count(), 0);
+}
+
+// 44. Single-Flight Coordinator Shutdown & Condvar Absolute Deadlines
+#[test]
+fn test_44_single_flight_coordinator_shutdown_and_condvar_absolute_deadlines() {
+    use std::time::Duration;
+    use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+
+    let coordinator = SingleFlightCoordinator::new();
+
+    // 1. Leader enters flight
+    let join_lead = coordinator.enter_or_wait("tenant_A", "key_shutdown", "run_shutdown_leader", Duration::from_secs(10));
+    let _guard = match join_lead {
+        FlightJoinResult::Leader(g) => g,
+        _ => panic!("Expected leader"),
+    };
+
+    // 2. Launch 4 concurrent waiters
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let coord_clone = coordinator.clone();
+        handles.push(std::thread::spawn(move || {
+            coord_clone.enter_or_wait(
+                "tenant_A",
+                "key_shutdown",
+                &format!("run_shutdown_waiter_{i}"),
+                Duration::from_secs(10),
+            )
+        }));
+    }
+
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(coordinator.waiters_count("tenant_A", "key_shutdown"), 4);
+
+    // 3. Coordinator shutdown triggers graceful abort of all flights
+    let aborted_count = coordinator.shutdown();
+    assert_eq!(aborted_count, 1);
+
+    // 4. All waiters must wake up cleanly with Bypass without hanging
+    for h in handles {
+        let res = h.join().unwrap();
+        assert!(matches!(res, FlightJoinResult::BypassOrFailed(None)));
+    }
+
+    assert_eq!(coordinator.active_flights_count(), 0);
+}
+
+// 45. Reconciled Unknown Run Adversarial Integrity & Tenant Boundary Isolation
+#[test]
+fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
+    let fabric = build_default_fabric("test-secret-reconcile-isolation");
+    setup_tenant_a(&fabric);
+
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_A",
+            "shard_adv",
+            ProviderKind::OpenAI,
+            "sk-openai-adv",
+            2,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning])],
+            HashMap::new(),
+        )
+        .unwrap();
+
+    fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_adv".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "Adversarial Reconcile Pool".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_adv".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 2,
+        })
+        .unwrap();
+
+    fabric.providers.set_fault_for_api_key(
+        "sk-openai-adv",
+        SimulatedFault::Timeout {
+            message: "Provider timeout forced".to_string(),
+        },
+    );
+
+    let sub = fabric
+        .submit_run(
+            "tenant_A",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![Capability::Reasoning],
+                input: vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: "Adversarial run target".to_string(),
+                }],
+                stream: false,
+            },
+        )
+        .unwrap();
+
+    let _ = fabric.process_next_queue_item().unwrap_err();
+    let run = fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap();
+    assert_eq!(run.status, RunStatus::Unknown);
+
+    // 1. Attack 1: Cross-tenant recovered result injection
+    let cross_tenant_res = NormalizedResult {
+        run_id: sub.run_id.clone(),
+        tenant_id: "tenant_B".to_string(), // Mismatched tenant!
+        provider: ProviderKind::OpenAI,
+        model: "gpt-4o".to_string(),
+        shard_id: "shard_adv".to_string(),
+        output_text: "Malicious injection".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord::default(),
+        completed_at: Utc::now(),
+    };
+    let err1 = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(cross_tenant_res)).unwrap_err();
+    assert!(matches!(err1, FabricError::CrossTenantAccess { .. }));
+    // Verify run status was rolled back to Unknown (not wedged in Reconciling)
+    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap().status, RunStatus::Unknown);
+
+    // 2. Attack 2: Run ID spoofing
+    let mismatched_run_id_res = NormalizedResult {
+        run_id: "run_spoofed_999".to_string(), // Mismatched run_id!
+        tenant_id: "tenant_A".to_string(),
+        provider: ProviderKind::OpenAI,
+        model: "gpt-4o".to_string(),
+        shard_id: "shard_adv".to_string(),
+        output_text: "Malicious run id".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord::default(),
+        completed_at: Utc::now(),
+    };
+    let err2 = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(mismatched_run_id_res)).unwrap_err();
+    assert!(matches!(err2, FabricError::BadRequest(_)));
+    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap().status, RunStatus::Unknown);
+
+    // 3. Attack 3: Model spoofing
+    let mismatched_model_res = NormalizedResult {
+        run_id: sub.run_id.clone(),
+        tenant_id: "tenant_A".to_string(),
+        provider: ProviderKind::OpenAI,
+        model: "claude-3-5-sonnet".to_string(), // Mismatched model!
+        shard_id: "shard_adv".to_string(),
+        output_text: "Malicious model".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord::default(),
+        completed_at: Utc::now(),
+    };
+    let err3 = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(mismatched_model_res)).unwrap_err();
+    assert!(matches!(err3, FabricError::BadRequest(_)));
+    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap().status, RunStatus::Unknown);
+
+    // 4. Honest reconciliation: Valid result matching tenant, run_id, and model
+    let valid_res = NormalizedResult {
+        run_id: sub.run_id.clone(),
+        tenant_id: "tenant_A".to_string(),
+        provider: ProviderKind::OpenAI,
+        model: "gpt-4o".to_string(),
+        shard_id: "shard_adv".to_string(),
+        output_text: "Verified reconciled response".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord {
+            prompt_tokens: 10,
+            completion_tokens: 20,
+            total_tokens: 30,
+        },
+        completed_at: Utc::now(),
+    };
+    let reconciled = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(valid_res)).unwrap();
+    assert_eq!(reconciled.status, RunStatus::Succeeded);
+}
+
+// 46. JoyRide Complete 11-Point Validation Suite (Independent & Combinatorial)
+#[test]
+fn test_46_joyride_complete_11_point_validation_suite() {
+    use std::collections::BTreeMap;
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
+        JoyRideSafetyClassification, JoyRideSetMetadata, JoyRideValidationFingerprint,
+    };
+
+    let engine = JoyRideEngine::new(JoyRideBudgetConfig::default());
+
+    let mut base_files = BTreeMap::new();
+    base_files.insert("src/lib.rs".to_string(), "hash_abc123".to_string());
+    base_files.insert("Cargo.lock".to_string(), "hash_lock999".to_string());
+
+    let meta = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("tenant_11"),
+        owner_task_id: "tenant_11".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: None,
+        fingerprint: "fp_orig".to_string(),
+        workspace_fingerprint: "ws_fp_v1".to_string(),
+        approval_boundary_id: "approval_tier_2".to_string(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "11_point_test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 42,
+        dependency_fingerprint: Some("dep_fp_1".to_string()),
+        lockfile_fingerprint: Some("lock_fp_1".to_string()),
+        git_head: Some("git_rev_commit_a".to_string()),
+        environment_fingerprint: Some("env_fp_prod".to_string()),
+        runtime_version: Some("rustc-1.84".to_string()),
+        tool_version: Some("tool_v2".to_string()),
+        relevant_file_hashes: Some(base_files.clone()),
+    };
+
+    let set_res = engine.set("key_11_point", serde_json::json!({ "result": "valid" }), meta.clone());
+    assert!(set_res.accepted);
+
+    // Baseline: Query without validation -> Hit
+    assert!(engine.get_for_tenant("tenant_11", "key_11_point", None).is_some());
+
+    // 1. Test every single validation point independently with a DRIFT value (must fail):
+    let check_drift = |vf: JoyRideValidationFingerprint, name: &str| {
+        assert!(
+            engine.get_for_tenant("tenant_11", "key_11_point", Some(&vf)).is_none(),
+            "Drift on {name} must cause cache miss"
+        );
+        let exp = engine.explain_for_tenant("key_11_point", Some(&vf), Some("tenant_11"));
+        assert_eq!(
+            exp.validity,
+            galxai::core::joyride::JoyRideValidity::Stale,
+            "Drift on {name} must mark validity as Stale"
+        );
+    };
+
+    // Point 1: workspace_fingerprint drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: Some("ws_fp_MODIFIED".to_string()),
+        fingerprint: None, approval_boundary_id: None, generation: None,
+        dependency_fingerprint: None, lockfile_fingerprint: None, git_head: None,
+        environment_fingerprint: None, runtime_version: None, tool_version: None,
+        relevant_file_hashes: None,
+    }, "workspace_fingerprint");
+
+    // Point 2: fingerprint drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None,
+        fingerprint: Some("fp_MODIFIED".to_string()),
+        approval_boundary_id: None, generation: None, dependency_fingerprint: None,
+        lockfile_fingerprint: None, git_head: None, environment_fingerprint: None,
+        runtime_version: None, tool_version: None, relevant_file_hashes: None,
+    }, "fingerprint");
+
+    // Point 3: approval_boundary_id drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None,
+        approval_boundary_id: Some("approval_tier_MODIFIED".to_string()),
+        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
+        git_head: None, environment_fingerprint: None, runtime_version: None,
+        tool_version: None, relevant_file_hashes: None,
+    }, "approval_boundary_id");
+
+    // Point 4: generation drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: Some(999),
+        dependency_fingerprint: None, lockfile_fingerprint: None, git_head: None,
+        environment_fingerprint: None, runtime_version: None, tool_version: None,
+        relevant_file_hashes: None,
+    }, "generation");
+
+    // Point 5: dependency_fingerprint drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: None,
+        dependency_fingerprint: Some("dep_MODIFIED".to_string()),
+        lockfile_fingerprint: None, git_head: None, environment_fingerprint: None,
+        runtime_version: None, tool_version: None, relevant_file_hashes: None,
+    }, "dependency_fingerprint");
+
+    // Point 6: lockfile_fingerprint drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: None, dependency_fingerprint: None,
+        lockfile_fingerprint: Some("lock_MODIFIED".to_string()),
+        git_head: None, environment_fingerprint: None, runtime_version: None,
+        tool_version: None, relevant_file_hashes: None,
+    }, "lockfile_fingerprint");
+
+    // Point 7: git_head drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
+        git_head: Some("git_rev_MODIFIED".to_string()),
+        environment_fingerprint: None, runtime_version: None, tool_version: None,
+        relevant_file_hashes: None,
+    }, "git_head");
+
+    // Point 8: environment_fingerprint drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: Some("env_MODIFIED".to_string()),
+        runtime_version: None, tool_version: None, relevant_file_hashes: None,
+    }, "environment_fingerprint");
+
+    // Point 9: runtime_version drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
+        git_head: None, environment_fingerprint: None,
+        runtime_version: Some("rustc-1.85".to_string()),
+        tool_version: None, relevant_file_hashes: None,
+    }, "runtime_version");
+
+    // Point 10: tool_version drift
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
+        git_head: None, environment_fingerprint: None, runtime_version: None,
+        tool_version: Some("tool_v3".to_string()),
+        relevant_file_hashes: None,
+    }, "tool_version");
+
+    // Point 11: relevant_file_hashes drift
+    let mut modified_files = base_files.clone();
+    modified_files.insert("src/lib.rs".to_string(), "hash_MODIFIED".to_string());
+    check_drift(JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
+        git_head: None, environment_fingerprint: None, runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: Some(modified_files),
+    }, "relevant_file_hashes");
+
+    // Reset entry to valid state
+    let _ = engine.set("key_11_point_combo", serde_json::json!({ "result": "combo" }), meta);
+
+    // Combinatorial verification: all 11 points matching simultaneously -> Valid HIT!
+    let matching_combo = JoyRideValidationFingerprint {
+        workspace_fingerprint: Some("ws_fp_v1".to_string()),
+        fingerprint: Some("fp_orig".to_string()),
+        approval_boundary_id: Some("approval_tier_2".to_string()),
+        generation: Some(42),
+        dependency_fingerprint: Some("dep_fp_1".to_string()),
+        lockfile_fingerprint: Some("lock_fp_1".to_string()),
+        git_head: Some("git_rev_commit_a".to_string()),
+        environment_fingerprint: Some("env_fp_prod".to_string()),
+        runtime_version: Some("rustc-1.84".to_string()),
+        tool_version: Some("tool_v2".to_string()),
+        relevant_file_hashes: Some(base_files),
+    };
+
+    assert!(engine.get_for_tenant("tenant_11", "key_11_point_combo", Some(&matching_combo)).is_some());
+    let exp_combo = engine.explain_for_tenant("key_11_point_combo", Some(&matching_combo), Some("tenant_11"));
+    assert_eq!(exp_combo.validity, galxai::core::joyride::JoyRideValidity::Valid);
+}
+
+// 47. JoyRide Panic-Resilience on Cleanup Handler Failure & Budget Pressure
+#[test]
+fn test_47_joyride_panic_resilience_and_memory_pressure_accounting() {
+    use std::sync::Arc;
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
+        JoyRideSafetyClassification, JoyRideSetMetadata,
+    };
+
+    let budget = JoyRideBudgetConfig {
+        max_total_bytes: 2000,
+        max_entry_bytes: 1000,
+        ..Default::default()
+    };
+
+    let engine = JoyRideEngine::new(budget);
+
+    // 1. Entry with panicking cleanup handler
+    let panicking_handler = Arc::new(|_entry: &_| {
+        panic!("deliberate cleanup handler panic for fault injection");
+    });
+
+    let meta = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("tenant_panic"),
+        owner_task_id: "tenant_panic".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(300),
+        fingerprint: "fp_panic".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: Some(panicking_handler),
+        admission_reason: "panic_test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+
+    let set1 = engine.set("key_panic", serde_json::json!({ "v": 1 }), meta.clone());
+    assert!(set1.accepted);
+
+    // 2. Overwrite the entry (triggers remove_and_cleanup and executes the panicking handler)
+    // MUST NOT unwind or poison the cache mutex!
+    let set2 = engine.set("key_panic", serde_json::json!({ "v": 2 }), meta);
+    assert!(set2.accepted);
+
+    // 3. Verify cache is fully operational and unpoisoned
+    let val = engine.get_for_tenant("tenant_panic", "key_panic", None);
+    assert_eq!(val, Some(serde_json::json!({ "v": 2 })));
+
+    // 4. Test oversized entry rejection
+    let oversized_meta = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("tenant_panic"),
+        owner_task_id: "tenant_panic".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(5000),
+        fingerprint: "fp_oversized".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "oversized_test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    let set_oversized = engine.set("key_oversized", serde_json::json!({ "huge": true }), oversized_meta);
+    assert!(!set_oversized.accepted);
+    assert_eq!(set_oversized.reason, "rejected_oversize");
+}
+
+// 48. CAS Adversarial Suite: Empty Payloads, Conflicting Headers & Deduplication
+#[tokio::test]
+async fn test_48_cas_adversarial_suite_empty_payloads_conflicting_headers_and_deduplication() {
+    let fabric = build_default_fabric("test-secret-cas-adv");
+    setup_tenant_a(&fabric);
+    let app = build_router(fabric.clone());
+
+    // 1. Upload empty CAS payload -> 201 Created with valid SHA-256 (e3b0c442...)
+    let empty_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let req_empty = Request::builder()
+        .method("POST")
+        .uri("/v1/cas")
+        .header("authorization", "Bearer token_tenant_A")
+        .body(Body::empty())
+        .unwrap();
+    let resp_empty = app.clone().oneshot(req_empty).await.unwrap();
+    assert_eq!(resp_empty.status(), StatusCode::CREATED);
+    let body_bytes = resp_empty.into_body().collect().await.unwrap().to_bytes();
+    let json_empty: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(json_empty["hash"], empty_hash);
+
+    // 2. GET empty CAS payload -> 200 OK
+    let req_get_empty = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/cas/{empty_hash}"))
+        .header("authorization", "Bearer token_tenant_A")
+        .body(Body::empty())
+        .unwrap();
+    let resp_get_empty = app.clone().oneshot(req_get_empty).await.unwrap();
+    assert_eq!(resp_get_empty.status(), StatusCode::OK);
+
+    // 3. Upload with conflicting digest headers -> 400 Bad Request ("conflicting CAS digest headers")
+    let test_bytes = b"Sample payload for conflicting headers test".to_vec();
+    let req_conflicting = Request::builder()
+        .method("POST")
+        .uri("/v1/cas")
+        .header("authorization", "Bearer token_tenant_A")
+        .header("x-content-sha256", "1111111111111111111111111111111111111111111111111111111111111111")
+        .header("digest", "sha-256=2222222222222222222222222222222222222222222222222222222222222222")
+        .body(Body::from(test_bytes.clone()))
+        .unwrap();
+    let resp_conflicting = app.clone().oneshot(req_conflicting).await.unwrap();
+    assert_eq!(resp_conflicting.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Upload with RFC 3230 comma-separated multiple digest algorithms -> 201 Created
+    let actual_hash = galxai::crypto::sha256_hex(&test_bytes);
+    let req_multi_algo = Request::builder()
+        .method("POST")
+        .uri("/v1/cas")
+        .header("authorization", "Bearer token_tenant_A")
+        .header("digest", format!("id-sha-256=ignored, sha-256={actual_hash}"))
+        .body(Body::from(test_bytes.clone()))
+        .unwrap();
+    let resp_multi = app.clone().oneshot(req_multi_algo).await.unwrap();
+    assert_eq!(resp_multi.status(), StatusCode::CREATED);
+
+    // 5. Upload with mismatched digest -> 400 Bad Request AND unverified bytes NOT stored in R2
+    let bad_payload = b"Payload that should not be stored".to_vec();
+    let bad_payload_hash = galxai::crypto::sha256_hex(&bad_payload);
+    let req_mismatch = Request::builder()
+        .method("POST")
+        .uri("/v1/cas")
+        .header("authorization", "Bearer token_tenant_A")
+        .header("x-content-sha256", "3333333333333333333333333333333333333333333333333333333333333333")
+        .body(Body::from(bad_payload))
+        .unwrap();
+    let resp_mismatch = app.clone().oneshot(req_mismatch).await.unwrap();
+    assert_eq!(resp_mismatch.status(), StatusCode::BAD_REQUEST);
+    assert!(!fabric.r2.cas_blob_exists("tenant_A", &bad_payload_hash));
+
+    // 6. Test delete_cas_blob
+    let del_ok = fabric.r2.delete_cas_blob("tenant_A", &actual_hash).unwrap();
+    assert!(del_ok);
+    assert!(!fabric.r2.cas_blob_exists("tenant_A", &actual_hash));
+}
+
+// 49. Cross-Tenant Security & Indistinguishable Probing
+#[tokio::test]
+async fn test_49_cross_tenant_security_and_indistinguishable_probing() {
+    let fabric = build_default_fabric("test-secret-tenant-sec");
+    setup_tenant_a(&fabric);
+    let app = build_router(fabric.clone());
+
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_A",
+            "shard_sec_A",
+            ProviderKind::OpenAI,
+            "sk-openai-secret-a",
+            2,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning])],
+            HashMap::new(),
+        )
+        .unwrap();
+
+    fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_sec_a".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "Pool Sec A".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_sec_A".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 2,
+        })
+        .unwrap();
+
+    let sub = fabric
+        .submit_run(
+            "tenant_A",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![Capability::Reasoning],
+                input: vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: "Secret Tenant A payload".to_string(),
+                }],
+                stream: false,
+            },
+        )
+        .unwrap();
+
+    let secret_bytes = b"Top secret Tenant A blob".to_vec();
+    let (_, secret_hash) = fabric.r2.put_cas_blob("tenant_A", secret_bytes);
+
+    // 1. Tenant B probes Tenant A's run -> 403 Forbidden
+    let req_run = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/runs/{}", sub.run_id))
+        .header("authorization", "Bearer token_tenant_B")
+        .body(Body::empty())
+        .unwrap();
+    let resp_run = app.clone().oneshot(req_run).await.unwrap();
+    assert_eq!(resp_run.status(), StatusCode::FORBIDDEN);
+
+    // 2. Tenant B probes Tenant A's CAS blob -> 404 Not Found (indistinguishable from nonexistent blob)
+    let req_cas = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/cas/{secret_hash}"))
+        .header("authorization", "Bearer token_tenant_B")
+        .body(Body::empty())
+        .unwrap();
+    let resp_cas = app.clone().oneshot(req_cas).await.unwrap();
+    assert_eq!(resp_cas.status(), StatusCode::NOT_FOUND);
+
+    // 3. Tenant B probes a completely nonexistent CAS hash -> 404 Not Found
+    let fake_hash = "4444444444444444444444444444444444444444444444444444444444444444";
+    let req_cas_fake = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/cas/{fake_hash}"))
+        .header("authorization", "Bearer token_tenant_B")
+        .body(Body::empty())
+        .unwrap();
+    let resp_cas_fake = app.clone().oneshot(req_cas_fake).await.unwrap();
+    assert_eq!(resp_cas_fake.status(), StatusCode::NOT_FOUND);
+
+    // 4. Tenant B probes explain for Tenant A's key -> returns validity: missing, exists: false
+    let exp_req = Request::builder()
+        .method("GET")
+        .uri("/v1/cache/explain/some_tenant_a_key")
+        .header("authorization", "Bearer token_tenant_B")
+        .body(Body::empty())
+        .unwrap();
+    let exp_resp = app.oneshot(exp_req).await.unwrap();
+    let body_bytes = exp_resp.into_body().collect().await.unwrap().to_bytes();
+    let exp_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(exp_json["exists"], false);
+    assert_eq!(exp_json["validity"], "missing");
+}
+
+// 50. Empirical Infrastructure Economics & Comparative Efficiency Benchmark
+#[test]
+fn test_50_empirical_infrastructure_economics_and_efficiency_benchmark() {
+    let fabric = build_default_fabric("test-secret-benchmark");
+    setup_tenant_a(&fabric);
+
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_A",
+            "shard_bench",
+            ProviderKind::OpenAI,
+            "sk-openai-bench",
+            10,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning])],
+            HashMap::new(),
+        )
+        .unwrap();
+
+    fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_bench".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "Benchmark Pool".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_bench".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 10,
+        })
+        .unwrap();
+
+    let prompt = vec![ChatMessage {
+        role: "user".to_string(),
+        content: "Empirical benchmark prompt for infrastructure efficiency attribution".to_string(),
+    }];
+
+    // 1. Initial execution (Cache Miss & Cold Start)
+    let _sub1 = fabric
+        .submit_run(
+            "tenant_A",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![Capability::Reasoning],
+                input: prompt.clone(),
+                stream: false,
+            },
+        )
+        .unwrap();
+    let executed_run = fabric.process_next_queue_item().unwrap().unwrap();
+    assert_eq!(executed_run.status, RunStatus::Succeeded);
+
+    // Baseline metrics after 1 execution
+    let m1 = fabric.efficiency_metrics();
+    assert_eq!(m1.operations_executed, 1);
+    assert_eq!(m1.operations_avoided, 0);
+
+    // 2. High-volume repeat requests (JoyRide In-Process Execution Cache Hits)
+    let repeat_count = 10;
+    for _ in 0..repeat_count {
+        let sub = fabric
+            .submit_run(
+                "tenant_A",
+                None,
+                RunSubmissionRequest {
+                    model: "gpt-4o".to_string(),
+                    provider: Some(ProviderKind::OpenAI),
+                    pool_id: None,
+                    required_capabilities: vec![Capability::Reasoning],
+                    input: prompt.clone(),
+                    stream: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(sub.run_status, RunStatus::Succeeded);
+    }
+
+    // 3. Verify Empirical Infrastructure Efficiency Attribution
+    let m2 = fabric.efficiency_metrics();
+    assert_eq!(m2.operations_executed, 1, "Only 1 external provider call should occur");
+    assert_eq!(m2.operations_avoided, repeat_count, "All 10 repeat operations avoided");
+    assert!(m2.bytes_served_from_memory > 0, "Bytes served from memory must be accounted");
+    assert!(m2.bytes_avoided_through_reuse > 0, "External transfer bytes avoided");
+    assert!(m2.tokens_saved > 0, "Tokens saved must be accumulated");
+    assert!(m2.estimated_cost_cents_avoided > 0.0, "Cost saved must be calculated");
+    assert!(m2.measured_latency_avoided_ms >= repeat_count * 250, "Latency avoided must be attributed");
+}
+
+// 51. Single-Flight Concurrent Race on Coordinator Shutdown & High-Frequency Ingress
+#[test]
+fn test_51_single_flight_concurrent_shutdown_flood_and_immediate_bypass() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+
+    let coordinator = Arc::new(SingleFlightCoordinator::new());
+    let running = Arc::new(AtomicBool::new(true));
+
+    // Spawn 20 concurrent worker threads flooding the coordinator
+    let mut handles = Vec::new();
+    for i in 0..20 {
+        let coord = coordinator.clone();
+        let run_flag = running.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut bypass_count = 0;
+            let mut iter = 0;
+            while run_flag.load(Ordering::Relaxed) && iter < 100 {
+                iter += 1;
+                let res = coord.enter_or_wait(
+                    "tenant_A",
+                    "flood_key",
+                    &format!("run_flood_{i}_{iter}"),
+                    Duration::from_millis(50),
+                );
+                match res {
+                    FlightJoinResult::Leader(guard) => {
+                        std::thread::sleep(Duration::from_millis(2));
+                        guard.bypass();
+                    }
+                    FlightJoinResult::WaitSuccess(_) => {}
+                    FlightJoinResult::BypassOrFailed(_) => {
+                        bypass_count += 1;
+                    }
+                }
+            }
+            bypass_count
+        }));
+    }
+
+    // Allow workers to start, then initiate coordinator shutdown mid-flight
+    std::thread::sleep(Duration::from_millis(10));
+    let _aborted = coordinator.shutdown();
+    assert!(coordinator.is_shutdown());
+
+    // Stop workers
+    running.store(false, Ordering::Relaxed);
+
+    // Any requests issued post-shutdown MUST bypass immediately
+    let post_shutdown_res = coordinator.enter_or_wait(
+        "tenant_A",
+        "flood_key",
+        "run_after_shutdown",
+        Duration::from_secs(5),
+    );
+    assert!(matches!(post_shutdown_res, FlightJoinResult::BypassOrFailed(None)));
+
+    for h in handles {
+        let _ = h.join().unwrap();
+    }
+    assert_eq!(coordinator.active_flights_count(), 0);
+}
+
+// 52. Single-Flight Actual Leader Thread Panic Unwinding Fault Injection
+#[test]
+fn test_52_single_flight_leader_thread_panic_unwinding_and_waiter_survival() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+
+    let coordinator = Arc::new(SingleFlightCoordinator::new());
+    let leader_ready = Arc::new(AtomicBool::new(false));
+    let waiter_waiting = Arc::new(AtomicBool::new(false));
+
+    // 1. Leader thread starts, signals readiness, waits until waiter registers, then panics
+    let coord1 = coordinator.clone();
+    let l_ready = leader_ready.clone();
+    let w_waiting = waiter_waiting.clone();
+    let leader_handle = std::thread::spawn(move || {
+        let join = coord1.enter_or_wait("tenant_A", "panic_key", "run_panicking_leader", Duration::from_secs(5));
+        let _guard = match join {
+            FlightJoinResult::Leader(g) => g,
+            _ => panic!("Expected leader"),
+        };
+        // Leader has acquired leadership
+        l_ready.store(true, Ordering::SeqCst);
+
+        // Wait until waiter has entered condvar wait
+        while !w_waiting.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Deliberate sudden crash / panic while holding guard
+        panic!("simulated sudden leader crash");
+    });
+
+    // Wait for leader to become ready
+    while !leader_ready.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // 2. Waiter enters and begins waiting for leader
+    let coord2 = coordinator.clone();
+    let w_waiting_clone = waiter_waiting.clone();
+    let waiter_handle = std::thread::spawn(move || {
+        // Signal that waiter is about to block
+        w_waiting_clone.store(true, Ordering::SeqCst);
+        coord2.enter_or_wait("tenant_A", "panic_key", "run_waiting_worker", Duration::from_secs(5))
+    });
+
+    // Leader panic should unwind
+    let leader_res = leader_handle.join();
+    assert!(leader_res.is_err(), "Leader thread must panic");
+
+    // 3. Waiter MUST awaken cleanly with BypassOrFailed(None) rather than hanging or panicking!
+    let waiter_res = waiter_handle.join().unwrap();
+    assert!(
+        matches!(waiter_res, FlightJoinResult::BypassOrFailed(None)),
+        "Waiter must receive BypassOrFailed(None) on leader panic, got: {:?}",
+        match &waiter_res {
+            FlightJoinResult::Leader(_) => "Leader",
+            FlightJoinResult::WaitSuccess(_) => "WaitSuccess",
+            FlightJoinResult::BypassOrFailed(_) => "BypassOrFailed",
+        }
+    );
+
+    // 4. Coordinator registration must be cleanly cleaned up and completely unpoisoned
+    assert_eq!(coordinator.active_flights_count(), 0);
+
+    // 5. Subsequent leader registration on the same key must succeed without poison errors
+    let next_join = coordinator.enter_or_wait("tenant_A", "panic_key", "run_subsequent_leader", Duration::from_secs(5));
+    match next_join {
+        FlightJoinResult::Leader(mut g) => {
+            g.mark_completed();
+        }
+        _ => panic!("Subsequent leader registration must succeed"),
+    }
+}
+
+// 53. CAS Referential Integrity, Deletion Safety, HTTP Endpoints & Garbage Collection
+#[tokio::test]
+async fn test_53_cas_referential_integrity_http_endpoints_and_garbage_collection() {
+    let fabric = build_default_fabric("test-secret-cas-ref");
+    setup_tenant_a(&fabric);
+    let app = build_router(fabric.clone());
+
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_A",
+            "shard_cas_ref",
+            ProviderKind::OpenAI,
+            "sk-openai-cas-ref",
+            5,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning])],
+            HashMap::new(),
+        )
+        .unwrap();
+
+    fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_cas_ref".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "CAS Ref Pool".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_cas_ref".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 5,
+        })
+        .unwrap();
+
+    // 1. Submit and execute a run that creates input and result CAS entries
+    let sub = fabric
+        .submit_run(
+            "tenant_A",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![Capability::Reasoning],
+                input: vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: "CAS referential integrity test payload".to_string(),
+                }],
+                stream: false,
+            },
+        )
+        .unwrap();
+    let run = fabric.process_next_queue_item().unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Succeeded);
+
+    let manifest = fabric.r2.load_manifest("tenant_A", &sub.run_id).unwrap();
+    let result_hash = manifest.result_checksum_sha256;
+
+    // 2. Verify CAS blob is recognized as actively referenced
+    assert!(fabric.r2.is_cas_blob_referenced("tenant_A", &result_hash));
+
+    // 3. Deletion of actively referenced CAS blob MUST be rejected with BadRequest
+    let del_err = fabric.r2.delete_cas_blob("tenant_A", &result_hash).unwrap_err();
+    assert!(matches!(del_err, FabricError::BadRequest(_)));
+    assert!(fabric.r2.cas_blob_exists("tenant_A", &result_hash));
+
+    // 4. HTTP DELETE on actively referenced CAS blob -> 400 Bad Request
+    let req_del_ref = Request::builder()
+        .method("DELETE")
+        .uri(format!("/v1/cas/{result_hash}"))
+        .header("authorization", "Bearer token_tenant_A")
+        .body(Body::empty())
+        .unwrap();
+    let resp_del_ref = app.clone().oneshot(req_del_ref).await.unwrap();
+    assert_eq!(resp_del_ref.status(), StatusCode::BAD_REQUEST);
+
+    // 5. HTTP HEAD on existing CAS blob -> 200 OK with x-content-sha256 header and empty body
+    let req_head = Request::builder()
+        .method("HEAD")
+        .uri(format!("/v1/cas/{result_hash}"))
+        .header("authorization", "Bearer token_tenant_A")
+        .body(Body::empty())
+        .unwrap();
+    let resp_head = app.clone().oneshot(req_head).await.unwrap();
+    assert_eq!(resp_head.status(), StatusCode::OK);
+    assert_eq!(
+        resp_head.headers().get("x-content-sha256").unwrap().to_str().unwrap(),
+        result_hash.to_ascii_lowercase()
+    );
+
+    // 6. Upload an unreferenced standalone CAS blob
+    let unref_payload = b"Standalone unreferenced artifact for GC test".to_vec();
+    let (_, unref_hash) = fabric.r2.put_cas_blob("tenant_A", unref_payload);
+    assert!(!fabric.r2.is_cas_blob_referenced("tenant_A", &unref_hash));
+
+    // 7. HTTP DELETE on unreferenced blob -> 204 No Content
+    let req_del_unref = Request::builder()
+        .method("DELETE")
+        .uri(format!("/v1/cas/{unref_hash}"))
+        .header("authorization", "Bearer token_tenant_A")
+        .body(Body::empty())
+        .unwrap();
+    let resp_del_unref = app.clone().oneshot(req_del_unref).await.unwrap();
+    assert_eq!(resp_del_unref.status(), StatusCode::NO_CONTENT);
+    assert!(!fabric.r2.cas_blob_exists("tenant_A", &unref_hash));
+
+    // 8. Upload another unreferenced blob and run garbage_collect_cas_blobs
+    let gc_payload = b"Garbage collect candidate".to_vec();
+    let (_, gc_hash) = fabric.r2.put_cas_blob("tenant_A", gc_payload);
+    let collected = fabric.r2.garbage_collect_cas_blobs("tenant_A").unwrap();
+    assert!(collected.contains(&gc_hash));
+    assert!(!fabric.r2.cas_blob_exists("tenant_A", &gc_hash));
+    // Referenced result blob must still exist safely!
+    assert!(fabric.r2.cas_blob_exists("tenant_A", &result_hash));
+}
+
+// 54. Execution Reconciliation Idempotent Settlement & Terminal State Protection
+#[test]
+fn test_54_reconciliation_idempotent_settlement_and_terminal_protection() {
+    let fabric = build_default_fabric("test-secret-reconcile-idempotent");
+    setup_tenant_a(&fabric);
+
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_A",
+            "shard_rec_idem",
+            ProviderKind::OpenAI,
+            "sk-openai-rec-idem",
+            2,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning])],
+            HashMap::new(),
+        )
+        .unwrap();
+
+    fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_rec_idem".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "Reconcile Idem Pool".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_rec_idem".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 2,
+        })
+        .unwrap();
+
+    fabric.providers.set_fault_for_api_key(
+        "sk-openai-rec-idem",
+        SimulatedFault::Timeout {
+            message: "Provider timeout for idempotent reconciliation".to_string(),
+        },
+    );
+
+    let sub = fabric
+        .submit_run(
+            "tenant_A",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![Capability::Reasoning],
+                input: vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: "Idempotent reconciliation proof".to_string(),
+                }],
+                stream: false,
+            },
+        )
+        .unwrap();
+
+    let _ = fabric.process_next_queue_item().unwrap_err();
+    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap().status, RunStatus::Unknown);
+
+    let rec_res = NormalizedResult {
+        run_id: sub.run_id.clone(),
+        tenant_id: "tenant_A".to_string(),
+        provider: ProviderKind::OpenAI,
+        model: "gpt-4o".to_string(),
+        shard_id: "shard_rec_idem".to_string(),
+        output_text: "Idempotently reconciled result".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord::default(),
+        completed_at: Utc::now(),
+    };
+
+    // 1. First reconciliation settles run to Succeeded
+    let first = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(rec_res.clone())).unwrap();
+    assert_eq!(first.status, RunStatus::Succeeded);
+
+    // 2. Duplicate reconciliation request MUST return Ok(run) (idempotent settlement)
+    let duplicate = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(rec_res.clone())).unwrap();
+    assert_eq!(duplicate.status, RunStatus::Succeeded);
+    assert_eq!(duplicate.run_id, sub.run_id);
+
+    // 3. Test Terminal Failure Protection: Run reconciled as Failed cannot be resurrected by late response
+    let sub_fail = fabric
+        .submit_run(
+            "tenant_A",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![Capability::Reasoning],
+                input: vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: "Fail reconciliation proof".to_string(),
+                }],
+                stream: false,
+            },
+        )
+        .unwrap();
+
+    let _ = fabric.process_next_queue_item().unwrap_err();
+    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub_fail.run_id).unwrap().status, RunStatus::Unknown);
+
+    // Reconcile as Failed (provider confirms inference never happened)
+    let failed_run = fabric.reconcile_unknown_run("tenant_A", &sub_fail.run_id, None).unwrap();
+    assert_eq!(failed_run.status, RunStatus::Failed);
+
+    // Late provider response arrives after run is already Failed -> MUST BE REJECTED!
+    let late_res = NormalizedResult {
+        run_id: sub_fail.run_id.clone(),
+        tenant_id: "tenant_A".to_string(),
+        provider: ProviderKind::OpenAI,
+        model: "gpt-4o".to_string(),
+        shard_id: "shard_rec_idem".to_string(),
+        output_text: "Late zombie response".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord::default(),
+        completed_at: Utc::now(),
+    };
+    let late_err = fabric.reconcile_unknown_run("tenant_A", &sub_fail.run_id, Some(late_res)).unwrap_err();
+    assert!(matches!(late_err, FabricError::InvalidStateTransition { from: RunStatus::Failed, to: RunStatus::Reconciling }));
+    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub_fail.run_id).unwrap().status, RunStatus::Failed);
+}
+
+// 55. JoyRide Invalidation & Clear Mutex Panic Resilience
+#[test]
+fn test_55_joyride_invalidation_and_clear_panic_resilience() {
+    use std::sync::Arc;
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
+        JoyRideInvalidateTarget, JoyRideSafetyClassification, JoyRideSetMetadata,
+    };
+
+    let engine = JoyRideEngine::new(JoyRideBudgetConfig::default());
+
+    let panicking_handler = Arc::new(|_entry: &_| {
+        panic!("deliberate panic inside cleanup handler for invalidate and clear tests");
+    });
+
+    let make_meta = |key: &str| JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::TaskLocal,
+        scope: JoyRideCacheScope::task("tenant_inv_panic"),
+        owner_task_id: "tenant_inv_panic".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(100),
+        fingerprint: format!("fp_{key}"),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: Some(panicking_handler.clone()),
+        admission_reason: "panic_test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+
+    let _ = engine.set("k1", serde_json::json!({"v": 1}), make_meta("k1"));
+    let _ = engine.set("k2", serde_json::json!({"v": 2}), make_meta("k2"));
+
+    // 1. Invalidate targeting k1 with a panicking cleanup handler MUST NOT panic or poison the lock
+    let target = JoyRideInvalidateTarget {
+        scope: Some(JoyRideCacheScope::task("tenant_inv_panic")),
+        cache_kind: Some(JoyRideCacheKind::TaskLocal),
+        owner_task_id: Some("tenant_inv_panic".to_string()),
+        workspace_fingerprint: None,
+        approval_boundary_id: None,
+        reason: None,
+    };
+    let invalidated = engine.invalidate(target);
+    assert_eq!(invalidated, 2);
+
+    // 2. Set another entry and test clear() with panicking cleanup handler
+    let _ = engine.set("k3", serde_json::json!({"v": 3}), make_meta("k3"));
+    engine.clear();
+
+    // 3. Verify engine mutex is completely healthy and operational
+    let post_set = engine.set("k4", serde_json::json!({"v": 4}), make_meta("k4"));
+    assert!(post_set.accepted);
+    assert_eq!(engine.get_for_tenant("tenant_inv_panic", "k4", None), Some(serde_json::json!({"v": 4})));
+}
+
+// 56. JoyRide Rejection of Missing Optional Fingerprint Fields
+#[test]
+fn test_56_joyride_rejection_of_missing_optional_fingerprint_fields() {
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
+        JoyRideSafetyClassification, JoyRideSetMetadata, JoyRideValidationFingerprint,
+    };
+
+    let engine = JoyRideEngine::new(JoyRideBudgetConfig::default());
+
+    // Entry registered WITHOUT git_head, dependency_fingerprint, or environment
+    let meta = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("tenant_missing_fp"),
+        owner_task_id: "tenant_missing_fp".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: None,
+        fingerprint: "fp_base".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "test_missing_fp".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+
+    let _ = engine.set("key_missing_fp", serde_json::json!({"data": "value"}), meta);
+
+    // Query 1: Baseline query without validation -> Hit
+    assert!(engine.get_for_tenant("tenant_missing_fp", "key_missing_fp", None).is_some());
+
+    // Query 2: Caller requires git_head = Some("git_rev_commit_x"), but entry has None -> MUST BE REJECTED!
+    let vf_git = JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
+        git_head: Some("git_rev_commit_x".to_string()),
+        environment_fingerprint: None, runtime_version: None, tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(
+        engine.get_for_tenant("tenant_missing_fp", "key_missing_fp", Some(&vf_git)).is_none(),
+        "Entry lacking git_head must not match caller requiring git_head"
+    );
+
+    // Query 3: Caller requires dependency_fingerprint = Some("dep_required"), entry has None -> MUST BE REJECTED!
+    let vf_dep = JoyRideValidationFingerprint {
+        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        generation: None,
+        dependency_fingerprint: Some("dep_required".to_string()),
+        lockfile_fingerprint: None, git_head: None, environment_fingerprint: None,
+        runtime_version: None, tool_version: None, relevant_file_hashes: None,
+    };
+    assert!(
+        engine.get_for_tenant("tenant_missing_fp", "key_missing_fp", Some(&vf_dep)).is_none(),
+        "Entry lacking dependency_fingerprint must not match caller requiring dependency_fingerprint"
+    );
+}
+
 
 
 
