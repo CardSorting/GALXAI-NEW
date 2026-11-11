@@ -154,6 +154,9 @@ impl PoolCoordinatorDO {
         let now = Utc::now();
 
         let mut coord = self.state.write();
+        // Clean up expired pool-scoped shard cooldowns
+        coord.pool_shard_cooldowns.retain(|_, until| now < *until);
+
         if coord.active_pool_leases.len() >= pool.max_pool_concurrency {
             return Err(FabricError::NoAvailableCapacity {
                 pool_id: self.pool_id.clone(),
@@ -325,6 +328,8 @@ impl PoolCoordinatorDO {
                 }
             }
         }
+        let now = Utc::now();
+        coord.pool_shard_cooldowns.retain(|_, until| now < *until);
         count
     }
 }

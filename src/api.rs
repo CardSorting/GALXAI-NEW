@@ -37,6 +37,8 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .route("/v1/cache/invalidate", post(invalidate_cache_handler))
         .route("/v1/cache/explain/:key", get(explain_cache_key_handler))
         .route("/v1/compress", post(compress_payload_handler))
+        .route("/v1/cas", post(post_cas_blob_handler))
+        .route("/v1/cas/:hash", get(get_cas_blob_handler))
         .with_state(fabric)
 }
 
@@ -395,5 +397,100 @@ async fn compress_payload_handler(
     )
         .into_response()
 }
+
+fn is_valid_sha256_hex(h: &str) -> bool {
+    h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+async fn get_cas_blob_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Path(hash): Path<String>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    if !is_valid_sha256_hex(&hash) {
+        return map_error(FabricError::BadRequest(format!(
+            "invalid CAS SHA-256 hash format: {hash}"
+        )));
+    }
+
+    match fabric.r2.get_cas_blob(&tenant_id, &hash) {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                ("content-type", "application/octet-stream"),
+                ("x-content-sha256", hash.to_ascii_lowercase().as_str()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(e) => map_error(e),
+    }
+}
+
+async fn post_cas_blob_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    if body.is_empty() {
+        return map_error(FabricError::BadRequest("empty CAS payload".to_string()));
+    }
+
+    // Inspect optional content integrity checksum header (e.g. x-content-sha256, x-sha256, or digest)
+    let header_checksum = headers
+        .get("x-content-sha256")
+        .or_else(|| headers.get("x-sha256"))
+        .or_else(|| headers.get("digest"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            let s = s.trim();
+            if let Some(rest) = s.strip_prefix("sha-256=") {
+                rest.trim()
+            } else if let Some(rest) = s.strip_prefix("SHA-256=") {
+                rest.trim()
+            } else {
+                s
+            }
+        });
+
+    if let Some(expected) = header_checksum {
+        if !is_valid_sha256_hex(expected) {
+            return map_error(FabricError::BadRequest(format!(
+                "invalid sha256 checksum format in integrity header: {expected}"
+            )));
+        }
+    }
+
+    let (key, hash) = fabric.r2.put_cas_blob(&tenant_id, body.to_vec());
+
+    if let Some(expected) = header_checksum {
+        if !expected.eq_ignore_ascii_case(&hash) {
+            return map_error(FabricError::BadRequest(format!(
+                "CAS payload integrity mismatch: header sha256 '{expected}' does not match payload digest '{hash}'"
+            )));
+        }
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "key": key,
+            "hash": hash,
+            "bytes": body.len(),
+        })),
+    )
+        .into_response()
+}
+
 
 

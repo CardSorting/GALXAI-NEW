@@ -19,6 +19,7 @@ pub const DEFAULT_FLIGHT_TIMEOUT: Duration = Duration::from_secs(15);
 pub enum FlightOutcome {
     Success(NormalizedResult),
     Failure(FabricError),
+    Bypass,
 }
 
 struct FlightShared {
@@ -51,12 +52,10 @@ impl FlightLeaderGuard {
 impl Drop for FlightLeaderGuard {
     fn drop(&mut self) {
         if !self.completed {
-            // Leader dropped without calling complete or fail (e.g. panic or cancellation)
-            self.coordinator.fail(
-                &self.tenant_id,
-                &self.key,
-                FabricError::BadRequest("flight leader departed before completion".to_string()),
-            );
+            // Leader dropped without calling complete or fail (e.g. panic or cancellation).
+            // Notify waiting concurrent requests to bypass and execute independently using
+            // their reserved leases rather than terminating them with fatal errors!
+            self.coordinator.bypass(&self.tenant_id, &self.key);
         }
     }
 }
@@ -97,10 +96,21 @@ impl SingleFlightCoordinator {
 
         let (active, is_leader) = {
             let mut guard = self.flights.write();
-            if let Some(active) = guard.get(&key_tuple) {
+            if let Some(active) = guard.get(&key_tuple).cloned() {
                 // Check if existing flight is excessively stale (> 60s)
                 if active.created_at.elapsed() > Duration::from_secs(60) {
                     guard.remove(&key_tuple);
+                    // Awaken any waiters currently attached to the stale flight so they bypass rather than hang!
+                    {
+                        let (lock, cvar) = &*active.sync;
+                        let mut state = match lock.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        state.outcome = Some(FlightOutcome::Bypass);
+                        state.completed = true;
+                        cvar.notify_all();
+                    }
                     let sync = Arc::new((
                         Mutex::new(FlightShared {
                             outcome: None,
@@ -117,7 +127,7 @@ impl SingleFlightCoordinator {
                     guard.insert(key_tuple.clone(), flight.clone());
                     (flight, true)
                 } else {
-                    (active.clone(), false)
+                    (active, false)
                 }
             } else {
                 let sync = Arc::new((
@@ -174,7 +184,7 @@ impl SingleFlightCoordinator {
             match &state.outcome {
                 Some(FlightOutcome::Success(res)) => FlightJoinResult::WaitSuccess(res.clone()),
                 Some(FlightOutcome::Failure(err)) => FlightJoinResult::BypassOrFailed(Some(err.clone())),
-                None => FlightJoinResult::BypassOrFailed(None),
+                Some(FlightOutcome::Bypass) | None => FlightJoinResult::BypassOrFailed(None),
             }
         }
     }
@@ -194,6 +204,28 @@ impl SingleFlightCoordinator {
                 Err(p) => p.into_inner(),
             };
             state.outcome = Some(FlightOutcome::Success(result.clone()));
+            state.completed = true;
+            cvar.notify_all();
+        }
+    }
+
+    /// Notify all waiting requests that the leader succeeded with unshareable side effects
+    /// (e.g. tool calls or non-reusable output) and that each waiter should bypass and
+    /// execute independently using its own capacity lease.
+    pub fn bypass(&self, tenant_id: &str, identity_key: &str) {
+        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        let flight = {
+            let mut guard = self.flights.write();
+            guard.remove(&key_tuple)
+        };
+
+        if let Some(flight) = flight {
+            let (lock, cvar) = &*flight.sync;
+            let mut state = match lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            state.outcome = Some(FlightOutcome::Bypass);
             state.completed = true;
             cvar.notify_all();
         }

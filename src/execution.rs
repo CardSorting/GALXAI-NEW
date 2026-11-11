@@ -9,6 +9,7 @@ use crate::core::joyride::{
     ExecutionIdentityV1, FlightJoinResult, JoyRideCacheKind, JoyRideCacheScope,
     JoyRideDurability, JoyRideEngine, JoyRideInvalidationReason,
     JoyRideSafetyClassification, JoyRideSetMetadata, SingleFlightCoordinator,
+    TokenCompressionService,
 };
 use crate::domain::{
     ExecutionRun, FabricError, InfrastructureEfficiencyMetrics, NormalizedResult, ProviderKind,
@@ -171,6 +172,24 @@ impl HeavensFabric {
         if req.input.is_empty() {
             return Err(FabricError::BadRequest("input messages must not be empty".to_string()));
         }
+        if req.input.iter().all(|m| m.content.trim().is_empty()) {
+            return Err(FabricError::BadRequest(
+                "input message contents must not be entirely empty".to_string(),
+            ));
+        }
+
+        // Canonical token and payload compression pass
+        let (optimized_input, compression_metrics) =
+            TokenCompressionService::optimize_chat_messages(&req.input);
+
+        if compression_metrics.bytes_saved > 0 || compression_metrics.tokens_saved > 0 {
+            let mut m = self.efficiency_metrics.write();
+            m.bytes_reduced_compression += compression_metrics.bytes_saved as u64;
+            m.tokens_estimated_saved += compression_metrics.tokens_saved as u64;
+        }
+
+        let mut req = req;
+        req.input = optimized_input;
 
         let (run, is_new) = self.ledger.create_or_get_idempotent_run(
             tenant_id,
@@ -201,13 +220,51 @@ impl HeavensFabric {
                     run_res.run_id = run.run_id.clone();
                     run_res.completed_at = Utc::now();
 
+                    let mut segment_keys = Vec::new();
+
+                    // Emit and store run.started event
+                    let started_ev = RunEvent {
+                        id: self.stream_hub.next_sequence(tenant_id, &run.run_id),
+                        event: "run.started".to_string(),
+                        data: serde_json::json!({ "run_id": run.run_id }),
+                        created_at: Utc::now(),
+                    };
+                    segment_keys.push(self.r2.store_event_segment(tenant_id, &run.run_id, &started_ev)?);
+                    self.stream_hub.publish(tenant_id, &run.run_id, started_ev);
+
+                    // Emit and store response.delta event containing cached response text
+                    if !run_res.output_text.is_empty() {
+                        let delta_ev = RunEvent {
+                            id: self.stream_hub.next_sequence(tenant_id, &run.run_id),
+                            event: "response.delta".to_string(),
+                            data: serde_json::json!({ "text": run_res.output_text }),
+                            created_at: Utc::now(),
+                        };
+                        segment_keys.push(self.r2.store_event_segment(tenant_id, &run.run_id, &delta_ev)?);
+                        self.stream_hub.publish(tenant_id, &run.run_id, delta_ev);
+                    }
+
+                    // Emit and store run.completed event
+                    let completed_ev = RunEvent {
+                        id: self.stream_hub.next_sequence(tenant_id, &run.run_id),
+                        event: "run.completed".to_string(),
+                        data: serde_json::json!({
+                            "result_url": format!("/v1/runs/{}/result", run.run_id),
+                            "reused_from_cache": true,
+                        }),
+                        created_at: Utc::now(),
+                    };
+                    segment_keys.push(self.r2.store_event_segment(tenant_id, &run.run_id, &completed_ev)?);
+                    self.stream_hub.publish(tenant_id, &run.run_id, completed_ev);
+                    self.stream_hub.close_run(tenant_id, &run.run_id);
+
                     let manifest = self.r2.store_result_and_manifest(
                         tenant_id,
                         &run.run_id,
                         run_res.provider,
                         &run_res.model,
                         &run_res,
-                        vec![],
+                        segment_keys,
                         run_res.usage.clone(),
                         RunStatus::Succeeded,
                     )?;
@@ -229,19 +286,6 @@ impl HeavensFabric {
                         manifest_key,
                         manifest.usage,
                     )?;
-
-                    // Publish completed event to live subscribers
-                    let completed_ev = RunEvent {
-                        id: self.stream_hub.next_sequence(tenant_id, &run.run_id),
-                        event: "run.completed".to_string(),
-                        data: serde_json::json!({
-                            "result_url": format!("/v1/runs/{}/result", run.run_id),
-                            "reused_from_cache": true,
-                        }),
-                        created_at: Utc::now(),
-                    };
-                    self.stream_hub.publish(tenant_id, &run.run_id, completed_ev);
-                    self.stream_hub.close_run(tenant_id, &run.run_id);
 
                     // Record economic and infrastructure efficiency attribution
                     let output_bytes = run_res.output_text.len();
@@ -534,6 +578,17 @@ impl HeavensFabric {
                     run_res.run_id = run_id.to_string();
                     run_res.completed_at = Utc::now();
 
+                    if !run_res.output_text.is_empty() {
+                        let delta_ev = RunEvent {
+                            id: self.stream_hub.next_sequence(tenant_id, run_id),
+                            event: "response.delta".to_string(),
+                            data: serde_json::json!({ "text": run_res.output_text }),
+                            created_at: Utc::now(),
+                        };
+                        segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &delta_ev)?);
+                        self.stream_hub.publish(tenant_id, run_id, delta_ev);
+                    }
+
                     let completed_ev = RunEvent {
                         id: self.stream_hub.next_sequence(tenant_id, run_id),
                         event: "run.completed".to_string(),
@@ -613,6 +668,17 @@ impl HeavensFabric {
                 let mut run_res = coalesced_res.clone();
                 run_res.run_id = run_id.to_string();
                 run_res.completed_at = Utc::now();
+
+                if !run_res.output_text.is_empty() {
+                    let delta_ev = RunEvent {
+                        id: self.stream_hub.next_sequence(tenant_id, run_id),
+                        event: "response.delta".to_string(),
+                        data: serde_json::json!({ "text": run_res.output_text }),
+                        created_at: Utc::now(),
+                    };
+                    segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &delta_ev)?);
+                    self.stream_hub.publish(tenant_id, run_id, delta_ev);
+                }
 
                 let completed_ev = RunEvent {
                     id: self.stream_hub.next_sequence(tenant_id, run_id),
@@ -828,12 +894,9 @@ impl HeavensFabric {
             }
             self.single_flight.complete(tenant_id, &work_key.key, &normalized_result);
         } else {
-            // Execution unsafe for reuse (e.g. side-effecting tool calls or empty output)
-            self.single_flight.fail(
-                tenant_id,
-                &work_key.key,
-                FabricError::BadRequest("result not safe for execution reuse".to_string()),
-            );
+            // Execution unsafe for reuse (e.g. side-effecting tool calls or empty output).
+            // Notify waiting requests to bypass and execute independently using their reserved leases!
+            self.single_flight.bypass(tenant_id, &work_key.key);
         }
         if let Some(mut g) = leader_guard {
             g.mark_completed();
@@ -970,8 +1033,51 @@ impl HeavensFabric {
                 RunStatus::Succeeded,
             )?;
             let manifest_key = R2ObjectStore::manifest_key(tenant_id, run_id);
-            self.ledger
-                .commit_terminal_success(tenant_id, run_id, manifest_key, manifest.usage)
+            let settled = self.ledger
+                .commit_terminal_success(tenant_id, run_id, manifest_key, manifest.usage)?;
+
+            // If the recovered execution is safe for reuse, admit into JoyRide execution cache
+            if ExecutionIdentityV1::is_result_safe_for_reuse(&res) {
+                let input_messages = self.r2.load_input(tenant_id, run_id).unwrap_or_default();
+                let req_for_id = RunSubmissionRequest {
+                    model: res.model.clone(),
+                    provider: Some(res.provider),
+                    pool_id: run.pool_id.clone(),
+                    required_capabilities: run.required_capabilities.clone(),
+                    input: input_messages,
+                    stream: true,
+                };
+                let identity = ExecutionIdentityV1::from_submission(tenant_id, &req_for_id);
+                let work_key = identity.compute_cache_key();
+                if let Ok(val) = serde_json::to_value(&res) {
+                    let meta = JoyRideSetMetadata {
+                        cache_kind: JoyRideCacheKind::HotExecution,
+                        scope: JoyRideCacheScope::task(tenant_id),
+                        owner_task_id: tenant_id.to_string(),
+                        ttl_ms: 120_000,
+                        estimated_bytes: None,
+                        fingerprint: work_key.fingerprint.clone(),
+                        workspace_fingerprint: String::new(),
+                        approval_boundary_id: String::new(),
+                        durability: JoyRideDurability::MemoryOnly,
+                        invalidation_reasons: vec![JoyRideInvalidationReason::TtlExpired],
+                        cleanup_handler: None,
+                        admission_reason: "reconciled_execution_result_reuse".to_string(),
+                        safety_classification: JoyRideSafetyClassification::Workspace,
+                        generation: 1,
+                        dependency_fingerprint: None,
+                        lockfile_fingerprint: None,
+                        git_head: None,
+                        environment_fingerprint: None,
+                        runtime_version: None,
+                        tool_version: None,
+                        relevant_file_hashes: None,
+                    };
+                    let _ = self.joyride.set(&work_key.key, val, meta);
+                }
+            }
+
+            Ok(settled)
         } else {
             self.ledger.transition_run_status(
                 tenant_id,

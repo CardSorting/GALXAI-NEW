@@ -160,6 +160,11 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Validates whether a string is a valid 64-character hexadecimal SHA-256 digest.
+pub fn is_valid_sha256_hex(h: &str) -> bool {
+    h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// Constant-time byte comparison to mitigate timing side-channel attacks on bearer tokens.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {

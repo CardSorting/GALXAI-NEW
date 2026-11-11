@@ -126,3 +126,55 @@ pub fn create_run_hot_cache_key(tenant_id: &str, run_id: &str, artifact: &str) -
         }),
     )
 }
+
+/// Boundary-aware secret and credential detector for JoyRide cache admission control.
+pub fn contains_sensitive_secrets(text: &str) -> bool {
+    let exact_patterns = [
+        "sk-ant-",
+        "AIza",
+        "ghp_",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "Bearer ",
+        "-----BEGIN PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----",
+    ];
+    for p in &exact_patterns {
+        if text.contains(p) {
+            return true;
+        }
+    }
+
+    // Boundary-aware OpenAI key detection:
+    // Must NOT match English words ending with 'sk-' (e.g. "task-", "disk-", "risk-", "flask-").
+    // Must match authentic OpenAI secret keys (e.g. "sk-proj-", "sk-admin-", "sk-svcacct-",
+    // or standalone "sk-" followed by at least 15 base64/hex characters).
+    for (idx, _) in text.match_indices("sk-") {
+        let is_word_continuation = if idx > 0 {
+            text[..idx]
+                .chars()
+                .last()
+                .map(|c| c.is_alphanumeric())
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if !is_word_continuation {
+            let remainder = &text[idx + 3..];
+            if remainder.starts_with("proj-")
+                || remainder.starts_with("svcacct-")
+                || remainder.starts_with("admin-")
+                || (remainder.chars().take(15).count() >= 15
+                    && remainder
+                        .chars()
+                        .take(15)
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}

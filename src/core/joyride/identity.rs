@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::joyride::compression::TokenCompressionService;
 use crate::core::joyride::keys::{create_joyride_fingerprint, JoyRideKeyMaterial};
 use crate::domain::run::{NormalizedResult, RunSubmissionRequest};
 use crate::plumbing::crypto::sha256_hex;
@@ -36,13 +37,16 @@ impl ExecutionIdentityV1 {
             .collect();
         caps.sort();
 
-        // Deterministic hash of input messages
-        let input_val = serde_json::to_value(&req.input).unwrap_or(serde_json::Value::Null);
+        // Deterministically normalize messages so superficial whitespace variance outside
+        // code blocks does not prevent semantic cache reuse while code blocks and json are preserved verbatim.
+        let (normalized_input, _) = TokenCompressionService::optimize_chat_messages(&req.input);
+
+        // Deterministic hash of normalized input messages
+        let input_val = serde_json::to_value(&normalized_input).unwrap_or(serde_json::Value::Null);
         let input_hash = create_joyride_fingerprint(&input_val);
 
-        // Deterministically hash all system and developer instructions across the entire input
-        let system_contents: Vec<&str> = req
-            .input
+        // Deterministically hash all system and developer instructions across the normalized input
+        let system_contents: Vec<&str> = normalized_input
             .iter()
             .filter(|m| m.role == "system" || m.role == "developer")
             .map(|m| m.content.as_str())

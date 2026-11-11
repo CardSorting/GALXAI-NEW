@@ -45,11 +45,23 @@ pub enum SimulatedFault {
 #[derive(Clone, Default)]
 pub struct ProviderAdapterRegistry {
     faults_by_shard_or_key: SharedState<HashMap<String, SimulatedFault>>,
+    simulated_tool_calls: SharedState<HashMap<String, Vec<serde_json::Value>>>,
 }
 
 impl ProviderAdapterRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Inject simulated tool calls for a specific API key to test tool-call side effects and single-flight bypass.
+    pub fn set_tool_calls_for_api_key(&self, api_key: &str, tool_calls: Vec<serde_json::Value>) {
+        let mut guard = self.simulated_tool_calls.write();
+        guard.insert(api_key.to_string(), tool_calls);
+    }
+
+    pub fn clear_tool_calls_for_api_key(&self, api_key: &str) {
+        let mut guard = self.simulated_tool_calls.write();
+        guard.remove(api_key);
     }
 
     /// Inject a simulated fault for a specific API key to test rate-limit cooldowns, timeouts, etc.
@@ -129,15 +141,25 @@ impl ProviderAdapterRegistry {
         let full_text = format!("{chunk1}{chunk2}");
         let completion_tokens = (full_text.split_whitespace().count() as u32).max(1) * 3;
 
-        let chunks = vec![
+        let simulated_tc = self
+            .simulated_tool_calls
+            .read()
+            .get(&req.api_key)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut chunks = vec![
             ProviderStreamChunk::DeltaText(chunk1),
             ProviderStreamChunk::DeltaText(chunk2),
         ];
+        for tc in &simulated_tc {
+            chunks.push(ProviderStreamChunk::ToolCall(tc.clone()));
+        }
 
         Ok(ProviderExecutionOutcome {
             chunks,
             full_text,
-            tool_calls: Vec::new(),
+            tool_calls: simulated_tc,
             usage: UsageRecord {
                 prompt_tokens,
                 completion_tokens,
@@ -161,6 +183,8 @@ impl IProviderAdapterRegistry for ProviderAdapterRegistry {
     fn clear_faults(&self) {
         let mut guard = self.faults_by_shard_or_key.write();
         guard.clear();
+        let mut tc = self.simulated_tool_calls.write();
+        tc.clear();
     }
 }
 

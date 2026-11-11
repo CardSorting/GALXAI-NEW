@@ -39,7 +39,12 @@ impl R2ObjectStore {
     }
 
     pub fn cas_key(tenant_id: &str, hash_hex: &str) -> String {
-        format!("tenants/{tenant_id}/cas/{hash_hex}")
+        format!("tenants/{tenant_id}/cas/{}", hash_hex.to_ascii_lowercase())
+    }
+
+    /// Check if a hash string is a valid 64-character lowercase/uppercase hex SHA-256 digest.
+    pub fn is_valid_sha256_hex(h: &str) -> bool {
+        crate::crypto::is_valid_sha256_hex(h)
     }
 
     /// Stores a blob under its cryptographic SHA-256 digest in the tenant CAS namespace.
@@ -53,12 +58,18 @@ impl R2ObjectStore {
 
     /// Retrieves a blob by its content hash and verifies cryptographic integrity on read.
     pub fn get_cas_blob(&self, tenant_id: &str, expected_hash: &str) -> Result<Vec<u8>, FabricError> {
-        let key = Self::cas_key(tenant_id, expected_hash);
+        if !Self::is_valid_sha256_hex(expected_hash) {
+            return Err(FabricError::BadRequest(format!(
+                "invalid CAS SHA-256 hash format: {expected_hash}"
+            )));
+        }
+        let expected_hash_lower = expected_hash.to_ascii_lowercase();
+        let key = Self::cas_key(tenant_id, &expected_hash_lower);
         let bytes = self.get_bytes(&key)?;
         let actual_hash = sha256_hex(&bytes);
-        if actual_hash != expected_hash {
+        if actual_hash != expected_hash_lower {
             return Err(FabricError::BadRequest(format!(
-                "CAS integrity verification failed: expected {expected_hash}, got {actual_hash}"
+                "CAS integrity verification failed: expected {expected_hash_lower}, got {actual_hash}"
             )));
         }
         Ok(bytes)
@@ -98,7 +109,9 @@ impl R2ObjectStore {
         let bytes = serde_json::to_vec_pretty(messages)
             .map_err(|e| FabricError::BadRequest(e.to_string()))?;
         let checksum = sha256_hex(&bytes);
-        self.put_bytes(&key, bytes);
+        self.put_bytes(&key, bytes.clone());
+        let cas_key = Self::cas_key(tenant_id, &checksum);
+        self.put_if_absent(&cas_key, bytes);
         Ok((key, checksum))
     }
 
@@ -176,7 +189,9 @@ impl R2ObjectStore {
         let result_bytes = serde_json::to_vec_pretty(result)
             .map_err(|e| FabricError::BadRequest(e.to_string()))?;
         let result_checksum_sha256 = sha256_hex(&result_bytes);
-        self.put_bytes(&result_key, result_bytes);
+        self.put_bytes(&result_key, result_bytes.clone());
+        let cas_result_key = Self::cas_key(tenant_id, &result_checksum_sha256);
+        self.put_if_absent(&cas_result_key, result_bytes);
 
         let manifest = ResultManifest {
             run_id: run_id.to_string(),

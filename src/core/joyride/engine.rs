@@ -71,24 +71,7 @@ impl JoyRideEngine {
 
     /// Check whether a serialized value or key contains unauthorized credentials / API keys.
     fn contains_sensitive_secrets(text: &str) -> bool {
-        let patterns = [
-            "sk-ant-",
-            "sk-",
-            "AIza",
-            "ghp_",
-            "xoxb-",
-            "xoxp-",
-            "AKIA",
-            "Bearer ",
-            "-----BEGIN PRIVATE KEY-----",
-            "-----BEGIN RSA PRIVATE KEY-----",
-        ];
-        for p in &patterns {
-            if text.contains(p) {
-                return true;
-            }
-        }
-        false
+        crate::core::joyride::keys::contains_sensitive_secrets(text)
     }
 
     /// Actively sweep expired entries from the cache.

@@ -150,8 +150,10 @@ impl ICredentialVault for CredentialVault {
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hex::encode(hasher.finalize())
+    crate::plumbing::crypto::sha256_hex(data)
+}
+
+pub fn is_valid_sha256_hex(h: &str) -> bool {
+    crate::plumbing::crypto::is_valid_sha256_hex(h)
 }
 
