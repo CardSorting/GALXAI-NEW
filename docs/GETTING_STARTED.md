@@ -1,53 +1,60 @@
 <!-- [LAYER: UI] -->
 # Getting Started
 
-This walkthrough prepares a local GALXAI checkout, explains its architecture, and shows the standard verification path.
+GALXAI asks whether reusing safe, repeated inference work can reduce provider demand enough to help distinct requests—and where the added machinery makes Direct execution the better choice. This guide gets you from a local run to the evidence behind that question.
 
-> **Scope:** The ledger, queue, artifact store, and provider implementation currently run in process; provider responses are simulated. The Commission studies are offline models, not production telemetry or live-provider tests.
+> **Current scope:** This is an in-process Rust demonstration and an offline study harness. Provider responses are generated locally; the ledger, queue, stream hub, and artifact store are in memory. The studies are synthetic or normalized models, not live-provider tests or production telemetry.
 
-## Prerequisites
+## 1. Prepare the workspace
 
-- Rust stable with `rustfmt` and Clippy components.
-- Node.js 20 or newer for the repository CLI tools.
-- Git.
-
-The verification tools use Node built-ins; no `npm install` is required.
-
-## Build and verify
+Install Rust stable with `rustfmt` and Clippy, Node.js 20 or newer, and Git. The repository checks use Node built-ins, so you do not need to install npm packages.
 
 ```bash
 cargo build
-npm run verify
 ```
 
-To run a single layer of checks:
+## 2. Run the local demonstration
 
 ```bash
-cargo fmt --all -- --check
-cargo test
-npm run lint:clippy
-node bin/joy-check.mjs . --theme strict
-npm run docs:check
-node bin/joy-trinity.mjs selftest
+cargo run
 ```
 
-## Read the system
+The program registers sample tenant and provider-shard data, submits one run, processes it, then prints the generated response, run events, and result manifest. The sample credentials are placeholders used by the local model; no external provider is contacted.
 
-1. Start with the [repository README](../README.md) and [documentation portal](README.md).
-2. Read the [Constitution](CONSTITUTION.md) and [Project Map](PROJECT_MAP.md) for boundaries and ownership.
-3. Follow the [system architecture](knowledgebase/01-system-architecture.md) and [domain model](knowledgebase/02-domain-model-and-state-machine.md).
-4. Review the [API reference](knowledgebase/04-api-reference-and-delivery-modes.md) before changing HTTP behavior.
-5. Use the [Code-to-Doc Map](CODE_TO_DOC_MAP.md) before editing an implementation area.
-
-## Make a small change
-
-Identify the owning zone, update its contract and tests, then update the matching documentation. New Markdown files use `<!-- [LAYER: UI] -->` unless they are under `spec/` or `workflows/`; see [Codebase Standards](CODEBASE_STANDARDS.md). Run `npm run docs:check` after documentation changes and `npm run verify` before a code change is considered ready.
-
-## Explore the execution-strategy studies
+## 3. Run the strategy studies
 
 ```bash
 cargo run -- simulate --commission12-study --seed 42 --count 100 --json
 cargo run -- simulate --commission13-study --seed 42 --count 100 --json
 ```
 
-These commands compare Direct, JoyRide, single-flight, Full GALX, and selective-bypass candidates using local synthetic inputs. They do not call live providers. Read [KB-06](knowledgebase/06-execution-strategies-and-candidate-study.md) before interpreting cost, throughput, or capacity values.
+Commission 12 compares candidate execution strategies on a synthetic request mix. Commission 13 models competing requests sharing constrained resources. Both commands emit JSON for inspection; all reported costs, capacity, and performance values are model outputs.
+
+The clearest capacity example is a matched Commission 13 provider-limited case: Direct completed 7 cold-unique competing requests, while Selective completed 39; total completions rose from 15 to 79 of 80. Full GALX also completed 79 and had twice Selective’s modeled GALX charge in that case. The run still missed its latency, failure/deadline, and provider-utilization gates. A separate [Commission 7 high-churn comparison](COMMISSION-7-RESEARCH-FINDINGS.md) showed Full GALX costing more than Direct. Read the [strategy study guide](knowledgebase/06-execution-strategies-and-candidate-study.md) for the comparisons, methods, and limits before drawing conclusions.
+
+## 4. Follow the code and evidence
+
+1. Read the [repository README](../README.md) for the project objective and current implementation boundary.
+2. Use the [system architecture reference](knowledgebase/01-system-architecture.md) and [project map](PROJECT_MAP.md) to find code ownership.
+3. Read [KB-06](knowledgebase/06-execution-strategies-and-candidate-study.md), then the [final claim validation](COMMISSION-15-FINAL-CLAIM-VALIDATION.md) for research results and counterexamples.
+4. Check the [Code-to-Doc Map](CODE_TO_DOC_MAP.md) before changing code, then update the matching docs and tests.
+
+The [documentation portal](README.md) links to API, domain, operations, ADR, and commission records. The [engineering wiki](wiki/Home.md) explains system concepts and current implementation boundaries.
+
+## 5. Verify a change
+
+Run the full workspace checks before submitting an implementation change:
+
+```bash
+npm run verify
+```
+
+For documentation-only edits, run the focused documentation and architecture checks:
+
+```bash
+npm run docs:check
+node bin/joy-check.mjs . --theme strict
+git diff --check
+```
+
+Markdown documents use a `<!-- [LAYER: UI] -->` header. See [Codebase Standards](CODEBASE_STANDARDS.md) and [Contributing](../CONTRIBUTING.md) for the repository rules and review workflow.

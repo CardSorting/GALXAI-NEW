@@ -8,6 +8,7 @@ This portal is the authoritative entry point for architecture, APIs, operations,
 | Need | Start here |
 |---|---|
 | Learn the repository and make a first change | [Getting Started](GETTING_STARTED.md) |
+| Read a localized project overview | [README translations](i18n/README.md) |
 | Understand zones, paths, and interfaces | [Constitution](CONSTITUTION.md) · [Project Map](PROJECT_MAP.md) · [Codebase Standards](CODEBASE_STANDARDS.md) |
 | Find which docs a code change affects | [Code-to-Doc Map](CODE_TO_DOC_MAP.md) |
 | Understand system behavior | [Knowledgebase](knowledgebase/README.md) |
