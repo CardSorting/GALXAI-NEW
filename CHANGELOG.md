@@ -13,6 +13,7 @@ Behavior, interface, and documentation changes are recorded here. Entries descri
 
 ### Changed
 
+- Overhauled repository README with open-source presentation standards: hero banners, architecture flowcharts, empirical findings matrices, interactive terminal walkthroughs, REST API reference, and curated documentation links.
 - Replaced machine-specific documentation links with repository-relative links and aligned Markdown and config/script layer tags with configured ownership.
 - Updated the project map and validation instructions for the current simulation and research modules.
 - Clarified that research and economic outputs are modeled unless independently verified in production.
