@@ -1,4 +1,4 @@
-<!-- [LAYER: CORE] -->
+<!-- [LAYER: UI] -->
 
 # HEAV3NS Federated Inference Fabric (`galxai`)
 
@@ -10,14 +10,17 @@
 
 ## Joyzoning Architectural Sovereignty
 
-This repository strictly conforms to the conventions, strategies, and operational protocols of **HEAV3NS-JOY**:
-- **[AGENTS.md](AGENTS.md)**: Operational Acquisition Protocol for Coding Agents (the 5 phases, mandatory rules, and 8-point self-check rubric).
-- **[SOUL.md](SOUL.md)**: Operating principles for coding agents (Sovereignty first, Proof before mutation, Smallest sufficient context).
-- **[VALIDATION_REPORT.md](VALIDATION_REPORT.md)**: Comprehensive sovereign audit report proving **100% Joyzoning Conformance (0 blocking violations)** and **100% Stability Index**.
-- **[docs/CONSTITUTION.md](docs/CONSTITUTION.md)**: The Sovereign Constitution of the HEAV3NS Fabric.
-- **[docs/PROJECT_MAP.md](docs/PROJECT_MAP.md)**: 1-to-1 directory map of all zones, files, line counts, and contracts.
-- **[spec/](spec/00-CANONICAL-MODEL.md)**: Formal Joyzoning specifications (`00-CANONICAL-MODEL` through `05-PORTABLE-SUBSTRATE-TRINITY`).
-- **[workflows/](workflows/01-TRIAD-AUDIT-PLANNING.md)**: Standard operating procedures (Triad Audit, Tactical Refactoring SOPs, JoyRide ergonomics).
+This repository follows the five-zone Joyzoning model and the repository-specific controls in:
+
+- [AGENTS.md](AGENTS.md): required agent workflow, zone rules, and self-check.
+- [SOUL.md](SOUL.md): operating principles for coding agents.
+- [CONTRIBUTING.md](CONTRIBUTING.md): contributor, documentation, and verification requirements.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SUPPORT.md](SUPPORT.md): community conduct and support routes.
+- [SECURITY.md](SECURITY.md): private vulnerability reporting and scope.
+- [CHANGELOG.md](CHANGELOG.md) and [ROADMAP.md](ROADMAP.md): project history and planned work.
+- [VALIDATION_REPORT.md](VALIDATION_REPORT.md): dated results from the latest local verification run.
+- [Constitution](docs/CONSTITUTION.md) and [Project Map](docs/PROJECT_MAP.md): architecture invariants and current path ownership.
+- [Specifications](spec/00-CANONICAL-MODEL.md) and [Workflows](workflows/01-TRIAD-AUDIT-PLANNING.md): normative rules and engineering methods.
 
 ---
 
@@ -38,12 +41,17 @@ The execution plane of an inference system is **not** complete when a request is
 
 | Section | Path | Purpose |
 | :--- | :--- | :--- |
-| **Documentation Portal** | [`docs/README.md`](file:///Users/bozoegg/Desktop/GALXAI/docs/README.md) | Master index of all architectural, operational, and historical documentation |
-| **Knowledgebase** | [`docs/knowledgebase/README.md`](file:///Users/bozoegg/Desktop/GALXAI/docs/knowledgebase/README.md) | Deep technical reference covering the 3 planes, DDD domain model, security, HTTP API, and Joy-Zoning v10 |
-| **Engineering Wiki** | [`docs/wiki/Home.md`](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/Home.md) | Developer onboarding, GALX-to-HEAV3NS concept mapping, federation guides, R2 layout, and FAQ |
-| **Architecture Decision Records (ADRs)** | [`docs/adr/README.md`](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/README.md) | Formal architectural decisions (`ADR-0001` through `ADR-0006`) |
-| **Post-Mortems** | [`docs/post-mortems/README.md`](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/README.md) | Blameless incident analyses and engineering mitigations (`PM-001` through `PM-005`) |
-| **Operational Playbooks** | [`docs/playbooks/README.md`](file:///Users/bozoegg/Desktop/GALXAI/docs/playbooks/README.md) | Actionable on-call runbooks for incident response, reconciliation, key rotation, and recovery (`PB-001` through `PB-005`) |
+| **Documentation Portal** | [`docs/README.md`](docs/README.md) | Master index of all architectural, operational, and historical documentation |
+| **Knowledgebase** | [`docs/knowledgebase/README.md`](docs/knowledgebase/README.md) | Deep technical reference covering the 3 planes, DDD domain model, security, HTTP API, and Joy-Zoning v10 |
+| **Engineering Wiki** | [`docs/wiki/Home.md`](docs/wiki/Home.md) | Developer onboarding, GALX-to-HEAV3NS concept mapping, federation guides, R2 layout, and FAQ |
+| **Architecture Decision Records (ADRs)** | [`docs/adr/README.md`](docs/adr/README.md) | Formal architectural decisions (`ADR-0001` through `ADR-0006`) |
+| **Post-Mortems** | [`docs/post-mortems/README.md`](docs/post-mortems/README.md) | Blameless incident analyses and engineering mitigations (`PM-001` through `PM-005`) |
+| **Operational Playbooks** | [`docs/playbooks/README.md`](docs/playbooks/README.md) | Actionable on-call runbooks for incident response, reconciliation, key rotation, and recovery (`PB-001` through `PB-005`) |
+| **Contributor Guide** | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Required change, review, documentation, and verification process |
+| **Documentation Guide** | [`docs/DOCS_GUIDE.md`](docs/DOCS_GUIDE.md) | Taxonomy, style, evidence, links, and templates |
+| **Code-to-Doc Map** | [`docs/CODE_TO_DOC_MAP.md`](docs/CODE_TO_DOC_MAP.md) | Documentation updates required by code area |
+| **Operations** | [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | Operational checks and incident routing |
+| **Security Policy** | [`SECURITY.md`](SECURITY.md) | Private vulnerability reporting and scope |
 
 ---
 
@@ -57,80 +65,54 @@ GALXAI/
 ├── stability.config.json       # Layer entropy, logic density & complexity thresholds
 ├── SOUL.md                     # Agent soul & operating principles
 ├── AGENTS.md                   # Operational acquisition protocol for agents
-├── VALIDATION_REPORT.md        # 100% Joyzoning sovereign conformance audit report
+├── VALIDATION_REPORT.md        # Dated local verification snapshot
+├── CONTRIBUTING.md             # Contribution and review procedure
+├── SECURITY.md                 # Private vulnerability reporting
 ├── runner.md                   # [LAYER: UI] Original architectural specification
 ├── bin/                        # [LAYER: UI] joy-check and joy CLI tools
 ├── spec/                       # [LAYER: DOMAIN] 00..05 Joyzoning specifications
 ├── workflows/                  # [LAYER: CORE] 01..05 Standard operating procedures
 ├── src/
-│   ├── lib.rs                  # [LAYER: CORE] Composition root & build_default_fabric
-│   ├── main.rs                 # [LAYER: UI] End-to-end CLI demonstration binary
-│   ├── domain/                 # [LAYER: DOMAIN] Pure DDD Aggregates, Interfaces & Specs
-│   │   ├── mod.rs
-│   │   ├── interfaces/         # Formal Contractual Sovereignty traits (ID1Ledger, etc.)
-│   │   ├── types/              # Pure domain value types & DTOs
-│   │   ├── errors.rs           # FabricError taxonomy
-│   │   ├── identity.rs         # Validated TenantId, ShardId, PoolId, RunId
-│   │   ├── shard.rs            # Shard aggregate, ModelEvidence, Capability, ProviderKind
-│   │   ├── pool.rs             # WorkloadPool aggregate, Lease, SelectionPolicy
-│   │   ├── run.rs              # ExecutionRun aggregate, RunStatus 14-state machine
-│   │   └── specifications.rs   # DDD Specification<T> trait & FabricDomainEvent
-│   ├── core/                   # [LAYER: CORE] Application Orchestration & JoyRide Cache
-│   │   ├── mod.rs
-│   │   └── joyride/            # Bounded hot-execution cache & SHA-256 keys
-│   ├── plumbing/               # [LAYER: PLUMBING] Stateless Crypto, Sync & Linter
-│   │   ├── mod.rs
-│   │   ├── crypto.rs           # AesGcmVault, constant_time_eq, sha256_hex
-│   │   ├── sync.rs             # SharedState<T> poison-resilient RwLock wrapper
-│   │   └── joy_zoning.rs       # Joy-Zoning v10 architectural linter
-│   ├── crypto.rs               # [LAYER: INFRASTRUCTURE] CredentialVault (implements ICredentialVault)
-│   ├── federation.rs           # [LAYER: CORE] ShardRegistry, PoolCoordinatorDO, Router
-│   ├── execution.rs            # [LAYER: CORE] HeavensFabric engine, StreamHubDO, DispatchQueue
-│   ├── ledger.rs               # [LAYER: INFRASTRUCTURE] D1Ledger (implements ID1Ledger)
-│   ├── storage.rs              # [LAYER: INFRASTRUCTURE] R2ObjectStore (implements IR2ObjectStore)
-│   ├── providers.rs            # [LAYER: INFRASTRUCTURE] ProviderAdapterRegistry (implements IProviderAdapterRegistry)
-│   └── api.rs                  # [LAYER: UI] Axum HTTP Gateway & SSE endpoints
-├── tests/
-│   └── acceptance.rs           # [LAYER: UI] 18 end-to-end acceptance & fault-injection scenarios
-└── docs/
-    ├── README.md               # Master documentation index
-    ├── CONSTITUTION.md         # Sovereign Constitution
-    ├── PROJECT_MAP.md          # 1-to-1 directory and zone map
-    ├── knowledgebase/          # KB-01 through KB-05
-    ├── wiki/                   # Home, Getting Started, Federation, R2 Layout, FAQ
-    ├── adr/                    # ADR-0001 through ADR-0006
-    ├── post-mortems/           # PM-001 through PM-005
-    └── playbooks/              # PB-001 through PB-005
+│   ├── domain/                 # [LAYER: DOMAIN] Domain model, interfaces, simulations, policies
+│   ├── core/                   # [LAYER: CORE] Execution, JoyRide, capacity and simulation orchestration
+│   ├── plumbing/               # [LAYER: PLUMBING] Stateless primitives and architectural validator
+│   ├── ui/                     # [LAYER: UI] CLI and user-facing presentation
+│   ├── execution.rs            # [LAYER: CORE] Durable execution lifecycle
+│   ├── federation.rs           # [LAYER: CORE] Shard, pool, and federation routing
+│   ├── api.rs                  # [LAYER: UI] HTTP gateway and SSE delivery
+│   └── crypto.rs, ledger.rs, providers.rs, storage.rs # [LAYER: INFRASTRUCTURE]
+├── tests/                      # [LAYER: UI] Acceptance and integration coverage
+├── docs/                       # Reference, operations, decisions, incidents, and research
+└── deliverables/               # Reviewed report and presentation artifacts
 ```
 
 ---
 
 ## Quickstart & Verification
 
-### 1. Run the Full Rust Test Suite
+### Run all repository checks
 
 ```bash
+npm run verify
+```
+
+This runs formatting, Rust tests, Clippy, the strict Joyzoning audit, documentation integrity, and the portable Trinity self-test.
+
+### Run a focused check
+
+```bash
+node bin/joy-check.mjs . --theme strict
+npm run docs:check
 cargo test
 ```
 
-All 18 acceptance scenarios (BYOK shards, lease reservations, 429 rate-limit cooldowns, upstream timeouts and `UNKNOWN` reconciliation, R2 immutable segment persistence, SSE event replays, and documentation integrity) are verified.
-
-### 2. Run the Sovereign Joyzoning Audit
-
-```bash
-node bin/joy-check.mjs .
-```
-
-Verifies 100% Joyzoning conformance across all 5 canonical zones, strict DAG acyclicity, zero cross-zone axiomatic leaks, and top-of-file `[LAYER]` tags.
-
-### 3. Run the Architectural Health Doctor
+### Inspect architecture health
 
 ```bash
 node bin/joy-check.mjs . --doctor
 ```
 
-Renders multivariate structural metrics, Gini hubbiness, logic density hotspots, Tarjan bridges, and contract coverage.
-```
+See [Getting Started](docs/GETTING_STARTED.md) for the local workflow and [CI Integration](docs/CI_INTEGRATION.md) for the pull request gate.
 
-All acceptance criteria from `runner.md` (single/multi-key routing, multi-provider pools, expired capability rejection, 429 rate-limit cooldowns, idempotency, concurrency leases, SSE disconnect/reconnect replay, timeout `UNKNOWN` protection, tenant isolation, R2 manifest verification, and HTTP gateway endpoints) are verified in [`tests/acceptance.rs`](file:///Users/bozoegg/Desktop/GALXAI/tests/acceptance.rs).
+The acceptance coverage is in [`tests/acceptance.rs`](tests/acceptance.rs); each test documents the behavior it exercises. See [Validation Report](VALIDATION_REPORT.md) for the latest dated check evidence.
 

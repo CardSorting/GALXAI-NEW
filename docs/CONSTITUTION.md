@@ -1,4 +1,4 @@
-<!-- [LAYER: DOMAIN] -->
+<!-- [LAYER: UI] -->
 # The Sovereign Constitution of the HEAV3NS Federated Inference Fabric
 
 This document defines the immutable laws of structural integrity, spatial sovereignty, and governed agentic execution for **GALXAI (HEAV3NS Fabric)**. It serves as the final arbiter of architectural truth across the repository.

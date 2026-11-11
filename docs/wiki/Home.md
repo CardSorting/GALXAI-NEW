@@ -1,52 +1,52 @@
-<!-- [LAYER: CORE] -->
+<!-- [LAYER: UI] -->
 
 # HEAV3NS Engineering Wiki — Home
 
-Welcome to the **HEAV3NS Federated Inference Fabric (`galxai`) Engineering Wiki**.
+Welcome to the **GALXAI / HEAV3NS Rust workspace engineering wiki**.
+
+> **Current-state note:** The repository contains an in-process Axum demonstration and offline research harnesses. `D1Ledger`, `R2ObjectStore`, `DispatchQueue`, and `StreamHubDO` are local abstractions backed by process memory; provider responses are simulated. The Cloudflare fabric described here is a target mapping, not a deployed integration.
 
 ---
 
 ## Wiki Navigation
 
-1. [**Home & GALX-to-HEAV3NS Translation Matrix**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/Home.md) *(current page)*
-2. [**Getting Started & Developer Guide**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/Getting-Started-and-Developer-Guide.md)
-3. [**Federation, Shards & Workload Pools**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/Federation-Shards-and-Pools.md)
-4. [**Durable Execution & R2 Storage Layout**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/Durable-Execution-and-R2-Storage-Layout.md)
-5. [**FAQ & Troubleshooting**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/FAQ-and-Troubleshooting.md)
+1. [**Home & Current Implementation Map**](Home.md) *(current page)*
+2. [**Getting Started & Developer Guide**](Getting-Started-and-Developer-Guide.md)
+3. [**Federation, Shards & Workload Pools**](Federation-Shards-and-Pools.md)
+4. [**Execution Recovery Model & Artifact Layout**](Durable-Execution-and-R2-Storage-Layout.md)
+5. [**Workload-Aware Execution Strategy**](Workload-Aware-Execution-Strategy.md)
+6. [**FAQ & Troubleshooting**](FAQ-and-Troubleshooting.md)
 
 **Related Documentation Sections**:
-- [Knowledgebase (`docs/knowledgebase/`)](file:///Users/bozoegg/Desktop/GALXAI/docs/knowledgebase/README.md)
-- [Architecture Decision Records (`docs/adr/`)](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/README.md)
-- [Incident Post-Mortems (`docs/post-mortems/`)](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/README.md)
-- [Operational Playbooks (`docs/playbooks/`)](file:///Users/bozoegg/Desktop/GALXAI/docs/playbooks/README.md)
+- [Knowledgebase (`docs/knowledgebase/`)](../knowledgebase/README.md)
+- [Architecture Decision Records (`docs/adr/`)](../adr/README.md)
+- [Incident Post-Mortems (`docs/post-mortems/`)](../post-mortems/README.md)
+- [Operational Playbooks (`docs/playbooks/`)](../playbooks/README.md)
 
 ---
 
-## How GALXAI Translates to the HEAV3NS Cloud Fabric
+## Domain Concepts and Intended Cloud Mapping
 
-The central architectural insight of `galxai` is that **GALXAI's federation primitives (Shards, Pools, Capability Registries, Leases, Cooldowns, and Receipts) map naturally onto Cloudflare's edge coordination substrate**—with one crucial ownership boundary change: **every shard belongs to a single tenant (BYOK)**.
+The Rust model preserves GALXAI's tenant-owned shards, workload pools, capability evidence, leases, cooldowns, and run receipts. Their Cloudflare equivalents below describe intended adapter boundaries only. See the [system architecture reference](../knowledgebase/01-system-architecture.md) for what is actually executable today.
 
-| GALXAI Concept | HEAV3NS Cloud Fabric Equivalent | Concrete Rust Implementation |
+| GALXAI concept | Intended external mapping | Current local implementation |
 | :--- | :--- | :--- |
-| **Shard** | Customer-owned provider credential (`OpenAI`, `Anthropic`, `Google`) and its verified capabilities | [`domain::Shard`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L76-L88), [`federation::ShardRegistry`](file:///Users/bozoegg/Desktop/GALXAI/src/federation.rs#L15-L18) |
-| **Pool** | Collection of eligible tenant shards serving a compatible workload | [`domain::WorkloadPool`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/pool.rs#L28-L37) |
-| **Federation** | Coordination and capability-aware routing across independent workload pools | [`federation::FederationRouter`](file:///Users/bozoegg/Desktop/GALXAI/src/federation.rs#L342-L345) |
-| **Capability Registry** | Freshness-verified provider/model capability index (`verified_at`, `expires_at`) | [`domain::ModelEvidence`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L43-L48), [`Shard::supports`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L90-L100) |
-| **Shard Selection** | Capability-aware credential selection (`LeastLoaded`, `ProviderPreference`, `RoundRobin`) | [`federation::PoolCoordinatorDO::acquire_lease`](file:///Users/bozoegg/Desktop/GALXAI/src/federation.rs#L136-L255) |
-| **Cooldown** | Per-shard and per-pool rate-limit (HTTP 429) and failure backoff state | [`ShardAvailability::Cooldown`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L63), [`report_shard_rate_limit`](file:///Users/bozoegg/Desktop/GALXAI/src/federation.rs#L274-L306) |
-| **Lease** | Exclusive concurrency reservation on a shard within a pool | [`domain::Lease`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/pool.rs#L11-L18) |
-| **Relay** | Inference execution runner & multi-provider protocol adapter | [`execution::HeavensFabric`](file:///Users/bozoegg/Desktop/GALXAI/src/execution.rs#L105-L113), [`providers::ProviderAdapterRegistry`](file:///Users/bozoegg/Desktop/GALXAI/src/providers.rs#L43-L45) |
-| **Receipt** | Durable execution record, usage attribution, and SHA-256 R2 manifest | [`domain::ExecutionRun`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/run.rs#L102-L119), [`domain::ResultManifest`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/run.rs#L216-L229), [`domain::AttributionRecord`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/run.rs#L88-L98) |
+| **Shard** | Tenant credential and provider capability record | [`domain::Shard`](../../src/domain/shard.rs#L76-L88), local [`ShardRegistry`](../../src/federation.rs#L15-L18) |
+| **Pool** | Tenant-scoped routing group | [`domain::WorkloadPool`](../../src/domain/pool.rs#L28-L37), stored in the in-memory ledger model |
+| **Federation** | Capability-aware coordination across pools | [`FederationRouter`](../../src/federation.rs#L342-L345) in one process |
+| **Capability evidence** | Provider/model capability record with freshness window | [`ModelEvidence`](../../src/domain/shard.rs#L43-L48), [`Shard::supports`](../../src/domain/shard.rs#L90-L100) |
+| **Shard selection** | Durable-object coordination or equivalent | [`PoolCoordinatorDO::acquire_lease`](../../src/federation.rs#L136-L255), implemented with local state |
+| **Cooldown** | Persisted per-shard and per-pool rate-limit/backoff state | [`ShardAvailability::Cooldown`](../../src/domain/shard.rs#L63), local failure handling |
+| **Lease** | Shared concurrency reservation | [`domain::Lease`](../../src/domain/pool.rs#L11-L18), held in process memory |
+| **Relay** | Queue worker and live provider protocol adapter | [`HeavensFabric`](../../src/execution.rs#L105-L113) and generated-response [`ProviderAdapterRegistry`](../../src/providers.rs#L43-L45) |
+| **Receipt** | Durable run record and object-store manifest | [`ExecutionRun`](../../src/domain/run.rs#L102-L119), locally stored [`ResultManifest`](../../src/domain/run.rs#L216-L229) |
 
 ---
 
 ## Core Design Principles
 
-1. **Scope Discipline (What V1 Is and Is Not)**:
-   - **Included in V1**: Multi-provider BYOK shards, AES-256-GCM tenant-bound encryption, capability discovery & freshness checks, multi-pool participation, federated routing, concurrent admission leases, live SSE streaming, R2 durable event segments & manifests, reconnect replay via `Last-Event-ID`, and usage attribution.
-   - **Explicitly Excluded in V1**: Local OptiPlex hardware inference, Kubernetes worker fleets, customer-hosted execution agents, autonomous server-side tool execution (tool calls are returned as structured output chunks), and wholesale inference reselling.
-2. **Client-Independent Durability**:
-   - The execution run survives browser refreshes, mobile network drops, and client disconnects.
-3. **Execution Authority over Blind Retries**:
-   - An ambiguous upstream timeout transitions the run to `UNKNOWN` rather than re-submitting a duplicate billable inference request.
+1. **Executable Today**: Tenant isolation rules, capability matching, leases, run transitions, local event/result handling, fault injection, JoyRide/single-flight models, and commission study engines run in process.
+2. **Not Provided Yet**: Cloudflare Workers/Durable Objects/D1/Queues/R2 adapters, process-independent persistence, live provider HTTP calls, production secret management, deployment configuration, and account-level telemetry.
+3. **Research Strategy**: Workload-aware direct bypass is a study policy. The evidence supports a selective pilot hypothesis for safe repetitive traffic, while Direct remains a valid and often better result. See [Workload-Aware Execution Strategy](Workload-Aware-Execution-Strategy.md).
+4. **Failure Semantics in the Model**: Injected ambiguous provider failures transition to `UNKNOWN`; this tests state handling, not real provider billing or live incident recovery.
 

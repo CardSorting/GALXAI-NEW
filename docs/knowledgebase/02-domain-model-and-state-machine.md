@@ -1,21 +1,23 @@
-<!-- [LAYER: CORE] -->
+<!-- [LAYER: UI] -->
 
 # KB-02: Domain Model, Aggregates & State Machine
 
 ## 1. Overview of the Domain Layer (`src/domain/`)
 
-Under **Joy-Zoning v10 + DDD**, the Domain layer ([`src/domain/mod.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/mod.rs)) has **zero dependencies** on Core, Infrastructure, or UI modules, and is forbidden from using async I/O or synchronization lock primitives.
+Under **Joy-Zoning v10 + DDD**, the Domain layer ([`src/domain/mod.rs`](../../src/domain/mod.rs)) has **zero dependencies** on Core, Infrastructure, or UI modules, and is forbidden from using async I/O or synchronization lock primitives.
+
+> **Implementation boundary:** The domain contracts and state machine are exercised by a local Rust model. The `D1Ledger`, `R2ObjectStore`, queue, and stream hub named in this article are process-local implementations, so this model does not provide database durability, object-store durability, or recovery across process restarts.
 
 It defines three primary Aggregate Roots:
-1. [`Shard`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L76-L88) — A tenant-owned provider connection, its encrypted credential envelope, capability evidence, and concurrency/cooldown state.
-2. [`WorkloadPool`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/pool.rs#L28-L37) — A workload-scoped routing group referencing compatible shards within a single tenant boundary.
-3. [`ExecutionRun`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/run.rs#L102-L119) — The durable execution lifecycle entity tracking a single inference request from creation to delivery.
+1. [`Shard`](../../src/domain/shard.rs#L76-L88) — A tenant-owned provider connection, its encrypted credential envelope, capability evidence, and concurrency/cooldown state.
+2. [`WorkloadPool`](../../src/domain/pool.rs#L28-L37) — A workload-scoped routing group referencing compatible shards within a single tenant boundary.
+3. [`ExecutionRun`](../../src/domain/run.rs#L102-L119) — The execution lifecycle entity tracking a logical request from creation to delivery; its current ledger storage is volatile.
 
 ---
 
 ## 2. Value Objects & Identifier Invariants (`src/domain/identity.rs`)
 
-All domain identifiers ([`TenantId`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/identity.rs#L34), [`ShardId`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/identity.rs#L54), [`PoolId`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/identity.rs#L74), [`RunId`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/identity.rs#L94)) are validated through [`validate_identifier`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/identity.rs#L10-L30):
+All domain identifiers ([`TenantId`](../../src/domain/identity.rs#L34), [`ShardId`](../../src/domain/identity.rs#L54), [`PoolId`](../../src/domain/identity.rs#L74), [`RunId`](../../src/domain/identity.rs#L94)) are validated through [`validate_identifier`](../../src/domain/identity.rs#L10-L30):
 - Must not be empty after trimming whitespace.
 - Maximum length of `128` characters.
 - Must not contain `/`, `\`, `..`, or ASCII/Unicode control characters (preventing R2 key path traversal).
@@ -25,19 +27,19 @@ All domain identifiers ([`TenantId`](file:///Users/bozoegg/Desktop/GALXAI/src/do
 ## 3. Shard Aggregate (`src/domain/shard.rs`)
 
 ### Key Types
-- [`ProviderKind`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L16-L20): `OpenAI`, `Anthropic`, `Google`.
-- [`Capability`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L34-L40): `Reasoning`, `LowLatency`, `ToolsAndCode`, `Streaming`, `Vision`.
-- [`ModelEvidence`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L43-L48):
+- [`ProviderKind`](../../src/domain/shard.rs#L16-L20): `OpenAI`, `Anthropic`, `Google`.
+- [`Capability`](../../src/domain/shard.rs#L34-L40): `Reasoning`, `LowLatency`, `ToolsAndCode`, `Streaming`, `Vision`.
+- [`ModelEvidence`](../../src/domain/shard.rs#L43-L48):
   - `model_id: String`
   - `capabilities: BTreeSet<Capability>`
   - `verified_at: DateTime<Utc>`
   - `expires_at: Option<DateTime<Utc>>`
-- [`ShardAvailability`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L61-L65): `Eligible`, `Cooldown`, `Revoked`.
+- [`ShardAvailability`](../../src/domain/shard.rs#L61-L65): `Eligible`, `Cooldown`, `Revoked`.
 
 ### Invariants
-- **Capability Freshness**: [`Shard::supports(model, required_caps, now)`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L90-L100) returns `true` only if `model_evidence` contains `model`, `evidence.is_fresh_at(now)` is `true` (`expires_at` is `None` or `now < expires_at`), and every capability in `required_caps` is present.
-- **Availability Resolution**: [`Shard::is_available_at(now)`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L102-L114) returns `false` if `Revoked`, or if `cooldown_until` is in the future (`now < until`). Once `now >= until`, a shard in `Cooldown` automatically becomes eligible for selection and transitions back to `ShardAvailability::Eligible` on lease acquisition.
-- **Bounded Failure History**: [`Shard::record_failure`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L121-L127) caps `failure_history` at [`MAX_SHARD_FAILURE_HISTORY`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L12) (`64` entries) by draining oldest entries first.
+- **Capability Freshness**: [`Shard::supports(model, required_caps, now)`](../../src/domain/shard.rs#L90-L100) returns `true` only if `model_evidence` contains `model`, `evidence.is_fresh_at(now)` is `true` (`expires_at` is `None` or `now < expires_at`), and every capability in `required_caps` is present.
+- **Availability Resolution**: [`Shard::is_available_at(now)`](../../src/domain/shard.rs#L102-L114) returns `false` if `Revoked`, or if `cooldown_until` is in the future (`now < until`). Once `now >= until`, a shard in `Cooldown` automatically becomes eligible for selection and transitions back to `ShardAvailability::Eligible` on lease acquisition.
+- **Bounded Failure History**: [`Shard::record_failure`](../../src/domain/shard.rs#L121-L127) caps `failure_history` at [`MAX_SHARD_FAILURE_HISTORY`](../../src/domain/shard.rs#L12) (`64` entries) by draining oldest entries first.
 
 ---
 
@@ -45,17 +47,17 @@ All domain identifiers ([`TenantId`](file:///Users/bozoegg/Desktop/GALXAI/src/do
 
 A `Shard` can participate in multiple `WorkloadPool`s simultaneously without duplicating its encrypted credential.
 
-- [`SelectionPolicy`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/pool.rs#L21-L25):
+- [`SelectionPolicy`](../../src/domain/pool.rs#L21-L25):
   - `LeastLoaded`: Selects the eligible shard with the fewest `active_leases.len()` (tie-breaking deterministically by `shard_id`).
   - `ProviderPreference(Vec<ProviderKind>)`: Ranks eligible shards by preferred provider order first, then by `active_leases.len()`, then by `shard_id`.
   - `RoundRobin`: Cycles across eligible shards using `PoolCoordinatorDO`'s monotonic `rr_cursor`.
-- [`Lease`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/pool.rs#L11-L18): Represents an exclusive concurrency slot reservation (`lease_id`, `run_id`, `pool_id`, `shard_id`, `tenant_id`, `acquired_at`).
+- [`Lease`](../../src/domain/pool.rs#L11-L18): Represents an exclusive concurrency slot reservation (`lease_id`, `run_id`, `pool_id`, `shard_id`, `tenant_id`, `acquired_at`).
 
 ---
 
 ## 5. ExecutionRun & The 14-State Lifecycle Machine (`src/domain/run.rs`)
 
-[`RunStatus`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/run.rs#L14-L29) governs the lifecycle of every [`ExecutionRun`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/run.rs#L102-L119). Illegal transitions are rejected with `FabricError::InvalidStateTransition`.
+[`RunStatus`](../../src/domain/run.rs#L14-L29) governs the lifecycle of every [`ExecutionRun`](../../src/domain/run.rs#L102-L119). Illegal transitions are rejected with `FabricError::InvalidStateTransition`.
 
 ### State Diagram
 
@@ -104,13 +106,13 @@ stateDiagram-v2
 | `DELIVERED` | **Yes** | Tenant explicitly retrieved the final `NormalizedResult` via `GET /v1/runs/:run_id/result`. |
 | `FAILED` | **Yes** | Terminal execution failure (e.g., 429 rate limit, revoked key, confirmed failed reconciliation); lease released. |
 | `UNKNOWN` | No | Ambiguous outcome (provider timeout after transmission or runner crash mid-stream). Blocks automatic re-execution. |
-| `RECONCILING` | No | Active reconciliation in progress via [`HeavensFabric::reconcile_unknown_run`](file:///Users/bozoegg/Desktop/GALXAI/src/execution.rs#L583-L626). |
+| `RECONCILING` | No | Active reconciliation in progress via [`HeavensFabric::reconcile_unknown_run`](../../src/execution.rs#L583-L626). |
 
 ---
 
 ## 6. DDD Specifications & Domain Events (`src/domain/specifications.rs`)
 
-- [`Specification<T>`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/specifications.rs#L12-L14):
-  - [`ShardCapabilitySpecification`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/specifications.rs#L18-L33): Evaluates provider filter, model support, required capabilities, and evidence freshness.
-  - [`ShardAdmissionSpecification`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/specifications.rs#L38-L52): Evaluates pool-local cooldown, shard-level cooldown/availability, and active lease capacity.
-- [`FabricDomainEvent`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/specifications.rs#L57-L100): Structured domain events (`ShardRegistered`, `ShardCredentialRotated`, `ShardRevoked`, `ShardEnteredCooldown`, `RunStatusTransitioned`, `RunCompletedWithAttribution`).
+- [`Specification<T>`](../../src/domain/specifications.rs#L12-L14):
+  - [`ShardCapabilitySpecification`](../../src/domain/specifications.rs#L18-L33): Evaluates provider filter, model support, required capabilities, and evidence freshness.
+  - [`ShardAdmissionSpecification`](../../src/domain/specifications.rs#L38-L52): Evaluates pool-local cooldown, shard-level cooldown/availability, and active lease capacity.
+- [`FabricDomainEvent`](../../src/domain/specifications.rs#L57-L100): Structured domain events (`ShardRegistered`, `ShardCredentialRotated`, `ShardRevoked`, `ShardEnteredCooldown`, `RunStatusTransitioned`, `RunCompletedWithAttribution`).

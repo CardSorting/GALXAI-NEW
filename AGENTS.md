@@ -32,7 +32,7 @@ Whenever you create or modify a file in this repository, enforce these 5 rules b
 Every source file must include its zone header within the first 10,000 characters:
 - **Rust (`.rs`)**: `// [LAYER: <ZONE>]`
 - **Markdown (`.md`)**: `<!-- [LAYER: <ZONE>] -->`
-- **Shell / YAML / TOML (`.sh`, `.yml`, `.toml`)**: `# [LAYER: <ZONE>]`
+- **Shell / YAML / TOML (`.sh`, `.yml`, `.yaml`, `.toml`)**: `# [LAYER: <ZONE>]` (shell scripts put the tag after the shebang)
 
 ### Rule 2: Principle of Geographic Alignment (PGA)
 A file's physical path must match its header tag according to `stability.config.json` and `spider.spec.json`:
@@ -41,6 +41,9 @@ A file's physical path must match its header tag according to `stability.config.
 - `src/crypto.rs`, `src/ledger.rs`, `src/providers.rs`, `src/storage.rs` -> `[LAYER: INFRASTRUCTURE]`
 - `src/plumbing/**` -> `[LAYER: PLUMBING]`
 - `src/ui/**`, `src/api.rs`, `src/main.rs`, `tests/**`, `runner.md` -> `[LAYER: UI]`
+- `docs/**` and root documentation -> `[LAYER: UI]`
+- `spec/**` -> `[LAYER: DOMAIN]`; `workflows/**` -> `[LAYER: CORE]`
+- `Cargo.toml` and `.github/workflows/**` -> `[LAYER: INFRASTRUCTURE]`; `.github/**` issue templates and `bin/**` shell tools -> `[LAYER: UI]`
 
 ### Rule 3: Import Depth & Direction Discipline
 - **Direction**: `ui` -> `core` -> `domain` <- `infrastructure`; `plumbing` imports nothing.
@@ -54,6 +57,13 @@ When `core` depends on `infrastructure` capabilities (`D1Ledger`, `R2ObjectStore
 - Keep modules Small & Sharp (Tier 1: 0–800 lines).
 - Avoid bloated domain aggregates (>3 structs/enums per file should be grouped into submodules or explicitly audited).
 
+### Documentation and Change Record
+- Use the taxonomy in [`docs/DOCS_GUIDE.md`](docs/DOCS_GUIDE.md): normative rules in `spec/`, methods in `workflows/`, durable decisions in ADRs, recovery steps in playbooks, incidents in post-mortems, stable behavior in the knowledgebase, and concepts in the wiki.
+- Keep internal links repository-relative. Never commit `file:///Users/...` links.
+- Update affected indexes and [`docs/CODE_TO_DOC_MAP.md`](docs/CODE_TO_DOC_MAP.md). Update `CHANGELOG.md` for behavior, command, API, or validation-policy changes.
+- Use the templates in `docs/adr/0000-adr-template.md` and `docs/post-mortems/0000-postmortem-template.md`.
+- `npm run docs:check` is a required gate for Markdown and docs changes.
+
 ---
 
 ## Phase 3: Execution Workflow for Tasks
@@ -64,12 +74,18 @@ When `core` depends on `infrastructure` capabilities (`D1Ledger`, `R2ObjectStore
    - **SRE**: How are errors surfaced (`FabricError`)? Can runs be safely reconciled?
 2. **Producer-Before-Consumer Order**:
    - `PLUMBING` -> `DOMAIN` interfaces & types -> `INFRASTRUCTURE` adapters -> `CORE` orchestrators -> `UI` / endpoints / tests.
-3. **Self-Verification**:
+3. **Documentation Impact Review**:
+   - Use [`docs/CODE_TO_DOC_MAP.md`](docs/CODE_TO_DOC_MAP.md) to find affected pages.
+   - Update source-linked docs, collection indexes, project maps, and changelog as applicable.
+4. **Self-Verification**:
    ```bash
-   cargo test                                                       # native test suite
-   node bin/joy-check.mjs .                                         # reference sovereign validator
-   node bin/joy-check.mjs . --doctor                                # architectural health & hotspot report
-   npm run verify                                                   # full pipeline verification (cargo + joy-check + trinity)
+   cargo fmt --all -- --check                                       # Rust formatting
+   cargo test                                                       # Rust unit and acceptance suite
+   npm run lint:clippy                                               # Rust lint diagnostics (warnings are currently advisory)
+   node bin/joy-check.mjs . --theme strict                          # architectural conformance
+   npm run docs:check                                               # required docs, tags, links, indexes, and sections
+   node bin/joy-trinity.mjs selftest                                # portable runtime primitives
+   npm run verify                                                   # complete CI-equivalent gate
    ```
 
 ---
@@ -81,7 +97,8 @@ When `core` depends on `infrastructure` capabilities (`D1Ledger`, `R2ObjectStore
 - [ ] **3. Domain Purity**: Does `domain` have zero I/O imports and zero infrastructure dependencies?
 - [ ] **4. Plumbing Isolation**: Does `plumbing` have zero upward imports and zero mutable module state?
 - [ ] **5. Contractual Sovereignty**: Are infrastructure dependencies bound to formal `I*` interfaces?
-- [ ] **6. Green Verification**: Do `cargo test` and `joy-check` pass with zero blocking violations?
+- [ ] **6. Documentation Synced**: Are mapped docs, indexes, relative links, and changelog current?
+- [ ] **7. Green Verification**: Does `npm run verify` pass, or does the final report identify each failure and check not run?
 
 ---
 

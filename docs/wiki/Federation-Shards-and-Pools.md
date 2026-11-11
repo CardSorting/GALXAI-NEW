@@ -1,14 +1,16 @@
-<!-- [LAYER: CORE] -->
+<!-- [LAYER: UI] -->
 
 # Federation, Shards & Workload Pools
+
+> **Implementation boundary:** Shard, pool, routing, and lease behavior is implemented in a single Rust process. `D1Ledger` is backed by process-local memory, and no Cloudflare Durable Object or live provider integration is present.
 
 ## 1. Why Shards and Pools Are Separate
 
 In a naive inference router, credentials are grouped into a single per-provider bucket. That design breaks down when a single API key (e.g., an OpenAI Enterprise key) supports multiple models (`gpt-4o`, `gpt-4o-mini`) across distinct workloads (deep reasoning vs. fast autocomplete vs. tool-calling code generation) that require **different concurrency limits, different provider fallback preferences, and independent rate-limit cooldowns**.
 
 In `galxai`:
-- A **[`Shard`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/shard.rs#L76-L88)** is the **authority for the provider connection**: it owns the encrypted credential, `max_concurrency`, `active_leases`, `cooldown_until`, and `model_evidence`.
-- A **[`WorkloadPool`](file:///Users/bozoegg/Desktop/GALXAI/src/domain/pool.rs#L28-L37)** is a **logical routing policy** that references `shard_ids` within the same tenant.
+- A **[`Shard`](../../src/domain/shard.rs#L76-L88)** is the **authority for the provider connection**: it owns the encrypted credential, `max_concurrency`, `active_leases`, `cooldown_until`, and `model_evidence`.
+- A **[`WorkloadPool`](../../src/domain/pool.rs#L28-L37)** is a **logical routing policy** that references `shard_ids` within the same tenant.
 
 ```mermaid
 flowchart LR
@@ -32,13 +34,13 @@ flowchart LR
     end
 ```
 
-Notice that `Shard A1` participates in all three pools simultaneously without duplicating its encrypted API key record in `D1Ledger`. Furthermore, because `active_leases` are tracked on the `Shard` itself in `D1Ledger` as well as in `PoolCoordinatorDO`, total concurrent executions across all pools referencing `Shard A1` can never exceed `Shard A1`'s `max_concurrency`.
+Notice that `Shard A1` can participate in multiple pools without duplicating its credential record in the in-memory ledger model. The single-process lease logic enforces the configured `max_concurrency` across those pools; this does not establish distributed concurrency enforcement.
 
 ---
 
 ## 2. Capability Discovery vs. Load Eligibility (GALX ADR-0126 Alignment)
 
-Following GALXAI's ADR-0126 capability-aware shard assignment, [`PoolCoordinatorDO::acquire_lease`](file:///Users/bozoegg/Desktop/GALXAI/src/federation.rs#L136-L255) evaluates shards in **two strictly separated phases**:
+Following GALXAI's ADR-0126 capability-aware shard assignment, [`PoolCoordinatorDO::acquire_lease`](../../src/federation.rs#L136-L255) evaluates shards in **two strictly separated phases**:
 
 ### Phase 1: Capability & Freshness Matching
 For each `shard_id` in `pool.shard_ids`:
@@ -64,7 +66,7 @@ If Phase 1 matched at least one shard, but **zero** shards pass Phase 2 (or `coo
 ## 3. Federation Router Pool Resolution (`FederationRouter::route_and_reserve`)
 
 When a tenant submits a run via `POST /v1/runs`:
-1. **Explicit Pool Routing**: If `req.pool_id` is provided, [`FederationRouter::route_and_reserve`](file:///Users/bozoegg/Desktop/GALXAI/src/federation.rs#L367-L437) validates tenant ownership of that pool, checks `pool.supported_models`, and delegates directly to that pool's `PoolCoordinatorDO`.
+1. **Explicit Pool Routing**: If `req.pool_id` is provided, [`FederationRouter::route_and_reserve`](../../src/federation.rs#L367-L437) validates tenant ownership of that pool, checks `pool.supported_models`, and delegates directly to that pool's `PoolCoordinatorDO`.
 2. **Automatic Federated Pool Discovery**: If `req.pool_id` is `None`:
    - `FederationRouter` fetches all pools owned by `tenant_id`.
    - Candidate pools are sorted deterministically by **capability overlap count** (pools whose `required_capabilities` match the most `req.required_capabilities` come first), tie-breaking lexicographically by `pool_id`.

@@ -1,71 +1,211 @@
-<!-- [LAYER: CORE] -->
+<!-- [LAYER: UI] -->
+# GALXAI Documentation Portal
 
-# HEAV3NS Federated Inference Fabric — Documentation Portal
+This portal is the authoritative entry point for architecture, APIs, operations, engineering methods, and research records in the HEAV3NS Federated Inference Fabric.
 
-Welcome to the central documentation hub for the **HEAV3NS Federated Inference Fabric (`galxai`)**. This portal indexes the **Knowledgebase**, **Engineering Wiki**, **Architecture Decision Records (ADRs)**, **Post-Mortems**, and **Operational Playbooks**.
+## At a glance
 
----
+| Need | Start here |
+|---|---|
+| Learn the repository and make a first change | [Getting Started](GETTING_STARTED.md) |
+| Understand zones, paths, and interfaces | [Constitution](CONSTITUTION.md) · [Project Map](PROJECT_MAP.md) · [Codebase Standards](CODEBASE_STANDARDS.md) |
+| Find which docs a code change affects | [Code-to-Doc Map](CODE_TO_DOC_MAP.md) |
+| Understand system behavior | [Knowledgebase](knowledgebase/README.md) |
+| Compare Direct, JoyRide, single-flight, Full, and selective policies | [Execution strategy reference](knowledgebase/06-execution-strategies-and-candidate-study.md) · [Wiki explanation](wiki/Workload-Aware-Execution-Strategy.md) · [ADR-0007](adr/ADR-0007-selective-execution-with-direct-bypass.md) |
+| Recover an operational failure | [Operations](OPERATIONS.md) · [Playbooks](playbooks/README.md) |
+| Review a major decision or incident | [ADRs](adr/README.md) · [Post-mortems](post-mortems/README.md) |
+| Review modeled findings | [Commission reports](README.md#research-and-commission-records) and the `docs/COMMISSION-*` reports |
 
-## 1. Knowledgebase (`docs/knowledgebase/`)
+## Project configuration
 
-Authoritative architectural and reference documentation for the codebase:
+The architecture boundary is defined in `stability.config.json` and `spider.spec.json`. The [Constitution](CONSTITUTION.md) explains the invariants; [AGENTS.md](../AGENTS.md) gives coding agents the required workflow; [SOUL.md](../SOUL.md) states operating principles.
 
-- [**Knowledgebase Index**](file:///Users/bozoegg/Desktop/GALXAI/docs/knowledgebase/README.md)
-- [**KB-01: System Architecture & Three-Plane Design**](file:///Users/bozoegg/Desktop/GALXAI/docs/knowledgebase/01-system-architecture.md) — Control Plane, Execution Plane, Durability & Delivery Plane, Cloudflare component mapping, and end-to-end request lifecycle.
-- [**KB-02: Domain Model, Aggregates & State Machine**](file:///Users/bozoegg/Desktop/GALXAI/docs/knowledgebase/02-domain-model-and-state-machine.md) — `Shard`, `WorkloadPool`, `Lease`, `ExecutionRun`, the 14-state `RunStatus` machine, DDD `Specification<T>` rules, and `FabricDomainEvent`.
-- [**KB-03: Security, Cryptography & Tenant Isolation**](file:///Users/bozoegg/Desktop/GALXAI/docs/knowledgebase/03-security-and-tenant-isolation.md) — Tenant-bound `AES-256-GCM` encryption with AAD, unique nonce generation, secret redaction, constant-time token verification, and zero cross-tenant sharing invariants.
-- [**KB-04: HTTP API Reference & Delivery Modes**](file:///Users/bozoegg/Desktop/GALXAI/docs/knowledgebase/04-api-reference-and-delivery-modes.md) — Complete specification of `/v1/shards`, `/v1/pools`, `/v1/runs`, SSE `/events` replay with `Last-Event-ID`, `/result`, `/manifest`, `/usage`, and error codes.
-- [**KB-05: JoyRide Execution Cache & Joy-Zoning v10 Governance**](file:///Users/bozoegg/Desktop/GALXAI/docs/knowledgebase/05-joyride-cache-and-joy-zoning.md) — JoyRide hot-path caching, canonical SHA-256 fingerprinting, memory budgets, `SharedState<T>` poison-resilient synchronization, and Joy-Zoning v10 layer enforcement.
+## Reading paths by audience
 
----
+### New contributors
 
-## 2. Engineering Wiki (`docs/wiki/`)
+[Getting Started](GETTING_STARTED.md) → [System Architecture](knowledgebase/01-system-architecture.md) → [Codebase Standards](CODEBASE_STANDARDS.md) → [Contributing](../CONTRIBUTING.md).
 
-Developer guides, conceptual translations from GALXAI, and troubleshooting:
+### API and integration engineers
 
-- [**Wiki Home**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/Home.md) — Overview, GALX-to-HEAV3NS translation matrix, and navigation guide.
-- [**Getting Started & Developer Guide**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/Getting-Started-and-Developer-Guide.md) — Local development workflow, programmatic Rust SDK usage, HTTP gateway testing, and adding new capabilities.
-- [**Federation, Shards & Workload Pools**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/Federation-Shards-and-Pools.md) — How shards participate in multiple pools, capability vs. load separation, selection policies, and cooldown mechanics.
-- [**Durable Execution & R2 Storage Layout**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/Durable-Execution-and-R2-Storage-Layout.md) — Transactional outbox, queue claim idempotency, R2 directory structure, immutable event segments, and SHA-256 manifest verification.
-- [**FAQ & Troubleshooting**](file:///Users/bozoegg/Desktop/GALXAI/docs/wiki/FAQ-and-Troubleshooting.md) — Common questions, diagnostic checklist, and error resolution matrix.
+[API reference](knowledgebase/04-api-reference-and-delivery-modes.md) → [Domain model](knowledgebase/02-domain-model-and-state-machine.md) → [Security](knowledgebase/03-security-and-tenant-isolation.md) → relevant [playbook](playbooks/README.md).
 
----
+### Operators and incident responders
 
-## 3. Architecture Decision Records (`docs/adr/`)
+[Operations](OPERATIONS.md) → [Playbooks](playbooks/README.md) → related [post-mortem](post-mortems/README.md) and [ADR](adr/README.md).
 
-Formal records of significant architectural decisions and trade-offs:
+### Architecture and research reviewers
 
-- [**ADR Index**](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/README.md)
-- [**ADR-0001: Federated BYOK Shard & Workload Pool Architecture**](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/ADR-0001-federated-byok-shard-and-pool-architecture.md)
-- [**ADR-0002: Durable Execution Runs & Transactional Outbox Pattern**](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/ADR-0002-durable-execution-runs-and-transactional-outbox.md)
-- [**ADR-0003: Tenant-Bound AES-256-GCM Credential Encryption with AAD**](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/ADR-0003-tenant-bound-aead-credential-encryption.md)
-- [**ADR-0004: R2 Immutable Event Segments & Result Manifest Durability**](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/ADR-0004-r2-immutable-event-segments-and-manifest-durability.md)
-- [**ADR-0005: `UNKNOWN` Run State & No Unsafe Retry on Upstream Timeout**](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/ADR-0005-unknown-run-state-and-no-unsafe-retry-on-timeout.md)
-- [**ADR-0006: Joy-Zoning v10, DDD Specifications & Poison-Resilient State**](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/ADR-0006-joy-zoning-v10-ddd-and-poison-resilient-state.md)
+[Constitution](CONSTITUTION.md) → [ADRs](adr/README.md) → [Commission reports](#research-and-commission-records) → [final claim validation](COMMISSION-15-FINAL-CLAIM-VALIDATION.md).
 
----
+## Where to document what
 
-## 4. Incident Post-Mortems (`docs/post-mortems/`)
+| Content | Location |
+|---|---|
+| Binding architecture rules | `spec/` and [Constitution](CONSTITUTION.md) |
+| Engineering procedures | `workflows/` |
+| Stable implementation reference | [Knowledgebase](knowledgebase/README.md) |
+| Conceptual explanations and FAQ | [Wiki](wiki/README.md) |
+| Durable architecture choices | [ADRs](adr/README.md) |
+| Incident analysis and corrective actions | [Post-mortems](post-mortems/README.md) |
+| Operator recovery procedures | [Playbooks](playbooks/README.md) |
+| Reproducible benchmark or simulation evidence | Research and commission records below |
 
-Blameless root-cause analyses of failure modes and the engineering controls built to prevent recurrence:
+See the [Documentation Guide](DOCS_GUIDE.md) for layer tags, linking, templates, evidence, and review rules.
 
-- [**Post-Mortems Index**](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/README.md)
-- [**PM-001: Duplicate Paid Inference on Upstream Provider Timeout**](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/PM-001-duplicate-paid-inference-on-upstream-timeout.md)
-- [**PM-002: Lost Execution Runs Between Ledger Commit and Queue Dispatch**](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/PM-002-lost-runs-between-ledger-commit-and-queue-dispatch.md)
-- [**PM-003: AES-GCM Deterministic Nonce Reuse Risk on Identical Revisions**](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/PM-003-aes-gcm-deterministic-nonce-reuse-on-same-revision.md)
-- [**PM-004: Leaked Shard Concurrency Leases & RwLock Poison Cascade**](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/PM-004-leaked-shard-leases-and-rwlock-poison-cascade.md)
-- [**PM-005: Stale Capability Evidence Admission & 429 Rate-Limit Thrashing**](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/PM-005-stale-capability-admission-and-rate-limit-thrashing.md)
+## Documentation map
 
----
+```mermaid
+flowchart TD
+  R[README and Getting Started] --> K[Knowledgebase: reference]
+  R --> W[Wiki: explanation]
+  S[spec and Constitution] --> A[ADRs: decisions]
+  P[workflows] --> O[Playbooks: operations]
+  O --> M[Post-mortems: learning]
+  C[Commission records] --> F[Claim validation]
+```
 
-## 5. Operational Playbooks (`docs/playbooks/`)
+### Governance and maintenance
 
-Standard operating procedures (SOPs) and runbooks for on-call engineers:
+- [Documentation Guide](DOCS_GUIDE.md)
+- [Code-to-Doc Map](CODE_TO_DOC_MAP.md)
+- [Codebase Standards](CODEBASE_STANDARDS.md)
+- [Maintainer Guide](MAINTAINER.md)
+- [CI Integration](CI_INTEGRATION.md)
+- [Release process](RELEASING.md)
+- [Security Best Practices](SECURITY_BEST_PRACTICES.md)
+- [Glossary](GLOSSARY.md)
 
-- [**Playbooks Index**](file:///Users/bozoegg/Desktop/GALXAI/docs/playbooks/README.md)
-- [**PB-001: Reconciling `UNKNOWN` and Stalled Execution Runs**](file:///Users/bozoegg/Desktop/GALXAI/docs/playbooks/PB-001-reconciling-unknown-and-stalled-runs.md)
-- [**PB-002: Shard Credential Rotation & Emergency Revocation**](file:///Users/bozoegg/Desktop/GALXAI/docs/playbooks/PB-002-shard-credential-rotation-and-emergency-revocation.md)
-- [**PB-003: Handling Provider Rate Limits (429) & Pool Capacity Exhaustion (503)**](file:///Users/bozoegg/Desktop/GALXAI/docs/playbooks/PB-003-handling-provider-rate-limits-and-pool-exhaustion.md)
-- [**PB-004: Flushing the Transactional Outbox & Dispatch Queue Recovery**](file:///Users/bozoegg/Desktop/GALXAI/docs/playbooks/PB-004-flushing-transactional-outbox-and-queue-recovery.md)
-- [**PB-005: Joy-Zoning Architectural Audit & JoyRide Cache Operations**](file:///Users/bozoegg/Desktop/GALXAI/docs/playbooks/PB-005-joy-zoning-audit-and-joyride-cache-operations.md)
+### Technical knowledge
 
+- [Knowledgebase index](knowledgebase/README.md)
+- [Engineering Wiki index](wiki/README.md)
+- [ADRs](adr/README.md)
+- [Playbooks](playbooks/README.md)
+- [Post-mortems](post-mortems/README.md)
+- [Project Map](PROJECT_MAP.md)
+
+## Research and commission records
+
+Commission reports preserve their stated method, configuration, source artifacts, result, and limitations. Values may be synthetic, estimated, or assumed; they are not production measurements unless a report says otherwise. Each direct commission document is indexed below.
+
+### Commission 3
+
+- [Commission 3 INTELLIGENT INFRASTRUCTURE EFFICIENCY](COMMISSION-3-INTELLIGENT-INFRASTRUCTURE-EFFICIENCY.md)
+
+### Commission 4
+
+- [Commission 4 SYSTEMS HARDENING AND OPERATIONAL EXCELLENCE](COMMISSION-4-SYSTEMS-HARDENING-AND-OPERATIONAL-EXCELLENCE.md)
+
+### Commission 5
+
+- [Commission 5 THE ZENITH REPORT](COMMISSION-5-THE-ZENITH-REPORT.md)
+
+### Commission 6
+
+- [Commission 6 THE ZENITH REPORT](COMMISSION-6-THE-ZENITH-REPORT.md)
+
+### Commission 7
+
+- [Commission 7 ARCHITECTURE REPORT](COMMISSION-7-ARCHITECTURE-REPORT.md)
+- [Commission 7 OPERATOR RUNBOOK](COMMISSION-7-OPERATOR-RUNBOOK.md)
+- [Commission 7 RESEARCH FINDINGS](COMMISSION-7-RESEARCH-FINDINGS.md)
+- [Commission 7 THE ZENITH REPORT](COMMISSION-7-THE-ZENITH-REPORT.md)
+
+### Commission 8
+
+- [Commission 8 ARCHITECTURE REPORT](COMMISSION-8-ARCHITECTURE-REPORT.md)
+- [Commission 8 OPERATOR RUNBOOK](COMMISSION-8-OPERATOR-RUNBOOK.md)
+- [Commission 8 RESEARCH FINDINGS](COMMISSION-8-RESEARCH-FINDINGS.md)
+
+### Commission 9
+
+- [Commission 9 ARCHITECTURE REPORT](COMMISSION-9-ARCHITECTURE-REPORT.md)
+- [Commission 9 OPERATOR RUNBOOK](COMMISSION-9-OPERATOR-RUNBOOK.md)
+- [Commission 9 RESEARCH FINDINGS](COMMISSION-9-RESEARCH-FINDINGS.md)
+
+### Commission 10
+
+- [Commission 10 ARCHITECTURE REPORT](COMMISSION-10-ARCHITECTURE-REPORT.md)
+- [Commission 10 OPERATOR RUNBOOK](COMMISSION-10-OPERATOR-RUNBOOK.md)
+- [Commission 10 RESEARCH FINDINGS](COMMISSION-10-RESEARCH-FINDINGS.md)
+
+### Commission 11
+
+- [Commission 11 ARCHITECTURE REPORT](COMMISSION-11-ARCHITECTURE-REPORT.md)
+- [Commission 11 CAUSAL EXECUTION TRACE](COMMISSION-11-CAUSAL-EXECUTION-TRACE.md)
+- [Commission 11 ECONOMIC ATTRIBUTION](COMMISSION-11-ECONOMIC-ATTRIBUTION.md)
+- [Commission 11 OPERATOR RUNBOOK](COMMISSION-11-OPERATOR-RUNBOOK.md)
+- [Commission 11 PRODUCTION SYNTHETIC INFRASTRUCTURE](COMMISSION-11-PRODUCTION-SYNTHETIC-INFRASTRUCTURE.md)
+- [Commission 11 PRODUCTION VIABILITY ASSESSMENT](COMMISSION-11-PRODUCTION-VIABILITY-ASSESSMENT.md)
+- [Commission 11 RESEARCH FINDINGS](COMMISSION-11-RESEARCH-FINDINGS.md)
+- [Commission 11 THE ZENITH REPORT](COMMISSION-11-THE-ZENITH-REPORT.md)
+- [Commission 11 WORKLOAD DISTRIBUTION](COMMISSION-11-WORKLOAD-DISTRIBUTION.md)
+
+### Commission 12
+
+- [Commission 12 ARCHITECTURE REPORT](COMMISSION-12-ARCHITECTURE-REPORT.md)
+- [Commission 12 CACHE SINGLE FLIGHT CORRECTNESS](COMMISSION-12-CACHE-SINGLE-FLIGHT-CORRECTNESS.md)
+- [Commission 12 CONTROLLED DEPLOYMENT ASSESSMENT](COMMISSION-12-CONTROLLED-DEPLOYMENT-ASSESSMENT.md)
+- [Commission 12 DURABILITY CONCURRENCY VALIDATION](COMMISSION-12-DURABILITY-CONCURRENCY-VALIDATION.md)
+- [Commission 12 ECONOMIC CALIBRATION](COMMISSION-12-ECONOMIC-CALIBRATION.md)
+- [Commission 12 OPERATOR RUNBOOK](COMMISSION-12-OPERATOR-RUNBOOK.md)
+- [Commission 12 PRODUCTION READINESS](COMMISSION-12-PRODUCTION-READINESS.md)
+- [Commission 12 PROVIDER EXECUTION VALIDATION](COMMISSION-12-PROVIDER-EXECUTION-VALIDATION.md)
+- [Commission 12 REPRESENTATIVE WORKLOAD REPLAY](COMMISSION-12-REPRESENTATIVE-WORKLOAD-REPLAY.md)
+- [Commission 12 RESEARCH FINDINGS](COMMISSION-12-RESEARCH-FINDINGS.md)
+- [Commission 12 THE ZENITH REPORT](COMMISSION-12-THE-ZENITH-REPORT.md)
+
+### Commission 13
+
+- [Commission 13 ARCHITECTURE REPORT](COMMISSION-13-ARCHITECTURE-REPORT.md)
+- [Commission 13 BACKGROUND WORKLOAD COMPETITION](COMMISSION-13-BACKGROUND-WORKLOAD-COMPETITION.md)
+- [Commission 13 CAPACITY LIBERATION MODEL](COMMISSION-13-CAPACITY-LIBERATION-MODEL.md)
+- [Commission 13 CONSTANT DEMAND RESULTS](COMMISSION-13-CONSTANT-DEMAND-RESULTS.md)
+- [Commission 13 ECONOMIC ATTRIBUTION](COMMISSION-13-ECONOMIC-ATTRIBUTION.md)
+- [Commission 13 INFRASTRUCTURE SCALING ECONOMICS](COMMISSION-13-INFRASTRUCTURE-SCALING-ECONOMICS.md)
+- [Commission 13 OPERATOR RUNBOOK](COMMISSION-13-OPERATOR-RUNBOOK.md)
+- [Commission 13 PRODUCTION READINESS](COMMISSION-13-PRODUCTION-READINESS.md)
+- [Commission 13 PROVIDER SCHEDULER](COMMISSION-13-PROVIDER-SCHEDULER.md)
+- [Commission 13 REPRESENTATIVE WORKLOAD VALIDATION](COMMISSION-13-REPRESENTATIVE-WORKLOAD-VALIDATION.md)
+- [Commission 13 RESEARCH FINDINGS](COMMISSION-13-RESEARCH-FINDINGS.md)
+- [Commission 13 SATURATION AND THROUGHPUT](COMMISSION-13-SATURATION-AND-THROUGHPUT.md)
+- [Commission 13 THE ZENITH REPORT](COMMISSION-13-THE-ZENITH-REPORT.md)
+
+### Commission 14
+
+- [Commission 14 LEDGER DISCREPANCY](COMMISSION-14-LEDGER-DISCREPANCY.md)
+- [Commission 14 RESEARCH SYNTHESIS](COMMISSION-14-RESEARCH-SYNTHESIS.md)
+
+### Commission 15
+
+- [Commission 15 FINAL CLAIM VALIDATION](COMMISSION-15-FINAL-CLAIM-VALIDATION.md)
+- [Commission 15C DECK FINDINGS REVIEW](COMMISSION-15C-DECK-FINDINGS-REVIEW.md)
+
+Start with [Commission 14 synthesis](COMMISSION-14-RESEARCH-SYNTHESIS.md), [Commission 15 final claim validation](COMMISSION-15-FINAL-CLAIM-VALIDATION.md), [Commission 15C deck review](COMMISSION-15C-DECK-FINDINGS-REVIEW.md), and the [selective-capacity report](../deliverables/THE-ZENITH-Selective-Capacity-Report.pptx). For current code behavior, pair those results with [KB-06](knowledgebase/06-execution-strategies-and-candidate-study.md); local `.commission15-build/` files are build outputs, not canonical research inputs.
+
+## Release & policy
+
+- [Contributing](../CONTRIBUTING.md)
+- [Code of Conduct](../CODE_OF_CONDUCT.md)
+- [Security Policy](../SECURITY.md)
+- [Support](../SUPPORT.md)
+- [Changelog](../CHANGELOG.md)
+- [Roadmap](../ROADMAP.md)
+
+## Local development
+
+```bash
+cargo build
+npm run verify
+```
+
+`npm run verify` runs formatting, tests, Clippy, the strict Joyzoning audit, documentation checks, and the portable Trinity self-test. See [Getting Started](GETTING_STARTED.md) for focused commands.
+
+## Principles
+
+1. Keep domain rules pure and adapter contracts owned by the domain.
+2. Treat ambiguous provider outcomes as unknown until reconciled; never retry blindly.
+3. Keep tenant identity attached to credentials, runs, events, and durable artifacts.
+4. Keep documentation traceable to code, tests, configurations, and source evidence.
+5. Separate measured facts, simulation results, estimates, and assumptions.

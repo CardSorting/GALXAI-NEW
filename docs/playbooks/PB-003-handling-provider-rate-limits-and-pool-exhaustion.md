@@ -1,12 +1,22 @@
-<!-- [LAYER: CORE] -->
+<!-- [LAYER: UI] -->
 
 # PB-003: Handling Provider Rate Limits (`429`) & Pool Capacity Exhaustion (`503`)
 
 - **Playbook ID**: PB-003
-- **Related ADR / Post-Mortem**: [ADR-0001](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/ADR-0001-federated-byok-shard-and-pool-architecture.md), [PM-004](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/PM-004-leaked-shard-leases-and-rwlock-poison-cascade.md), [PM-005](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/PM-005-stale-capability-admission-and-rate-limit-thrashing.md)
+- **Related ADR / Post-Mortem**: [ADR-0001](../adr/ADR-0001-federated-byok-shard-and-pool-architecture.md), [PM-004](../post-mortems/PM-004-leaked-shard-leases-and-rwlock-poison-cascade.md), [PM-005](../post-mortems/PM-005-stale-capability-admission-and-rate-limit-thrashing.md)
 - **Target Audience**: On-Call SRE / Capacity Engineering
 
 ---
+
+## Triage at a glance
+
+| Signal | Required safety invariant |
+|---|---|
+| Requests fail with `503 no_available_capacity` or repeated provider `429` responses. | Keep capability eligibility separate from capacity and cooldown; preserve tenant scoping. |
+
+## Remediation steps
+
+Follow the ordered procedure in this playbook. Record the affected tenant and run identifiers, inspect persisted evidence before mutation, and stop if the provider outcome or ownership boundary is ambiguous.
 
 ## 1. Diagnosing `503 Service Unavailable` (`no_available_capacity`)
 
@@ -39,7 +49,7 @@ for shard in fabric.ledger.list_shards_for_tenant(tenant_id) {
 ```
 
 ### Step 2: Sweep Expired / Leaked Concurrency Leases
-If `active_leases` are non-empty but no runs are actively `STREAMING` or `DISPATCHED`, sweep stale leases on the pool coordinator using [`PoolCoordinatorDO::sweep_expired_leases`](file:///Users/bozoegg/Desktop/GALXAI/src/federation.rs#L313-L336):
+If `active_leases` are non-empty but no runs are actively `STREAMING` or `DISPATCHED`, sweep stale leases on the pool coordinator using [`PoolCoordinatorDO::sweep_expired_leases`](../../src/federation.rs#L313-L336):
 
 ```rust
 let coord = fabric.router.get_or_create_coordinator(tenant_id, pool_id);
@@ -56,3 +66,6 @@ If `shard.failure_history` shows repeated `was_rate_limit: true` entries:
 2. **Apply Pool-Scoped Cooldown (Optional)**:
    - If a shard is only rate-limited for a specific high-throughput pool, use `coord.report_shard_rate_limit(tenant_id, shard_id, cooldown_secs, reason, true)` (`pool_scoped_only = true`) so other low-volume pools can still use the shard.
 
+## Verification
+
+Confirm the original symptom is absent, state and leases are consistent, and no unsafe provider attempt was added. Regression coverage: `test_03_multiple_providers_and_pools_selection and test_05_provider_rate_limit_triggers_shard_cooldown` in [`tests/acceptance.rs`](../../tests/acceptance.rs).

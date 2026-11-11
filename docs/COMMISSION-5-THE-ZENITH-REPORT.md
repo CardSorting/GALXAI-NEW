@@ -75,31 +75,31 @@ Through surgical architectural refinement:
 
 ## 3. Detailed Catalog of Changes
 
-1. **[`src/plumbing/crypto.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/plumbing/crypto.rs) & [`src/crypto.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/crypto.rs)**:
+1. **[`src/plumbing/crypto.rs`](../src/plumbing/crypto.rs) & [`src/crypto.rs`](../src/crypto.rs)**:
    - Added `is_valid_sha256_hex(val: &str) -> bool` enforcing exact 64-character hexadecimal formatting.
    - Re-exported in `src/crypto.rs` for use across infrastructure adapters.
 
-2. **[`src/storage.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/storage.rs)**:
+2. **[`src/storage.rs`](../src/storage.rs)**:
    - Updated `R2ObjectStore::cas_key` to normalize content digests to lowercase hex.
    - Added format validation to `get_cas_blob`, returning `FabricError::BadRequest` for invalid digests before R2 lookup.
 
-3. **[`src/api.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/api.rs)**:
+3. **[`src/api.rs`](../src/api.rs)**:
    - Added `extract_expected_sha256` supporting `x-content-sha256`, `x-sha256`, and RFC3230 `digest: sha-256=<hash>`.
    - Updated `post_cas_blob_handler` to enforce payload digest verification; returns `400 Bad Request` on mismatch.
    - Updated `get_cas_blob_handler` to return `x-content-sha256` header and validate hash format.
 
-4. **[`src/core/joyride/single_flight.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/core/joyride/single_flight.rs)**:
+4. **[`src/core/joyride/single_flight.rs`](../src/core/joyride/single_flight.rs)**:
    - Refactored `FlightLeaderGuard::drop` to call `coordinator.bypass()` on uncompleted exit, ensuring waiting requests fall back to independent execution rather than crashing.
    - Enhanced stale flight eviction to awaken orphaned waiters with `FlightOutcome::Bypass`.
 
-5. **[`src/execution.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/execution.rs)**:
+5. **[`src/execution.rs`](../src/execution.rs)**:
    - Added whitespace validation in `submit_run` to prevent reserving shard capacity for empty requests.
    - Updated `reconcile_unknown_run` to admit pure reconciled execution results into the `JoyRideEngine` cache.
 
-6. **[`src/providers.rs`](file:///Users/bozoegg/Desktop/GALXAI/src/providers.rs)**:
+6. **[`src/providers.rs`](../src/providers.rs)**:
    - Added `set_tool_calls_for_api_key` and `clear_tool_calls_for_api_key` to test real tool-call bypass through the full pipeline.
 
-7. **[`tests/acceptance.rs`](file:///Users/bozoegg/Desktop/GALXAI/tests/acceptance.rs)**:
+7. **[`tests/acceptance.rs`](../tests/acceptance.rs)**:
    - Expanded test suite with scenarios `test_39` through `test_42` verifying tool-call single-flight concurrency, CAS integrity validation, dropped leader failover, and reconciled run cache admission.
 
 ---

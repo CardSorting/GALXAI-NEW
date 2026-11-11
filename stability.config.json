@@ -34,6 +34,7 @@
         "src/ledger.rs",
         "src/providers.rs",
         "src/storage.rs",
+        "Cargo.toml",
         "configs"
       ]
     },

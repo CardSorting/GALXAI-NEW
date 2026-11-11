@@ -1,12 +1,22 @@
-<!-- [LAYER: CORE] -->
+<!-- [LAYER: UI] -->
 
 # PB-001: Reconciling `UNKNOWN` and Stalled Execution Runs
 
 - **Playbook ID**: PB-001
-- **Related ADR / Post-Mortem**: [ADR-0005](file:///Users/bozoegg/Desktop/GALXAI/docs/adr/ADR-0005-unknown-run-state-and-no-unsafe-retry-on-timeout.md), [PM-001](file:///Users/bozoegg/Desktop/GALXAI/docs/post-mortems/PM-001-duplicate-paid-inference-on-upstream-timeout.md)
+- **Related ADR / Post-Mortem**: [ADR-0005](../adr/ADR-0005-unknown-run-state-and-no-unsafe-retry-on-timeout.md), [PM-001](../post-mortems/PM-001-duplicate-paid-inference-on-upstream-timeout.md)
 - **Target Audience**: On-Call SRE / Platform Engineering
 
 ---
+
+## Triage at a glance
+
+| Signal | Required safety invariant |
+|---|---|
+| An execution is `UNKNOWN`, or a claimed run is found after a worker restart. | Never re-enqueue an ambiguous provider request until non-execution is confirmed. |
+
+## Remediation steps
+
+Follow the ordered procedure in this playbook. Record the affected tenant and run identifiers, inspect persisted evidence before mutation, and stop if the provider outcome or ownership boundary is ambiguous.
 
 ## 1. When to Use This Playbook
 
@@ -20,7 +30,7 @@ Execute this playbook when:
 
 ## 2. Step-by-Step Recovery after Runner Restart (`recover_stalled_runs`)
 
-When a runner restarts, invoke [`HeavensFabric::recover_stalled_runs`](file:///Users/bozoegg/Desktop/GALXAI/src/execution.rs#L497-L580):
+When a runner restarts, invoke [`HeavensFabric::recover_stalled_runs`](../../src/execution.rs#L497-L580):
 
 ```rust
 let recovered_runs = fabric.recover_stalled_runs()?;
@@ -92,3 +102,6 @@ assert_eq!(failed.status, galxai::domain::RunStatus::Failed);
 ```
 Once marked `FAILED`, the tenant can safely submit a new run with a new `Idempotency-Key`.
 
+## Verification
+
+Confirm the original symptom is absent, state and leases are consistent, and no unsafe provider attempt was added. Regression coverage: `test_10_11_provider_timeout_marks_unknown_and_reconciles_safely and test_16_runner_restart_recovery_and_live_stream_hub_delivery` in [`tests/acceptance.rs`](../../tests/acceptance.rs).

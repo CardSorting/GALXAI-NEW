@@ -1,147 +1,69 @@
-<!-- [LAYER: CORE] -->
+<!-- [LAYER: UI] -->
+# KB-01: System Architecture and Current Implementation Boundary
 
-# KB-01: System Architecture & Three-Plane Design
+## Scope
 
-## 1. Architectural Vision
+GALXAI is a Rust 2021 repository with two related but distinct executable surfaces: an in-process inference-fabric demonstration and offline deterministic/synthetic research harnesses. The code models Cloudflare D1, R2, Queues, Durable Objects, and provider behavior behind Rust types, but the workspace contains no deployed Cloudflare adapters, distributed persistence, or live provider HTTP client. A type named `D1Ledger` or `R2ObjectStore` describes an interface/model role; it does not mean the workspace is connected to that service.
 
-The **HEAV3NS Federated Inference Fabric** (`galxai`) transforms the original `GALXAI` shard, pool, and federation abstractions into a cloud-native, multi-tenant inference execution router on Cloudflare Edge primitives.
+The tested system is therefore a local correctness and study model. It can exercise tenant checks, run transitions, queue behavior, event storage/replay, content-addressable storage, JoyRide, single-flight, and capacity scheduling in process memory. These tests do not establish survival across process loss, distributed consistency, live provider behavior, production security certification, or a production service-level objective.
 
-Instead of acting as a stateless HTTP reverse proxy where a dropped TCP connection loses the user's paid inference response, `galxai` separates responsibilities into **three distinct planes**:
+## Repository architecture
 
-1. **Control Plane**: Tenant authentication, encrypted BYOK shard registration (`ShardRegistry`), capability evidence indexing, workload pool definitions (`WorkloadPool`), and federation routing (`FederationRouter`).
-2. **Execution Plane**: Concurrent admission control and lease reservation (`PoolCoordinatorDO`), transactional outbox dispatch (`DispatchQueue`), runner execution claims (`HeavensFabric::execute_queued_run`), and protocol normalization (`ProviderAdapterRegistry`).
-3. **Durability & Delivery Plane**: Queryable execution ledger and usage attribution (`D1Ledger`), live event fan-out (`StreamHubDO`), and immutable event segments, final results, and SHA-256 manifests (`R2ObjectStore`).
-
----
-
-## 2. North-Star Topology Diagram
+The code follows the five-zone map in [`stability.config.json`](../../stability.config.json) and [`spider.spec.json`](../../spider.spec.json):
 
 ```mermaid
-flowchart TB
-    subgraph ClientLayer["HEAV3NS Users & SDKs"]
-        Client["User Application / Browser / CLI"]
-    end
-
-    subgraph ControlPlane["1. CONTROL PLANE (Identity, Shards, Pools & Federation)"]
-        APIGateway["Axum / Workers API Gateway (src/api.rs)"]
-        ShardReg["ShardRegistry & CredentialVault (src/federation.rs, src/crypto.rs)"]
-        FedRouter["FederationRouter (src/federation.rs)"]
-        PoolDO["PoolCoordinatorDO (Tenant + Pool Durable Object)"]
-    end
-
-    subgraph ExecutionPlane["2. EXECUTION PLANE (Admission, Dispatch & Provider Normalization)"]
-        Queue["DispatchQueue (Cloudflare Queues)"]
-        Runner["HeavensFabric Runner Worker (src/execution.rs)"]
-        Adapters["ProviderAdapterRegistry (src/providers.rs)"]
-    end
-
-    subgraph DurabilityPlane["3. DURABILITY & DELIVERY PLANE (State, Stream & Artifacts)"]
-        D1["D1Ledger: Runs, Outbox, Idempotency & Attribution (src/ledger.rs)"]
-        StreamHub["StreamHubDO: Live SSE Broadcast (src/execution.rs)"]
-        R2["R2ObjectStore: Inputs, Event Segments, Results & Manifests (src/storage.rs)"]
-    end
-
-    subgraph ExternalProviders["External Intelligence Providers (BYOK)"]
-        OpenAI["OpenAI API"]
-        Anthropic["Anthropic API"]
-        Google["Google Gemini API"]
-    end
-
-    Client -->|"POST /v1/runs, GET /events, GET /result"| APIGateway
-    APIGateway --> ShardReg
-    APIGateway --> FedRouter
-    FedRouter --> PoolDO
-    PoolDO <--> D1
-    APIGateway -->|"Commit Reservation + Outbox"| D1
-    D1 -->|"Flush Outbox"| Queue
-    Queue -->|"Dequeue (tenant_id, run_id)"| Runner
-    Runner -->|"Claim Execution & Settle"| D1
-    Runner -->|"Decrypt Authorized Key"| ShardReg
-    Runner -->|"Store/Load Artifacts"| R2
-    Runner -->|"Publish Live Events"| StreamHub
-    Runner -->|"Execute Normalized Request"| Adapters
-    Adapters --> OpenAI
-    Adapters --> Anthropic
-    Adapters --> Google
-    APIGateway -->|"Replay SSE & Fetch Result"| R2
+flowchart LR
+  UI["UI: Axum routes, CLI, reports"] --> CORE["CORE: execution, routing, JoyRide, studies"]
+  CORE --> DOMAIN["DOMAIN: contracts, lifecycle, policies, records"]
+  INFRA["INFRASTRUCTURE: in-process ledger, store, queue and provider adapters"] --> DOMAIN
+  CORE --> PLUMBING["PLUMBING: crypto and poison-resilient state"]
+  INFRA --> PLUMBING
 ```
 
----
+| Concern | Current implementation | Persistence or service boundary |
+|---|---|---|
+| HTTP interface | Axum router in [`src/api.rs`](../../src/api.rs) | Local Rust process; not deployed as a Cloudflare Worker |
+| Tenant, shard, pool, and run ledger | [`D1Ledger`](../../src/ledger.rs), implementing the ledger interface with `SharedState<HashMap/Vec>` | Process memory; restart durability is not provided |
+| Run queue and live event hub | [`DispatchQueue` and `StreamHubDO`](../../src/execution.rs) | In-process `VecDeque` and Tokio broadcast channels |
+| Artifact/event/CAS storage | [`R2ObjectStore`](../../src/storage.rs) | Process-local `HashMap<String, Vec<u8>>`; conditional writes and hashes are modeled in memory |
+| Provider execution | [`ProviderAdapterRegistry`](../../src/providers.rs) | Generates deterministic local responses and supports injected faults; it does not make provider HTTP requests |
+| Inference orchestration | [`HeavensFabric`](../../src/execution.rs), [`FederationRouter`](../../src/federation.rs) | Executable state-machine demonstration, not horizontally distributed infrastructure |
+| Reuse and candidate studies | [`src/core/joyride/`](../../src/core/joyride/mod.rs), [`src/core/simulation/`](../../src/core/simulation/mod.rs) | Local cache and seeded synthetic/discrete-event models |
 
-## 3. Cloudflare Component Allocation
+## In-process execution path
 
-| Cloudflare Substrate | `galxai` Implementation Type | Responsibility |
-| :--- | :--- | :--- |
-| **Workers** | [`api::build_router`](file:///Users/bozoegg/Desktop/GALXAI/src/api.rs#L16-L33), [`HeavensFabric`](file:///Users/bozoegg/Desktop/GALXAI/src/execution.rs#L105-L113), [`ProviderAdapterRegistry`](file:///Users/bozoegg/Desktop/GALXAI/src/providers.rs#L43-L45) | Public HTTP gateway, Bearer token authentication, execution runner orchestration, and provider protocol normalization. |
-| **Durable Objects (Pool)** | [`PoolCoordinatorDO`](file:///Users/bozoegg/Desktop/GALXAI/src/federation.rs#L119-L124) | Keyed by `(tenant_id, pool_id)`. Owns transactional admission, capability-aware shard selection, active concurrency leases, and pool/shard cooldown timers. |
-| **Durable Objects (Stream)** | [`StreamHubDO`](file:///Users/bozoegg/Desktop/GALXAI/src/execution.rs#L27-L30) | Keyed by `(tenant_id, run_id)`. Manages monotonic event sequence numbers and live `tokio::sync::broadcast` channels for connected subscribers. |
-| **D1 Database** | [`D1Ledger`](file:///Users/bozoegg/Desktop/GALXAI/src/ledger.rs#L24-L26) | System of record for tenant tokens, encrypted shards, workload pools, `ExecutionRun` state, `(tenant_id, idempotency_key)` index, `OutboxDispatchEntry`, and `AttributionRecord`. |
-| **Cloudflare Queues** | [`DispatchQueue`](file:///Users/bozoegg/Desktop/GALXAI/src/execution.rs#L77-L79) | Asynchronous at-least-once dispatch carrying only [`QueueMessage { tenant_id, run_id }`](file:///Users/bozoegg/Desktop/GALXAI/src/execution.rs#L16-L19)—never plaintext credentials or large prompt payloads. |
-| **Cloudflare R2** | [`R2ObjectStore`](file:///Users/bozoegg/Desktop/GALXAI/src/storage.rs#L14-L16) | Strongly consistent object storage holding `input.json`, immutable sequenced event segments (`events/000001.json` via conditional write `put_if_absent`), `result.json`, and `manifest.json`. |
-| **Workers Secrets** | [`CredentialVault`](file:///Users/bozoegg/Desktop/GALXAI/src/crypto.rs#L11-L13) / [`AesGcmVault`](file:///Users/bozoegg/Desktop/GALXAI/src/plumbing/crypto.rs#L35-L37) | Holds only the platform encryption root secret (`master_secret`) used to derive tenant-specific `AES-256-GCM` keys. |
-
----
-
-## 4. End-to-End Request Lifecycle Sequence
+The demo in [`src/main.rs`](../../src/main.rs) builds the default fabric, registers sample tenant/shard/pool records, submits a request, processes a local queue item, and reads the stored result/events. The Axum endpoints exercise the same in-process abstractions. A simplified path is:
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    actor User
-    participant GW as Axum API Gateway
-    participant D1 as D1Ledger
-    participant Fed as FederationRouter
-    participant DO as PoolCoordinatorDO
-    participant R2 as R2ObjectStore
-    participant Q as DispatchQueue
-    participant Run as Runner Worker
-    participant Hub as StreamHubDO
-    participant Prov as ProviderAdapter
-
-    User->>GW: POST /v1/runs (Bearer token + Idempotency-Key)
-    GW->>D1: authenticate_token(token)
-    GW->>D1: create_or_get_idempotent_run(tenant_id, idempotency_key)
-    alt Duplicate Idempotency-Key
-        D1-->>GW: Existing ExecutionRun (is_new = false)
-        GW-->>User: 202 Accepted (original run_id & URLs)
-    else New ExecutionRun
-        GW->>D1: transition_run_status(CREATED -> VALIDATING)
-        GW->>R2: store_input(tenants/{tenant}/runs/{run}/input.json)
-        GW->>D1: transition_run_status(VALIDATING -> ROUTING)
-        GW->>Fed: route_and_reserve(tenant_id, run_id, model, caps)
-        Fed->>DO: acquire_lease(tenant_id, run_id, model, provider, caps)
-        DO->>D1: get_pool_for_tenant & get_shard_for_tenant
-        DO->>D1: upsert_shard(active_leases + lease_id)
-        DO-->>Fed: (Lease, Shard)
-        Fed-->>GW: (WorkloadPool, Lease, Shard)
-        GW->>D1: commit_reservation_and_outbox(RESERVED + OutboxDispatchEntry)
-        GW->>D1: mark_outbox_dispatched(RESERVED -> DISPATCHED)
-        GW->>Q: enqueue(QueueMessage { tenant_id, run_id })
-        GW-->>User: 202 Accepted (run_id, status_url, events_url, result_url)
-    end
-
-    Note over Q,Run: Asynchronous Runner Execution
-    Q->>Run: dequeue() -> QueueMessage { tenant_id, run_id }
-    Run->>D1: claim_execution(DISPATCHED -> STREAMING, attempt_id)
-    Run->>R2: load_input(tenant_id, run_id)
-    Run->>D1: decrypt_authorized_credential(tenant_id, shard_id)
-    Run->>R2: store_event_segment(000001.json: run.started)
-    Run->>Hub: publish(run.started)
-    Run->>Prov: execute(ProviderRequest)
-    loop Streaming Chunks (DeltaText / ToolCall)
-        Prov-->>Run: ProviderStreamChunk
-        Run->>R2: store_event_segment(00000N.json: response.delta)
-        Run->>Hub: publish(response.delta)
-    end
-    Run->>R2: store_event_segment(run.completed)
-    Run->>R2: store_result_and_manifest(result.json, manifest.json)
-    Run->>D1: commit_terminal_success(FINALIZING -> SUCCEEDED + AttributionRecord)
-    Run->>DO: release_lease(tenant_id, lease_id)
-    Run->>Hub: publish(run.completed) & close_run()
-
-    User->>GW: GET /v1/runs/{run_id}/result
-    GW->>R2: load_result(tenant_id, run_id)
-    GW->>D1: transition_run_status(SUCCEEDED -> DELIVERED)
-    GW-->>User: 200 OK (NormalizedResult JSON)
+  actor Client
+  participant API as Axum API
+  participant Core as HeavensFabric / FederationRouter
+  participant Ledger as In-memory D1Ledger model
+  participant Queue as In-memory DispatchQueue
+  participant Store as In-memory R2ObjectStore model
+  participant Provider as Simulated ProviderAdapterRegistry
+  Client->>API: submit request
+  API->>Ledger: authenticate and create run
+  API->>Core: select shard and reserve lease
+  Core->>Ledger: commit run/outbox state under local lock
+  Core->>Queue: enqueue run reference
+  Queue->>Core: process run
+  Core->>Provider: execute local simulated response
+  Core->>Store: write event segments/result/manifest to process memory
+  API-->>Client: status, events, or result
 ```
 
+The implementation tests idempotency, lease admission, state transitions, fault handling, attribution, event replay, and integrity within one process. Because all stores are volatile, references to “durable” in the model describe the contract being exercised; they do not describe durable persistence in the current executable.
+
+## Research and strategy path
+
+The study engine compares Direct, JoyRide, single-flight, their pair, Full GALX, and workload-aware bypass candidates. Commission 12's request-mix selector and Commission 13's workload-family bypass are separate offline policies; neither controls live API traffic. See [KB-06: Execution Strategies](06-execution-strategies-and-candidate-study.md), [ADR-0007](../adr/ADR-0007-selective-execution-with-direct-bypass.md), and the [Commission 15C evidence review](../COMMISSION-15C-DECK-FINDINGS-REVIEW.md).
+
+In Commission 13's matched synthetic provider-limited case, Direct completed 7 of 40 cold-unique competitors and 15 of 80 requests overall. Selective and Full each completed 39 competitors and 79 total; Selective's modeled GALX charge was half Full's. The case failed the latency, failure/deadline, and utilization gates. This demonstrates conditional capacity reassignment inside the model, not production throughput.
+
+## Architectural boundary for future adapters
+
+Domain interfaces define the intended contracts for persistent ledger, object storage, credential vault, and provider adapters. A production implementation would need concrete external adapters, secrets and deployment configuration, durable cross-process queueing, provider telemetry, distributed concurrency tests, and reconciliation against real bills and capacity limits. None is implied by the current in-memory adapters or by passing local acceptance tests.
+
+For actual paths and ownership, see the [Project Map](../PROJECT_MAP.md). For the state model, see [KB-02](02-domain-model-and-state-machine.md); for reuse and JoyRide details, see [KB-05](05-joyride-cache-and-joy-zoning.md).

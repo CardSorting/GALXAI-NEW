@@ -1,0 +1,42 @@
+# [LAYER: UI]
+name: Bug report
+description: Report a reproducible defect in GALXAI.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Do not include provider credentials, customer prompts, or private traces.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Include the observed behavior and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Exact command, minimal inputs, and relevant redacted output.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or version
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Rust version, Node version, and relevant runtime.
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Checks and diagnostics
+      description: Include relevant test, docs-check, or Joyzoning output.
+      render: text

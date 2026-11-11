@@ -1,59 +1,75 @@
 <!-- [LAYER: UI] -->
-# PROJECT_MAP.md — Architectural Map of the GALXAI Fabric
+# GALXAI Project Map
 
-Complete directory and zone breakdown of the **GALXAI (HEAV3NS Federated Inference Fabric)** codebase under **Joy-Zoning v10 + DDD**.
+This map describes the repository as organized today. The authoritative path-to-zone mappings are `stability.config.json` and `spider.spec.json`; keep this guide synchronized when either changes.
 
----
+## Repository roots
 
-## 1. Zone Inventory & File Breakdown
+| Path | Purpose |
+|---|---|
+| `src/domain/` | Domain model, formal ports, simulation records, composition policies, and attribution types |
+| `src/core/` | Use-case orchestration, JoyRide, simulation engines, capacity studies, and production-candidate analysis |
+| `src/execution.rs`, `src/federation.rs` | Execution lifecycle, queue coordination, pool routing, and federation composition |
+| `src/crypto.rs`, `src/ledger.rs`, `src/providers.rs`, `src/storage.rs`, `Cargo.toml` | Concrete adapters and Rust dependency manifest |
+| `src/plumbing/` | Stateless cryptographic primitives, synchronization helper, PRNG, and Joyzoning validator |
+| `src/ui/`, `src/api.rs`, `src/main.rs` | CLI, HTTP endpoints, SSE delivery, and user-facing composition |
+| `tests/` | Acceptance and integration scenarios |
+| `bin/` | Joy CLI, architecture checker, docs checker, simulation runner, and Trinity utilities |
+| `spec/` | Normative Joyzoning and system constraints (`DOMAIN`) |
+| `workflows/` | Engineering procedures and implementation methods (`CORE`) |
+| `docs/` | Reference, explanation, operations, decisions, incident learning, and research |
+| `deliverables/` | Reviewed presentation and report artifacts |
 
-| Zone | Path | File | Purpose | Formal Contract / Traits |
-| :--- | :--- | :--- | :--- | :--- |
-| **`DOMAIN`** | `src/domain/interfaces/` | `mod.rs` | Contractual Sovereignty traits for infrastructure adapters and aggregates | `ID1Ledger`, `IR2ObjectStore`, `ICredentialVault`, `IProviderAdapterRegistry`, `IProviderRequest`, `IShard` |
-| **`DOMAIN`** | `src/domain/types/` | `mod.rs` | Re-exported pure domain types and DTO models | Aggregates, DTOs, Enums |
-| **`DOMAIN`** | `src/domain/` | `identity.rs` | Value objects with path traversal & syntax validation | `TenantId`, `ShardId`, `PoolId`, `RunId` |
-| **`DOMAIN`** | `src/domain/` | `errors.rs` | Comprehensive domain error taxonomy | `FabricError` |
-| **`DOMAIN`** | `src/domain/` | `shard.rs` | Tenant-owned BYOK shard aggregate & evidence | `Shard`, `ModelEvidence`, `Capability`, `ProviderKind` |
-| **`DOMAIN`** | `src/domain/` | `pool.rs` | Workload pool aggregate, selection policy, leases | `WorkloadPool`, `Lease`, `SelectionPolicy` |
-| **`DOMAIN`** | `src/domain/` | `run.rs` | ExecutionRun aggregate root & 14-state machine | `ExecutionRun`, `RunStatus`, `NormalizedResult`, `ResultManifest` |
-| **`DOMAIN`** | `src/domain/` | `specifications.rs` | DDD Specification pattern & domain events | `Specification<T>`, `ShardCapabilitySpecification`, `ShardAdmissionSpecification` |
-| **`DOMAIN`** | `src/domain/` | `mod.rs` | Domain barrel re-exporting pure types & interfaces | - |
-| **`CORE`** | `src/` | `execution.rs` | Execution engine, StreamHubDO live SSE, dispatch queue | `HeavensFabric`, `StreamHubDO`, `DispatchQueue` |
-| **`CORE`** | `src/` | `federation.rs` | Shard registry, PoolCoordinatorDO leases, router | `ShardRegistry`, `PoolCoordinatorDO`, `FederationRouter` |
-| **`CORE`** | `src/` | `lib.rs` | Library composition root & `build_default_fabric` | `build_default_fabric` |
-| **`CORE`** | `src/core/joyride/` | `keys.rs` | Deterministic SHA-256 hot-run cache keys | `create_run_hot_cache_key` |
-| **`CORE`** | `src/core/joyride/` | `summaries.rs` | Output truncator & token budget enforcer | `summarize_joyride_command_output` |
-| **`CORE`** | `src/core/joyride/` | `types.rs` | Hot cache entries, key materials, budget config | `JoyRideBudgetConfig`, `JoyRideCacheEntry` |
-| **`CORE`** | `src/core/joyride/` | `mod.rs` | JoyRide hot cache engine & bounded memory store | `JoyRideCache` |
-| **`CORE`** | `src/core/` | `mod.rs` | Core layer barrel | - |
-| **`INFRASTRUCTURE`** | `src/` | `crypto.rs` | Tenant-bound AES-256-GCM credential vault | Implements `ICredentialVault` |
-| **`INFRASTRUCTURE`** | `src/` | `ledger.rs` | Cloudflare D1 ledger & transactional outbox | Implements `ID1Ledger` |
-| **`INFRASTRUCTURE`** | `src/` | `storage.rs` | Cloudflare R2 object store, sequenced event segments | Implements `IR2ObjectStore` |
-| **`INFRASTRUCTURE`** | `src/` | `providers.rs` | OpenAI, Anthropic, Google adapters & fault injector | Implements `IProviderAdapterRegistry`, `IProviderRequest` |
-| **`PLUMBING`** | `src/plumbing/` | `crypto.rs` | Stateless AesGcmVault, constant-time compare, SHA-256 | `AesGcmVault`, `constant_time_eq`, `sha256_hex` |
-| **`PLUMBING`** | `src/plumbing/` | `sync.rs` | Poison-resilient `SharedState<T>` RwLock wrapper | `SharedState<T>` |
-| **`PLUMBING`** | `src/plumbing/` | `joy_zoning.rs` | Joy-Zoning architectural linter & layer classifier | `validate_joy_zoning`, `ArchitecturalLayer` |
-| **`PLUMBING`** | `src/plumbing/` | `mod.rs` | Plumbing layer barrel | - |
-| **`UI`** | `src/` | `api.rs` | Axum HTTP Gateway & SSE streaming delivery endpoints | `build_router` |
-| **`UI`** | `src/` | `main.rs` | CLI demonstration binary & end-to-end driver | `main()` |
-| **`UI`** | `tests/` | `acceptance.rs` | 18 end-to-end acceptance & fault-injection scenarios | 18 test scenarios |
-| **`UI`** | Root | `runner.md` | Architectural specification & design narrative | Design document |
+## Zone ownership
 
----
+| Zone | Paths | Allowed responsibility |
+|---|---|---|
+| `DOMAIN` | `src/domain/**`, `spec/**` | Pure rules, entities, value objects, specifications, events, interfaces, and normative constraints |
+| `CORE` | `src/core/**`, `src/execution.rs`, `src/federation.rs`, `src/lib.rs`, `workflows/**` | Application orchestration and domain use cases; delegate I/O through ports |
+| `INFRASTRUCTURE` | `src/crypto.rs`, `src/ledger.rs`, `src/providers.rs`, `src/storage.rs`, `Cargo.toml` | Concrete adapters implementing domain-owned contracts and Rust dependency manifest |
+| `PLUMBING` | `src/plumbing/**` | Stateless, context-free primitives with no dependency on higher zones |
+| `UI` | `src/ui/**`, `src/api.rs`, `src/main.rs`, `tests/**`, `bin/**`, root Markdown, `docs/**` | Interfaces, tests, tooling, and human-facing documentation |
 
-## 2. Directional Dependency Flow
+## Important module groups
 
+### Domain
+
+- `src/domain/interfaces/`: adapter and orchestration contracts.
+- `src/domain/commission12/`: provider execution profiles, price assumptions, and replay records.
+- `src/domain/composition/`: workload composition policy and decision models.
+- `src/domain/mechanism_attribution/`: contribution and interaction attribution types.
+- `src/domain/simulation.rs`, `src/domain/predictive.rs`, `src/domain/production_infrastructure.rs`: simulation and production-candidate domain models.
+
+### Core
+
+- `src/core/joyride/`: identity, cache, compression, summaries, statistics, and single-flight coordination.
+- `src/core/simulation/`: workloads, schedulers, fault injection, comparative studies, reporting, economics, and saturation/capacity studies.
+- `src/execution.rs` and `src/federation.rs`: durable run orchestration and tenant/pool/shard coordination.
+
+### Documentation collections
+
+- `docs/knowledgebase/`: stable architecture, domain, security, API, and JoyRide reference.
+- `docs/wiki/`: tutorials, concepts, and troubleshooting.
+- `docs/adr/`: durable architecture decisions and template.
+- `docs/playbooks/`: on-call and operator procedures.
+- `docs/post-mortems/`: incident and fault-injection learning, including the template.
+- `docs/COMMISSION-*`: method reports, traces, model outputs, and claim reviews.
+- `spec/` and `workflows/`: normative rules and engineering methods.
+
+## Dependency direction
+
+```text
+              UI
+              │
+              ▼
+       CORE ──► DOMAIN ◄── INFRASTRUCTURE
+                         │
+                         ▼
+                     PLUMBING
 ```
-   [ UI ] (api.rs, main.rs, tests)
-     │
-     ▼
-  [ CORE ] (execution.rs, federation.rs, lib.rs, joyride)
-     │                     │
-     ▼                     ▼
- [ DOMAIN ] ◄───── [ INFRASTRUCTURE ] (crypto.rs, ledger.rs, storage.rs, providers.rs)
-(interfaces & types)       │
-     │                     │
-     ▼                     ▼
-       [ PLUMBING ] (crypto.rs, sync.rs, joy_zoning.rs)
-```
 
+`PLUMBING` is a leaf dependency layer. `INFRASTRUCTURE` implements interfaces owned by `DOMAIN`; it does not own domain policy. `CORE` coordinates domain behavior and ports. `UI` captures intent and presents state.
+
+## Updating this map
+
+When a module is added, moved, or changes zone ownership, update this file, `stability.config.json`, and `spider.spec.json` in the same change. Run `node bin/joy-check.mjs . --theme strict` and `npm run docs:check` before review.

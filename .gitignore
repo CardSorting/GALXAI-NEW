@@ -8,6 +8,11 @@ node_modules/
 .joy-state/
 .joy-lock
 .broccolidb/
+.dietcode/
+
+# Presentation authoring scratch outputs
+/.chart-data-*/
+/.commission*-build/
 
 # OS / Editor
 .DS_Store

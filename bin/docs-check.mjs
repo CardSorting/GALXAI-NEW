@@ -1,33 +1,229 @@
 #!/usr/bin/env node
 /** [LAYER: UI] */
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const candidates = [
-  process.env.HEAV3NS_DOCS_CHECK,
-  process.env.HEAV3NS_JOY_PATH ? path.join(process.env.HEAV3NS_JOY_PATH, "bin/docs-check.mjs") : null,
-  path.resolve(__dirname, "../vendor/heav3ns-joy/bin/docs-check.mjs"),
-  path.resolve(__dirname, "../../HEAV3NS-JOY/bin/docs-check.mjs"),
-  "/Users/bozoegg/Desktop/HEAV3NS-JOY/bin/docs-check.mjs",
-].filter(Boolean);
-
-const target = candidates.find((c) => fs.existsSync(c));
-if (!target) {
-  console.error("[docs-check] Error: Could not locate heav3ns-joy docs-check binary.");
-  process.exit(1);
-}
 
 const args = process.argv.slice(2);
-const child = spawn(process.execPath, [target, ...args], {
-  stdio: "inherit",
-  env: process.env,
-});
-child.on("exit", (code) => {
-  process.exit(code ?? 0);
-});
+const jsonOutput = args.includes("--json");
+const rootArg = args.find((arg) => !arg.startsWith("-")) ?? ".";
+const root = path.resolve(rootArg);
+const errors = [];
 
+const requiredFiles = [
+  "README.md",
+  "AGENTS.md",
+  "SOUL.md",
+  "VALIDATION_REPORT.md",
+  "CONTRIBUTING.md",
+  "CODE_OF_CONDUCT.md",
+  "SECURITY.md",
+  "SUPPORT.md",
+  "CHANGELOG.md",
+  "ROADMAP.md",
+  "LICENSE",
+  "docs/README.md",
+  "docs/DOCS_GUIDE.md",
+  "docs/CODE_TO_DOC_MAP.md",
+  "docs/CODEBASE_STANDARDS.md",
+  "docs/MAINTAINER.md",
+  "docs/GETTING_STARTED.md",
+  "docs/GLOSSARY.md",
+  "docs/OPERATIONS.md",
+  "docs/SECURITY_BEST_PRACTICES.md",
+  "docs/RELEASING.md",
+  "docs/CI_INTEGRATION.md",
+  "docs/CONSTITUTION.md",
+  "docs/PROJECT_MAP.md",
+  "docs/adr/README.md",
+  "docs/adr/0000-adr-template.md",
+  "docs/playbooks/README.md",
+  "docs/wiki/README.md",
+  "docs/knowledgebase/README.md",
+  "docs/post-mortems/README.md",
+  "docs/post-mortems/0000-postmortem-template.md",
+  ...Array.from({ length: 6 }, (_, i) => `spec/${String(i).padStart(2, "0")}-${[
+    "CANONICAL-MODEL",
+    "SYNTAX-AND-HEADERS",
+    "DEPENDENCY-AND-COMPOSITION-RULES",
+    "METRICS-AND-FORENSICS",
+    "ENFORCEMENT-AND-LENIENCY",
+    "PORTABLE-SUBSTRATE-TRINITY",
+  ][i]}.md`),
+  ...[
+    "01-TRIAD-AUDIT-PLANNING.md",
+    "02-TACTICAL-REFACTORING-SOPS.md",
+    "03-ADOPTING-IN-EXISTING-PROJECTS.md",
+    "04-EXECUTION-ERGONOMICS-JOYRIDE.md",
+    "05-PORTABLE-SPIDER-AND-BROCCOLIDB.md",
+  ].map((name) => `workflows/${name}`),
+];
+
+function walk(dir, files = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && [".git", "target", "vendor", "node_modules", ".joy-state"].includes(entry.name)) continue;
+    const absolute = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(absolute, files);
+    else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) files.push(absolute);
+  }
+  return files;
+}
+
+function walkTaggedConfigFiles(dir, files = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && [".git", "target", "vendor", "node_modules", ".joy-state", ".dietcode"].includes(entry.name)) continue;
+    const absolute = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkTaggedConfigFiles(absolute, files);
+    else if (entry.isFile() && /\.(?:sh|ya?ml|toml)$/i.test(entry.name)) files.push(absolute);
+  }
+  return files;
+}
+
+function relative(absolute) {
+  return path.relative(root, absolute).split(path.sep).join("/");
+}
+
+function expectedLayer(rel) {
+  if (rel.startsWith("spec/")) return "DOMAIN";
+  if (rel.startsWith("workflows/")) return "CORE";
+  return "UI";
+}
+
+function expectedConfigLayer(rel) {
+  if (rel === "Cargo.toml" || rel.startsWith(".github/workflows/")) return "INFRASTRUCTURE";
+  if (rel.startsWith(".github/") || rel.startsWith("bin/")) return "UI";
+  return undefined;
+}
+
+function headings(markdown) {
+  return [...markdown.matchAll(/^#{2,3}\s+(.+?)\s*#*\s*$/gm)].map((match) =>
+    match[1].replace(/^\d+(?:\.\d+)*[.)]?\s+/, "").trim().toLowerCase(),
+  );
+}
+
+function requireHeadings(rel, markdown, required) {
+  const found = headings(markdown);
+  for (const heading of required) {
+    if (!found.includes(heading.toLowerCase())) errors.push(`${rel} is missing required section: ## ${heading}`);
+  }
+}
+
+function parseLinkTarget(raw) {
+  const trimmed = raw.trim();
+  const wrapped = trimmed.match(/^<([^>]+)>/);
+  return (wrapped ? wrapped[1] : trimmed.split(/\s+/, 1)[0]).replace(/\\([()])/g, "$1");
+}
+
+function checkLinks(file, markdown) {
+  const rel = relative(file);
+  const pattern = /!?\[[^\]]*\]\(([^)\n]+)\)/g;
+  for (const match of markdown.matchAll(pattern)) {
+    const target = parseLinkTarget(match[1]);
+    if (!target || target.startsWith("#") || /^(https?:|mailto:|tel:|data:)/i.test(target)) continue;
+    if (/^file:/i.test(target) || path.isAbsolute(target)) {
+      errors.push(`${rel} has a machine-specific or absolute link: ${target}`);
+      continue;
+    }
+    const pathname = target.split(/[?#]/, 1)[0];
+    if (!pathname) continue;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(pathname);
+    } catch {
+      errors.push(`${rel} has an invalid escaped link: ${target}`);
+      continue;
+    }
+    const resolved = path.resolve(path.dirname(file), decoded);
+    if (!fs.existsSync(resolved)) errors.push(`${rel} links to missing path: ${target}`);
+  }
+}
+
+function checkIndexedDirectory(directory, indexName, excluded = new Set()) {
+  const indexPath = path.join(root, directory, indexName);
+  if (!fs.existsSync(indexPath)) return;
+  const index = fs.readFileSync(indexPath, "utf8");
+  for (const name of fs.readdirSync(path.join(root, directory)).filter((entry) => entry.endsWith(".md"))) {
+    if (name === indexName || excluded.has(name)) continue;
+    if (!index.includes(name)) errors.push(`${directory}/${indexName} does not index ${name}`);
+  }
+}
+
+for (const rel of requiredFiles) {
+  if (!fs.existsSync(path.join(root, rel))) errors.push(`required document is missing: ${rel}`);
+}
+
+const markdownFiles = walk(root).sort();
+for (const file of markdownFiles) {
+  const rel = relative(file);
+  const markdown = fs.readFileSync(file, "utf8");
+  const layer = expectedLayer(rel);
+  const header = markdown.slice(0, 10_000).match(/^<!--\s*\[LAYER:\s*(DOMAIN|CORE|INFRASTRUCTURE|PLUMBING|UI)\s*\]\s*-->/);
+  if (!header) errors.push(`${rel} must start with <!-- [LAYER: ${layer}] -->`);
+  else if (header[1] !== layer) errors.push(`${rel} is tagged ${header[1]}, expected ${layer}`);
+  checkLinks(file, markdown);
+}
+
+const taggedConfigFiles = walkTaggedConfigFiles(root).sort();
+for (const file of taggedConfigFiles) {
+  const rel = relative(file);
+  const expected = expectedConfigLayer(rel);
+  if (!expected) {
+    errors.push(`${rel} has no configured layer mapping`);
+    continue;
+  }
+  const source = fs.readFileSync(file, "utf8").slice(0, 10_000);
+  const header = source.match(/^(?:#![^\n]*\n)?#\s*\[LAYER:\s*(DOMAIN|CORE|INFRASTRUCTURE|PLUMBING|UI)\s*\]/);
+  if (!header) errors.push(`${rel} must start with # [LAYER: ${expected}]${rel.endsWith(".sh") ? " after its shebang" : ""}`);
+  else if (header[1] !== expected) errors.push(`${rel} is tagged ${header[1]}, expected ${expected}`);
+}
+
+for (const file of fs.readdirSync(path.join(root, "docs/adr")).filter((name) => /^ADR-\d+.*\.md$/i.test(name))) {
+  const rel = `docs/adr/${file}`;
+  const body = fs.readFileSync(path.join(root, rel), "utf8");
+  requireHeadings(rel, body, ["Status", "Context", "Decision", "Consequences", "Verification"]);
+}
+
+for (const file of fs.readdirSync(path.join(root, "docs/playbooks")).filter((name) => /^PB-\d+.*\.md$/i.test(name))) {
+  const rel = `docs/playbooks/${file}`;
+  const body = fs.readFileSync(path.join(root, rel), "utf8");
+  requireHeadings(rel, body, ["Triage at a glance", "Remediation steps", "Verification"]);
+}
+
+for (const file of fs.readdirSync(path.join(root, "docs/post-mortems")).filter((name) => /^PM-\d+.*\.md$/i.test(name))) {
+  const rel = `docs/post-mortems/${file}`;
+  const body = fs.readFileSync(path.join(root, rel), "utf8");
+  requireHeadings(rel, body, ["Summary", "Root cause", "Action items", "Lessons learned", "Verification"]);
+}
+
+checkIndexedDirectory("docs/adr", "README.md", new Set(["0000-adr-template.md"]));
+checkIndexedDirectory("docs", "README.md");
+checkIndexedDirectory("docs/playbooks", "README.md");
+checkIndexedDirectory("docs/wiki", "README.md");
+checkIndexedDirectory("docs/knowledgebase", "README.md");
+checkIndexedDirectory("docs/post-mortems", "README.md", new Set(["0000-postmortem-template.md"]));
+
+const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+if (!packageJson.scripts?.verify?.includes("npm run docs:check")) errors.push("package.json verify script must include npm run docs:check");
+const ci = fs.existsSync(path.join(root, ".github/workflows/ci.yml"))
+  ? fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8")
+  : "";
+if (!ci.includes("npm run verify")) errors.push(".github/workflows/ci.yml must run npm run verify");
+
+const result = {
+  passed: errors.length === 0,
+  markdownFilesScanned: markdownFiles.length,
+  taggedConfigFilesScanned: taggedConfigFiles.length,
+  requiredDocumentsChecked: requiredFiles.length,
+  taxonomyIndexesChecked: 6,
+  errors,
+};
+
+if (jsonOutput) {
+  console.log(JSON.stringify(result, null, 2));
+} else if (result.passed) {
+  console.log(`docs:check OK — ${result.requiredDocumentsChecked} required documents, ${result.markdownFilesScanned} Markdown files, ${result.taggedConfigFilesScanned} tagged config/script files, links, taxonomies, and CI wiring verified`);
+} else {
+  console.error("GALXAI documentation check failed:");
+  for (const error of errors) console.error(`- ${error}`);
+}
+
+process.exit(result.passed ? 0 : 1);
