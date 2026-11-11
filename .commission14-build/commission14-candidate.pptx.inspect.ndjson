@@ -1,0 +1,214 @@
+{"kind":"deck","id":"pr/v4cy1c","name":"Deck"}
+{"kind":"layout","layoutId":"6e322cf3-7973-43b9-a47f-e800695ba9c9","name":"Master","type":"master"}
+{"kind":"layout","layoutId":"89db87f8-f446-4758-a364-72a3d3ffb187","name":"Title Slide","type":"title"}
+{"kind":"slide","id":"sl/3b32dr","slide":1,"title":"THE ZENITH","textShapes":4}
+{"kind":"shape","id":"sh/0zi9k7el","slide":1,"bbox":[64,82,7,194]}
+{"kind":"textbox","id":"sh/fy9sr2x0","slide":1,"text":"THE ZENITH","textPreview":"THE ZENITH","textChars":10,"textLines":1,"bbox":[96,78,850,56]}
+{"kind":"textbox","id":"sh/ex0rixwf","slide":1,"text":"Making Existing Infrastructure\nDo More Useful Work","textPreview":"Making Existing Infrastructure | Do More Useful Work","textChars":50,"textLines":2,"bbox":[96,145,1060,170]}
+{"kind":"shape","id":"sh/pobaxcv2","slide":1,"bbox":[96,360,460,2]}
+{"kind":"textbox","id":"sh/on29o7eh","slide":1,"text":"Final research synthesis","textPreview":"Final research synthesis","textChars":24,"textLines":1,"bbox":[96,384,720,42]}
+{"kind":"textbox","id":"sh/nmtsv2dw","slide":1,"text":"GALXAI  /  Evidence from the available Commissions 3–13","textPreview":"GALXAI  /  Evidence from the available Commissions 3–13","textChars":55,"textLines":1,"bbox":[96,602,1060,30]}
+{"kind":"notes","id":"nt/3b32dr","slide":1,"text":"Scope: final synthesis of the Commission 3–13 reports and artifacts available in the workspace. No Commission 1 or 2 source artifact was present. All numerical capacity and efficacy results in this deck are deterministic synthetic studies, not production measurements."}
+{"kind":"slide","id":"sl/rwqvfo","slide":2,"title":"RESEARCH VERDICT","textShapes":7}
+{"kind":"textbox","id":"sh/ryl0bu9c","slide":2,"text":"RESEARCH VERDICT","textPreview":"RESEARCH VERDICT","textChars":16,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/czuhkzax","slide":2,"text":"The evidence supports a narrow use case","textPreview":"The evidence supports a narrow use case","textChars":39,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/d03idkri","slide":2,"text":"NOT YET\nDEMONSTRATED","textPreview":"NOT YET | DEMONSTRATED","textChars":20,"textLines":2,"bbox":[64,178,480,152]}
+{"kind":"shape","id":"sh/e1czmp83","slide":2,"bbox":[576,184,2,370]}
+{"kind":"textbox","id":"sh/z2l0fu9o","slide":2,"text":"What the studies establish","textPreview":"What the studies establish","textChars":26,"textLines":1,"bbox":[620,186,550,34]}
+{"kind":"textbox","id":"sh/0nehozqt","slide":2,"text":"Repeated provider work can be prevented in matched synthetic comparisons.\n\nUnder a provider-bound profile, released capacity can serve more cold requests.\n\nThe effect depends on repetition, concurrency, freshness rules, and the active bottleneck.","textPreview":"Repeated provider work can be prevented in matched synthetic comparisons. |  | Under a provider-bound profile, released capacity can serv...","textChars":246,"textLines":5,"bbox":[620,234,550,250]}
+{"kind":"textbox","id":"sh/1onih4re","slide":2,"text":"What remains unproven","textPreview":"What remains unproven","textChars":21,"textLines":1,"bbox":[64,440,430,34]}
+{"kind":"textbox","id":"sh/u5sza5sj","slide":2,"text":"Production throughput, durable shared-state behavior, infrastructure cuts, and invoice savings. Realized production savings remain $0.","textPreview":"Production throughput, durable shared-state behavior, infrastructure cuts, and invoice savings. Realized production savings remain $0.","textChars":134,"textLines":1,"bbox":[64,486,476,104]}
+{"kind":"notes","id":"nt/rwqvfo","slide":2,"text":"Sources: Commission 12 production-readiness and controlled-deployment reports; Commission 13 results, capacity ledger, and production-readiness report. The verdict separates mechanism efficacy in synthetic experiments from maturity of deployment evidence."}
+{"kind":"slide","id":"sl/bapcup","slide":3,"title":"THE ZENITH / COMMISSION 14","textShapes":11}
+{"kind":"textbox","id":"sh/58vm5gne","slide":3,"text":"THE ZENITH / COMMISSION 14","textPreview":"THE ZENITH / COMMISSION 14","textChars":26,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/i5k3a1on","slide":3,"text":"GALX avoids repeat provider work when reuse is safe","textPreview":"GALX avoids repeat provider work when reuse is safe","textChars":51,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"shape","id":"sh/36t43658","slide":3,"bbox":[64,236,175,86]}
+{"kind":"shape","id":"sh/g32l8r6h","slide":3,"bbox":[300,236,215,86]}
+{"kind":"shape","id":"sh/h4bm1wn2","slide":3,"bbox":[576,236,190,86]}
+{"kind":"shape","id":"sh/uhk36hob","slide":3,"bbox":[827,236,190,86]}
+{"kind":"shape","id":"sh/v2tkzm5w","slide":3,"bbox":[1070,236,150,86]}
+{"kind":"textbox","id":"sh/0zmlkv61","slide":3,"text":"Logical\nrequest","textPreview":"Logical | request","textChars":15,"textLines":2,"bbox":[72,247,160,64]}
+{"kind":"textbox","id":"sh/10fmd0n6","slide":3,"text":"Safety and\nfreshness gate","textPreview":"Safety and | freshness gate","textChars":25,"textLines":2,"bbox":[308,247,198,64]}
+{"kind":"textbox","id":"sh/9onyt472","slide":3,"text":"JoyRide\nidentity lookup","textPreview":"JoyRide | identity lookup","textChars":23,"textLines":2,"bbox":[584,247,174,64]}
+{"kind":"textbox","id":"sh/8neh0zqh","slide":3,"text":"Single-flight\njoin or lead","textPreview":"Single-flight | join or lead","textChars":26,"textLines":2,"bbox":[835,247,174,64]}
+{"kind":"textbox","id":"sh/7m5grepc","slide":3,"text":"Provider\nexecution","textPreview":"Provider | execution","textChars":18,"textLines":2,"bbox":[1078,247,134,64]}
+{"kind":"shape","id":"sh/mlwzy98r","slide":3,"bbox":[239,279,61,0]}
+{"kind":"shape","id":"sh/lknyp476","slide":3,"bbox":[515,279,61,0]}
+{"kind":"shape","id":"sh/kjexwzql","slide":3,"bbox":[766,279,61,0]}
+{"kind":"shape","id":"sh/zilgnup0","slide":3,"bbox":[1017,279,53,0]}
+{"kind":"textbox","id":"sh/yhcfup8f","slide":3,"text":"Eligible repeat","textPreview":"Eligible repeat","textChars":15,"textLines":1,"bbox":[594,342,164,24]}
+{"kind":"textbox","id":"sh/5g7y1o7a","slide":3,"text":"Cache hit returns prior result","textPreview":"Cache hit returns prior result","textChars":30,"textLines":1,"bbox":[541,386,332,30]}
+{"kind":"shape","id":"sh/4fyh8j6p","slide":3,"bbox":[577,375,190,3]}
+{"kind":"textbox","id":"sh/ovq9krid","slide":3,"text":"Unsafe, stale, side-effecting, or low-reuse requests bypass to direct execution.","textPreview":"Unsafe, stale, side-effecting, or low-reuse requests bypass to direct execution.","textChars":80,"textLines":1,"bbox":[64,486,1015,52]}
+{"kind":"textbox","id":"sh/pwzatwjy","slide":3,"text":"BroccoliDB and CAS address separate persistence and object-duplication costs.","textPreview":"BroccoliDB and CAS address separate persistence and object-duplication costs.","textChars":77,"textLines":1,"bbox":[64,552,1090,34]}
+{"kind":"notes","id":"nt/bapcup","slide":3,"text":"Mechanism model: direct bypass protects unsuitable work. JoyRide reuses a valid, identity-bound result. Single-flight consolidates concurrent identical misses. BroccoliDB/buffering and CAS are separate optional mechanisms, not required in the minimum provider-reuse candidate. Sources: Commissions 3–6 architecture and hardening; Commission 12 cache correctness; Commission 13 architecture report."}
+{"kind":"slide","id":"sl/osge8t","slide":4,"title":"THE ZENITH / COMMISSION 14","textShapes":2}
+{"kind":"textbox","id":"sh/kz61cvqd","slide":4,"text":"THE ZENITH / COMMISSION 14","textPreview":"THE ZENITH / COMMISSION 14","textChars":26,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/zydkjqps","slide":4,"text":"Each mechanism addresses a different source of waste","textPreview":"Each mechanism addresses a different source of waste","textChars":52,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"table","id":"tb/z6pwnmp0","slide":4,"name":"","rows":9,"cols":3,"preview":"Mechanism | Strongest evidence | Use boundary","bbox":[64,157,1152,500]}
+{"kind":"notes","id":"nt/osge8t","slide":4,"text":"Sources: Commission 7 research findings; Commission 8 strategy comparison; Commission 9 and 10 workload studies; Commission 11 economic attribution; Commission 12 minimum candidate and durability validation; Commission 13 competition, capacity, and production-readiness reports."}
+{"kind":"slide","id":"sl/u46830","slide":5,"title":"POLICY CHOICE","textShapes":10}
+{"kind":"textbox","id":"sh/qx8ra9or","slide":5,"text":"POLICY CHOICE","textPreview":"POLICY CHOICE","textChars":13,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/d0za5o7i","slide":5,"text":"Selective composition is the strongest general strategy","textPreview":"Selective composition is the strongest general strategy","textChars":55,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/czq9cj6x","slide":5,"text":"A static pair can lead in a narrow workload. A selective policy keeps the pair where reuse is safe and useful, then bypasses directly elsewhere.","textPreview":"A static pair can lead in a narrow workload. A selective policy keeps the pair where reuse is safe and useful, then bypasses directly els...","textChars":144,"textLines":1,"bbox":[64,164,1030,88]}
+{"kind":"shape","id":"sh/3uh8zepg","slide":5,"bbox":[64,300,336,3]}
+{"kind":"shape","id":"sh/2tor69ov","slide":5,"bbox":[470,300,336,3]}
+{"kind":"shape","id":"sh/pwza1476","slide":5,"bbox":[876,300,336,3]}
+{"kind":"textbox","id":"sh/4vq98z61","slide":5,"text":"STATIC CONFIGURATION","textPreview":"STATIC CONFIGURATION","textChars":20,"textLines":1,"bbox":[64,326,336,26]}
+{"kind":"textbox","id":"sh/vqx8vup4","slide":5,"text":"Strongest local result\nHigh reuse can justify JoyRide.\nConcurrent duplicates can justify single-flight.","textPreview":"Strongest local result | High reuse can justify JoyRide. | Concurrent duplicates can justify single-flight.","textChars":103,"textLines":3,"bbox":[64,369,336,124]}
+{"kind":"textbox","id":"sh/upor2poj","slide":5,"text":"ADAPTIVE SELECTION","textPreview":"ADAPTIVE SELECTION","textChars":18,"textLines":1,"bbox":[470,326,336,26]}
+{"kind":"textbox","id":"sh/gbmdobyl","slide":5,"text":"Useful safety policy\nSelects direct for cold and churn.\nDecision overhead can erase small gains.","textPreview":"Useful safety policy | Selects direct for cold and churn. | Decision overhead can erase small gains.","textChars":96,"textLines":3,"bbox":[470,369,336,124]}
+{"kind":"textbox","id":"sh/1cvuxgf6","slide":5,"text":"ORACLE UPPER BOUND","textPreview":"ORACLE UPPER BOUND","textChars":18,"textLines":1,"bbox":[876,326,336,26]}
+{"kind":"textbox","id":"sh/e94vm1gf","slide":5,"text":"Not deployable evidence\nCommission 8 uses future information.\nTreat it as a ceiling only.","textPreview":"Not deployable evidence | Commission 8 uses future information. | Treat it as a ceiling only.","textChars":89,"textLines":3,"bbox":[876,369,336,124]}
+{"kind":"textbox","id":"sh/fadcv6x0","slide":5,"text":"Commission 10 adaptive composition trailed its static map on nine of ten workloads in the tested balanced profile.","textPreview":"Commission 10 adaptive composition trailed its static map on nine of ten workloads in the tested balanced profile.","textChars":114,"textLines":1,"bbox":[64,552,1120,52]}
+{"kind":"notes","id":"nt/u46830","slide":5,"text":"Sources: Commission 8 research findings (predictive methods often lost to existing adaptive/static methods; oracle is a future-informed upper bound); Commission 10 research findings and results (adaptive composition beat static mapping only on uniform random and remained more expensive than Direct there; static beat adaptive on the other nine). Commission 13 workload comparison shows selective bypass keeps direct behavior for cold/high-churn cases."}
+{"kind":"slide","id":"sl/tnogac","slide":6,"title":"THE ZENITH / COMMISSION 14","textShapes":11}
+{"kind":"textbox","id":"sh/6xobylwj","slide":6,"text":"THE ZENITH / COMMISSION 14","textPreview":"THE ZENITH / COMMISSION 14","textChars":26,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/t0futgvu","slide":6,"text":"The minimum mechanism depends on arrival pattern","textPreview":"The minimum mechanism depends on arrival pattern","textChars":48,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/8z6d0be9","slide":6,"text":"SERIAL REPEATS","textPreview":"SERIAL REPEATS","textChars":14,"textLines":1,"bbox":[64,176,350,26]}
+{"kind":"textbox","id":"sh/judcn6ds","slide":6,"text":"JoyRide","textPreview":"JoyRide","textChars":7,"textLines":1,"bbox":[64,218,360,56]}
+{"kind":"textbox","id":"sh/yt4bu1w7","slide":6,"text":"A valid prior result prevents another provider call.","textPreview":"A valid prior result prevents another provider call.","textChars":52,"textLines":1,"bbox":[64,288,360,80]}
+{"kind":"shape","id":"sh/lwfupgvy","slide":6,"bbox":[453,176,2,290]}
+{"kind":"textbox","id":"sh/kv6twbed","slide":6,"text":"SIMULTANEOUS IDENTICAL MISSES","textPreview":"SIMULTANEOUS IDENTICAL MISSES","textChars":29,"textLines":1,"bbox":[512,176,600,26]}
+{"kind":"textbox","id":"sh/3qhczadw","slide":6,"text":"Single-flight","textPreview":"Single-flight","textChars":13,"textLines":1,"bbox":[512,218,590,56]}
+{"kind":"textbox","id":"sh/2p8v65cb","slide":6,"text":"One leader executes while matching requests wait for its result.","textPreview":"One leader executes while matching requests wait for its result.","textChars":64,"textLines":1,"bbox":[512,288,610,80]}
+{"kind":"shape","id":"sh/8vmhgfit","slide":6,"bbox":[64,422,1112,2]}
+{"kind":"textbox","id":"sh/9wvi9kze","slide":6,"text":"WHEN BOTH OCCUR","textPreview":"WHEN BOTH OCCUR","textChars":15,"textLines":1,"bbox":[64,454,250,25]}
+{"kind":"textbox","id":"sh/mt4ze50n","slide":6,"text":"Use the pair. Do not add database and object-store mechanisms without a separate measured need.","textPreview":"Use the pair. Do not add database and object-store mechanisms without a separate measured need.","textChars":95,"textLines":1,"bbox":[64,494,1112,62]}
+{"kind":"textbox","id":"sh/nud07ah8","slide":6,"text":"Commission 13 sequential repetition: JoyRide and the pair have identical provider results. Commission 11–12 concurrent workloads: the pair prevents calls that cache reuse alone cannot prevent.","textPreview":"Commission 13 sequential repetition: JoyRide and the pair have identical provider results. Commission 11–12 concurrent workloads: the pai...","textChars":192,"textLines":1,"bbox":[64,587,1112,48]}
+{"kind":"notes","id":"nt/tnogac","slide":6,"text":"Sources: Commission 11 interaction and static/adaptive findings; Commission 12 minimum candidate and concurrent duplicate replay; Commission 13 provider-limited repetitive-versus-cold comparison. The Commission 13 repetitive target is sequentially repeated rather than a concurrent duplicate population, so Single-flight adds no measured provider benefit there."}
+{"kind":"slide","id":"sl/lw4v1p","slide":7,"title":"COMMISSION 13 / SEED 42","textShapes":5}
+{"kind":"textbox","id":"sh/oni1sfel","slide":7,"text":"COMMISSION 13 / SEED 42","textPreview":"COMMISSION 13 / SEED 42","textChars":23,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/nm90zadg","slide":7,"text":"The matched provider-bound case changes completions","textPreview":"The matched provider-bound case changes completions","textChars":51,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/1krix0va","slide":7,"text":"+32","textPreview":"+32","textChars":3,"textLines":1,"bbox":[1030,218,200,72]}
+{"kind":"textbox","id":"sh/0jihovep","slide":7,"text":"additional cold-unique\ncompeting completions","textPreview":"additional cold-unique | competing completions","textChars":44,"textLines":2,"bbox":[1000,298,250,70]}
+{"kind":"textbox","id":"sh/fyp0vqd4","slide":7,"text":"One of 80 requests fails under the optimized model. The remaining latency still misses the 3-second gate.","textPreview":"One of 80 requests fails under the optimized model. The remaining latency still misses the 3-second gate.","textChars":105,"textLines":1,"bbox":[1000,413,230,120]}
+{"kind":"table","id":"tb/nmt8b6x4","slide":7,"name":"","rows":9,"cols":3,"preview":"Measure | Direct | JoyRide or pair","bbox":[64,157,920,440]}
+{"kind":"notes","id":"nt/lw4v1p","slide":7,"text":"Source: docs/COMMISSION-13-RESULTS.json constant_demand row repetitive_vs_cold_unique, provider_limited profile. Both target and cold-unique competing populations contain 40 requests. The table compares the direct baseline with JoyRide and D_joyride_plus_single_flight, which have the same provider attempt/completion values for this sequential target case. Provider slot-time consumed is 169,372 ms direct and 159,737 ms for JoyRide/pair. Initial provider requests fall 80 to 63, while attempts started fall 71 to 68 net of retries, so do not call all 17 prevented dispatches matched attempts avoided. The 32 additional competitor completions are cold-unique logical requests, not provider attempts. The saved ledger has 65 direct failures/deadlines and 1 optimized failure/deadline. p95 remains above the 3,000ms gate."}
+{"kind":"slide","id":"sl/x0wml8","slide":8,"title":"THE ZENITH / COMMISSION 14","textShapes":24}
+{"kind":"textbox","id":"sh/u18j69oz","slide":8,"text":"THE ZENITH / COMMISSION 14","textPreview":"THE ZENITH / COMMISSION 14","textChars":26,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/hoj21ona","slide":8,"text":"Released provider time was partly reassigned to useful work","textPreview":"Released provider time was partly reassigned to useful work","textChars":59,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/gna18jmp","slide":8,"text":"REDUNDANT SLOT-TIME","textPreview":"REDUNDANT SLOT-TIME","textChars":19,"textLines":1,"bbox":[64,163,400,26]}
+{"kind":"textbox","id":"sh/7yhkvu58","slide":8,"text":"134,269 ms","textPreview":"134,269 ms","textChars":10,"textLines":1,"bbox":[64,197,380,52]}
+{"kind":"textbox","id":"sh/6x8j29on","slide":8,"text":"Direct execution","textPreview":"Direct execution","textChars":16,"textLines":1,"bbox":[64,249,380,24]}
+{"kind":"textbox","id":"sh/t0z2x4ne","slide":8,"text":"17,271 ms","textPreview":"17,271 ms","textChars":9,"textLines":1,"bbox":[448,197,380,52]}
+{"kind":"textbox","id":"sh/8zq14z6t","slide":8,"text":"JoyRide and pair","textPreview":"JoyRide and pair","textChars":16,"textLines":1,"bbox":[448,249,380,24]}
+{"kind":"textbox","id":"sh/juh0ru5c","slide":8,"text":"116,998 ms less redundant provider slot-time","textPreview":"116,998 ms less redundant provider slot-time","textChars":44,"textLines":1,"bbox":[850,207,342,42]}
+{"kind":"textbox","id":"sh/ytojypor","slide":8,"text":"Capacity ledger","textPreview":"Capacity ledger","textChars":15,"textLines":1,"bbox":[64,335,260,26]}
+{"kind":"shape","id":"sh/wfyxgbeh","slide":8,"bbox":[64,382,954.23,62]}
+{"kind":"shape","id":"sh/hg7ypgf2","slide":8,"bbox":[1018.23,382,165.77,62]}
+{"kind":"textbox","id":"sh/udwfe1wr","slide":8,"text":"68,666.4 slot-ms reassigned","textPreview":"68,666.4 slot-ms reassigned","textChars":27,"textLines":1,"bbox":[82,395,919.23,34]}
+{"kind":"textbox","id":"sh/vepgn6xw","slide":8,"text":"11,929 ms","textPreview":"11,929 ms","textChars":9,"textLines":1,"bbox":[1023.23,394,155.77,36]}
+{"kind":"textbox","id":"sh/8bexcrel","slide":8,"text":"80,595.4 slot-ms released in the saved machine ledger","textPreview":"80,595.4 slot-ms released in the saved machine ledger","textChars":53,"textLines":1,"bbox":[64,460,1120,36]}
+{"kind":"textbox","id":"sh/9cnylwf6","slide":8,"text":"ELIMINATED","textPreview":"ELIMINATED","textChars":10,"textLines":1,"bbox":[64,510,348,22]}
+{"kind":"textbox","id":"sh/m9wfa1wf","slide":8,"text":"17 fewer initial provider dispatches","textPreview":"17 fewer initial provider dispatches","textChars":36,"textLines":1,"bbox":[64,534,348,40]}
+{"kind":"textbox","id":"sh/7a5gjmx0","slide":8,"text":"CONSOLIDATED","textPreview":"CONSOLIDATED","textChars":12,"textLines":1,"bbox":[448,510,348,22]}
+{"kind":"textbox","id":"sh/s7ixovep","slide":8,"text":"Single-flight joins overlapping misses","textPreview":"Single-flight joins overlapping misses","textChars":38,"textLines":1,"bbox":[448,534,348,40]}
+{"kind":"textbox","id":"sh/t8ryx0fa","slide":8,"text":"DEFERRED","textPreview":"DEFERRED","textChars":8,"textLines":1,"bbox":[832,510,348,22]}
+{"kind":"textbox","id":"sh/1onyh07e","slide":8,"text":"Retries run later; they still consume time","textPreview":"Retries run later; they still consume time","textChars":42,"textLines":1,"bbox":[832,534,348,40]}
+{"kind":"textbox","id":"sh/0nex8v6t","slide":8,"text":"REASSIGNED","textPreview":"REASSIGNED","textChars":10,"textLines":1,"bbox":[64,588,348,22]}
+{"kind":"textbox","id":"sh/fm5gfqp8","slide":8,"text":"68,666 slot-ms to 32 cold completions","textPreview":"68,666 slot-ms to 32 cold completions","textChars":37,"textLines":1,"bbox":[64,612,348,40]}
+{"kind":"textbox","id":"sh/e1wf6lo3","slide":8,"text":"DUPLICATED ATTEMPTS","textPreview":"DUPLICATED ATTEMPTS","textChars":19,"textLines":1,"bbox":[448,588,348,22]}
+{"kind":"textbox","id":"sh/d0nydg7i","slide":8,"text":"5 retries above 63 initial calls","textPreview":"5 retries above 63 initial calls","textChars":32,"textLines":1,"bbox":[448,612,348,40]}
+{"kind":"textbox","id":"sh/szux4b6x","slide":8,"text":"OVERHEAD","textPreview":"OVERHEAD","textChars":8,"textLines":1,"bbox":[832,588,348,22]}
+{"kind":"textbox","id":"sh/rylwb6pc","slide":8,"text":"14.4 CPU-ms; 29.49B byte-ms retained","textPreview":"14.4 CPU-ms; 29.49B byte-ms retained","textChars":36,"textLines":1,"bbox":[832,612,348,40]}
+{"kind":"notes","id":"nt/x0wml8","slide":8,"text":"Source: docs/COMMISSION-13-RESULTS.json, provider_limited repetitive_vs_cold_unique row, D_joyride_plus_single_flight. The saved machine ledger reports 80595.4 slot-ms capacity_released_vs_direct and 68666.4 slot-ms additional_useful_work_consumption. Their arithmetic difference is 11929.0 slot-ms. Redundant slot-time falls from 134269 to 17271. The capacity-flow bar and remaining amount are synthetic ledger attributions, not measured vendor reservation time. The initial request count drops by 17; attempts started fall by only 3 net because retry behavior differs. The optimized row has 63 initial requests and 68 attempts started, including five retry attempts. Single-flight consolidation is not incremental in this sequential target case. Modeled cache overhead includes 14.4 CPU-ms and 29,491,200,000 byte-ms. The prose summary docs/COMMISSION-13-RESEARCH-FINDINGS.md and the Commission 14 brief instead state 80,251 and 68,568; see appendix for the conflict."}
+{"kind":"slide","id":"sl/jc0t5f","slide":9,"title":"THE ZENITH / COMMISSION 14","textShapes":8}
+{"kind":"textbox","id":"sh/m10balsf","slide":9,"text":"THE ZENITH / COMMISSION 14","textPreview":"THE ZENITH / COMMISSION 14","textChars":26,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/94ru50r6","slide":9,"text":"The optimized curve still misses most offered-load gates","textPreview":"The optimized curve still misses most offered-load gates","textChars":56,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/o3itcval","slide":9,"text":"Provider-limited repetitive profile, p95 latency by offered target load","textPreview":"Provider-limited repetitive profile, p95 latency by offered target load","textChars":71,"textLines":1,"bbox":[64,142,940,28]}
+{"kind":"textbox","id":"sh/exgb6lsj","slide":9,"text":"0 / 5","textPreview":"0 / 5","textChars":5,"textLines":1,"bbox":[1000,228,210,56]}
+{"kind":"textbox","id":"sh/10ru1gru","slide":9,"text":"direct load points pass","textPreview":"direct load points pass","textChars":23,"textLines":1,"bbox":[976,286,260,28]}
+{"kind":"textbox","id":"sh/0zyt8bap","slide":9,"text":"1 / 5","textPreview":"1 / 5","textChars":5,"textLines":1,"bbox":[1000,368,210,56]}
+{"kind":"textbox","id":"sh/jutcba98","slide":9,"text":"pair load points pass","textPreview":"pair load points pass","textChars":21,"textLines":1,"bbox":[976,426,260,28]}
+{"kind":"textbox","id":"sh/ytkbi5sn","slide":9,"text":"Rate estimates: 2.35 direct, up to 7.44 pair RPS","textPreview":"Rate estimates: 2.35 direct, up to 7.44 pair RPS","textChars":48,"textLines":1,"bbox":[976,496,260,86]}
+{"kind":"chart","id":"ch/zy14z2x8","slide":9,"name":"","chartType":"line","bbox":[52,176,900,420]}
+{"kind":"notes","id":"nt/jc0t5f","slide":9,"text":"Source: docs/COMMISSION-13-SATURATION-CURVES.json, Workload B (Highly Repetitive), provider_limited. Lines show the saved p95 at offered rates 1, 2, 4, 8, and 12 RPS. Acceptance gates are p95 ≤ 3,000 ms, error ≤ 1%, utilization ≤ 85%. The pair passes only the 2 RPS point. Rate estimates (direct 2.3529; pair maximum 7.4419) come from profile capacity calculations, not observed sustainable throughput. This slide shows one synthetic curve, not a production performance promise."}
+{"kind":"slide","id":"sl/w1u7bd","slide":10,"title":"1,050 SYNTHETIC POINTS","textShapes":6}
+{"kind":"textbox","id":"sh/kva58zy1","slide":10,"text":"1,050 SYNTHETIC POINTS","textPreview":"1,050 SYNTHETIC POINTS","textChars":22,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/zu14zuhg","slide":10,"text":"Across the full sweep, selective policy leads but direct remains competitive","textPreview":"Across the full sweep, selective policy leads but direct remains competitive","textChars":76,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/xsjmx4za","slide":10,"text":"341 / 1,050","textPreview":"341 / 1,050","textChars":11,"textLines":1,"bbox":[930,228,270,66]}
+{"kind":"textbox","id":"sh/cra54zyp","slide":10,"text":"points pass all three gates","textPreview":"points pass all three gates","textChars":27,"textLines":1,"bbox":[930,296,270,34]}
+{"kind":"textbox","id":"sh/bq14vuh4","slide":10,"text":"32.5% of the sweep","textPreview":"32.5% of the sweep","textChars":18,"textLines":1,"bbox":[930,366,270,34]}
+{"kind":"textbox","id":"sh/qpsn2pgj","slide":10,"text":"Each configuration contributes 175 points. The combined pair passes 57. Direct passes 69 across the broad workload and resource mix.","textPreview":"Each configuration contributes 175 points. The combined pair passes 57. Direct passes 69 across the broad workload and resource mix.","textChars":132,"textLines":1,"bbox":[930,432,270,132]}
+{"kind":"chart","id":"ch/qlc3ytor","slide":10,"name":"","chartType":"bar","bbox":[50,170,820,430]}
+{"kind":"notes","id":"nt/w1u7bd","slide":10,"text":"Source: docs/COMMISSION-13-SATURATION-CURVES.json. Counts are calculated from all 1,050 points, with 175 for each configuration. Passing requires all predeclared latency, error-rate, and utilization gates. Counts: direct 69, JoyRide 54, single-flight 56, pair 57, full GALX 44, selective 61. The higher direct pass count than pair is evidence against a universal optimization claim."}
+{"kind":"slide","id":"sl/ciidsp","slide":11,"title":"THE ZENITH / COMMISSION 14","textShapes":18}
+{"kind":"textbox","id":"sh/4vmt8fa1","slide":11,"text":"THE ZENITH / COMMISSION 14","textPreview":"THE ZENITH / COMMISSION 14","textChars":26,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/3udszatg","slide":11,"text":"Capacity relief depends on which resource is binding","textPreview":"Capacity relief depends on which resource is binding","textChars":52,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/it4r65sv","slide":11,"text":"Reduced provider work","textPreview":"Reduced provider work","textChars":21,"textLines":1,"bbox":[64,206,290,84]}
+{"kind":"shape","id":"sh/dkfa54bi","slide":11,"bbox":[64,300,290,4]}
+{"kind":"textbox","id":"sh/szmtczax","slide":11,"text":"Creates provider headroom","textPreview":"Creates provider headroom","textChars":25,"textLines":1,"bbox":[64,326,290,62]}
+{"kind":"shape","id":"sh/ryds3uts","slide":11,"bbox":[424,176,2,364]}
+{"kind":"textbox","id":"sh/qx4baps7","slide":11,"text":"Provider","textPreview":"Provider","textChars":8,"textLines":1,"bbox":[480,174,190,34]}
+{"kind":"shape","id":"sh/tobat0be","slide":11,"bbox":[680,190,32,2]}
+{"kind":"textbox","id":"sh/83290vut","slide":11,"text":"May serve more work","textPreview":"May serve more work","textChars":19,"textLines":1,"bbox":[738,174,460,38]}
+{"kind":"textbox","id":"sh/21sfmlsn","slide":11,"text":"CPU","textPreview":"CPU","textChars":3,"textLines":1,"bbox":[480,236,190,34]}
+{"kind":"shape","id":"sh/32lwvqt8","slide":11,"bbox":[680,252,32,2]}
+{"kind":"textbox","id":"sh/o3uxobat","slide":11,"text":"Can bind after provider relief","textPreview":"Can bind after provider relief","textChars":30,"textLines":1,"bbox":[738,236,460,38]}
+{"kind":"textbox","id":"sh/p43exgby","slide":11,"text":"Database","textPreview":"Database","textChars":8,"textLines":1,"bbox":[480,298,190,34]}
+{"kind":"shape","id":"sh/q5cfqlsj","slide":11,"bbox":[680,314,32,2]}
+{"kind":"textbox","id":"sh/b6lwzqt4","slide":11,"text":"Can bind after provider relief","textPreview":"Can bind after provider relief","textChars":30,"textLines":1,"bbox":[738,298,460,38]}
+{"kind":"textbox","id":"sh/c7uxsvap","slide":11,"text":"Network","textPreview":"Network","textChars":7,"textLines":1,"bbox":[480,360,190,34]}
+{"kind":"shape","id":"sh/d83e10ba","slide":11,"bbox":[680,376,32,2]}
+{"kind":"textbox","id":"sh/y9cfu5sv","slide":11,"text":"Can bind after provider relief","textPreview":"Can bind after provider relief","textChars":30,"textLines":1,"bbox":[738,360,460,38]}
+{"kind":"textbox","id":"sh/za5w3atg","slide":11,"text":"Memory","textPreview":"Memory","textChars":6,"textLines":1,"bbox":[480,422,190,34]}
+{"kind":"shape","id":"sh/vy5wra98","slide":11,"bbox":[680,438,32,2]}
+{"kind":"textbox","id":"sh/udwvi583","slide":11,"text":"Cache time can add pressure","textPreview":"Cache time can add pressure","textChars":27,"textLines":1,"bbox":[738,422,460,38]}
+{"kind":"textbox","id":"sh/h0netkre","slide":11,"text":"Storage","textPreview":"Storage","textChars":7,"textLines":1,"bbox":[480,484,190,34]}
+{"kind":"shape","id":"sh/wzedkfqt","slide":11,"bbox":[680,500,32,2]}
+{"kind":"textbox","id":"sh/7a5wnq9c","slide":11,"text":"CAS or buffering can add pressure","textPreview":"CAS or buffering can add pressure","textChars":33,"textLines":1,"bbox":[738,484,460,38]}
+{"kind":"textbox","id":"sh/m9wvel8r","slide":11,"text":"Provider slot-time is only one dimension of application capacity.","textPreview":"Provider slot-time is only one dimension of application capacity.","textChars":65,"textLines":1,"bbox":[64,548,1110,44]}
+{"kind":"textbox","id":"sh/9cnep0ri","slide":11,"text":"Commission 13 assigns CPU, DB, network, memory, and storage as the limit in separate synthetic profiles.","textPreview":"Commission 13 assigns CPU, DB, network, memory, and storage as the limit in separate synthetic profiles.","textChars":104,"textLines":1,"bbox":[64,600,1110,30]}
+{"kind":"notes","id":"nt/ciidsp","slide":11,"text":"Sources: Commission 13 capacity study, profile JSON, saturation curves, and capacity liberation model. Provider limitation in the central demonstration permits reassignment. CPU, database, network, memory, and storage profiles show resource-specific limits. The post-optimization bottleneck may move. No equivalent application RPS increase is implied by fewer provider calls."}
+{"kind":"slide","id":"sl/dtu442","slide":12,"title":"THE ZENITH / COMMISSION 14","textShapes":3}
+{"kind":"textbox","id":"sh/ba9cnq10","slide":12,"text":"THE ZENITH / COMMISSION 14","textPreview":"THE ZENITH / COMMISSION 14","textChars":26,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/wbidgvil","slide":12,"text":"Workload suitability matrix","textPreview":"Workload suitability matrix","textChars":27,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/ydkvi50r","slide":12,"text":"Research recommendation only. It does not authorize production rollout.","textPreview":"Research recommendation only. It does not authorize production rollout.","textChars":71,"textLines":1,"bbox":[64,674,1100,24]}
+{"kind":"table","id":"tb/svul4b25","slide":12,"name":"","rows":9,"cols":3,"preview":"Workload | Recommended behavior | Guardrail","bbox":[64,157,1152,500]}
+{"kind":"notes","id":"nt/dtu442","slide":12,"text":"Sources: Commission 7–10 workload matrices; Commission 12 controlled-deployment and minimum-candidate reports; Commission 13 representative workload validation and results. Side-effecting calls are excluded from reuse unless separately proven safe. Large-payload conclusions vary by scenario and require local validation."}
+{"kind":"slide","id":"sl/ko9zra","slide":13,"title":"ECONOMIC BOUNDARY","textShapes":13}
+{"kind":"textbox","id":"sh/upkf658v","slide":13,"text":"ECONOMIC BOUNDARY","textPreview":"ECONOMIC BOUNDARY","textChars":17,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/hsveh07m","slide":13,"text":"Operation reductions do not equal invoice reductions","textPreview":"Operation reductions do not equal invoice reductions","textChars":52,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/grmx8vq1","slide":13,"text":"$100,000","textPreview":"$100,000","textChars":8,"textLines":1,"bbox":[64,166,400,72]}
+{"kind":"textbox","id":"sh/3udwjaps","slide":13,"text":"hypothetical infrastructure envelope","textPreview":"hypothetical infrastructure envelope","textChars":36,"textLines":1,"bbox":[64,242,440,30]}
+{"kind":"shape","id":"sh/it4fa5o7","slide":13,"bbox":[64,307,520,54]}
+{"kind":"shape","id":"sh/pwvelk7i","slide":13,"bbox":[584,307,520,54]}
+{"kind":"textbox","id":"sh/4vmxcf6d","slide":13,"text":"$50,000 database","textPreview":"$50,000 database","textChars":16,"textLines":1,"bbox":[80,317,488,32]}
+{"kind":"textbox","id":"sh/rixgnupo","slide":13,"text":"$50,000 other infrastructure","textPreview":"$50,000 other infrastructure","textChars":28,"textLines":1,"bbox":[600,317,488,32]}
+{"kind":"textbox","id":"sh/qh4fepo3","slide":13,"text":"$22,500","textPreview":"$22,500","textChars":7,"textLines":1,"bbox":[64,404,300,48]}
+{"kind":"textbox","id":"sh/w7atwza1","slide":13,"text":"hypothesized DB coverage ceiling","textPreview":"hypothesized DB coverage ceiling","textChars":32,"textLines":1,"bbox":[64,451,470,28]}
+{"kind":"textbox","id":"sh/x83up4b6","slide":13,"text":"$4,000–$7,500","textPreview":"$4,000–$7,500","textChars":13,"textLines":1,"bbox":[64,512,360,48]}
+{"kind":"textbox","id":"sh/a5sbupsv","slide":13,"text":"separate unresolved DB waste hypothesis","textPreview":"separate unresolved DB waste hypothesis","textChars":39,"textLines":1,"bbox":[64,562,470,48]}
+{"kind":"shape","id":"sh/v61cnutg","slide":13,"bbox":[623,402,2,183]}
+{"kind":"textbox","id":"sh/kvut0zax","slide":13,"text":"$0","textPreview":"$0","textChars":2,"textLines":1,"bbox":[687,411,240,64]}
+{"kind":"textbox","id":"sh/5w3ut4bi","slide":13,"text":"realized production savings","textPreview":"realized production savings","textChars":27,"textLines":1,"bbox":[687,482,446,34]}
+{"kind":"textbox","id":"sh/i9cby9sr","slide":13,"text":"C11's ~$37k modeled net and C12's ~$81–$2,580 selected scenarios use different cost profiles. Neither is an invoice result.","textPreview":"C11's ~$37k modeled net and C12's ~$81–$2,580 selected scenarios use different cost profiles. Neither is an invoice result.","textChars":123,"textLines":1,"bbox":[687,529,500,60]}
+{"kind":"notes","id":"nt/ko9zra","slide":13,"text":"Sources: Commission 11–13 economic reports and JSON artifacts. The user-specified envelope has $50k DB spend and $50k other infrastructure. The maximum addressed DB share is 45% or $22,500. The separate 8–15% unresolved-waste range equals $4,000–$7,500. Commission 11's synthetic hybrid projection and Commission 12's published-price scenario have different assumptions and are intentionally not blended. Commission 13 reports $0 realized portfolio savings. Fixed provisioned costs, minimum charges, thresholds, and GALX overhead matter."}
+{"kind":"slide","id":"sl/671eah","slide":14,"title":"THE ZENITH / COMMISSION 14","textShapes":2}
+{"kind":"textbox","id":"sh/mh8budcn","slide":14,"text":"THE ZENITH / COMMISSION 14","textPreview":"THE ZENITH / COMMISSION 14","textChars":26,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/9kjupsbe","slide":14,"text":"Evidence scorecard","textPreview":"Evidence scorecard","textChars":18,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"table","id":"tb/x4ru5o7y","slide":14,"name":"","rows":11,"cols":3,"preview":"Claim | Classification | Boundary","bbox":[64,148,1152,520]}
+{"kind":"notes","id":"nt/671eah","slide":14,"text":"Sources: Commission 3–6 correctness reports, repository acceptance tests; Commission 7–13 synthetic efficacy, economic, correctness, capacity, and production-readiness artifacts. Labels describe the strongest evidence available for each distinct claim. One synthetic result does not establish another."}
+{"kind":"slide","id":"sl/1lbcui","slide":15,"title":"FINAL VERDICT / NOT YET DEMONSTRATED","textShapes":7}
+{"kind":"textbox","id":"sh/q1cn2pwz","slide":15,"text":"FINAL VERDICT / NOT YET DEMONSTRATED","textPreview":"FINAL VERDICT / NOT YET DEMONSTRATED","textChars":36,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/d43mx4va","slide":15,"text":"A research candidate, not a production conclusion","textPreview":"A research candidate, not a production conclusion","textChars":49,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/c3u54ze5","slide":15,"text":"The supported claim","textPreview":"The supported claim","textChars":19,"textLines":1,"bbox":[64,180,430,32]}
+{"kind":"textbox","id":"sh/3e14rad8","slide":15,"text":"On stable, reusable work, GALX can stop repeated provider execution. Under a modeled provider bottleneck, some released capacity can complete additional useful requests.","textPreview":"On stable, reusable work, GALX can stop repeated provider execution. Under a modeled provider bottleneck, some released capacity can comp...","textChars":169,"textLines":1,"bbox":[64,224,490,188]}
+{"kind":"shape","id":"sh/2ds3y5wn","slide":15,"bbox":[606,184,2,356]}
+{"kind":"textbox","id":"sh/p03mtkve","slide":15,"text":"The next evidence","textPreview":"The next evidence","textChars":17,"textLines":1,"bbox":[656,180,430,32]}
+{"kind":"textbox","id":"sh/4ful0fet","slide":15,"text":"A representative consented replay with real limits and per-resource telemetry.\n\nDurability and isolation checks under restart and concurrent failure.\n\nCapacity and invoice reconciliation before any savings claim.","textPreview":"A representative consented replay with real limits and per-resource telemetry. |  | Durability and isolation checks under restart and con...","textChars":212,"textLines":5,"bbox":[656,224,528,256]}
+{"kind":"textbox","id":"sh/fa14naxc","slide":15,"text":"The evidence supports stopping work that truly repeats, then measuring whether the released resource serves useful demand.","textPreview":"The evidence supports stopping work that truly repeats, then measuring whether the released resource serves useful demand.","textChars":122,"textLines":1,"bbox":[64,576,1115,56]}
+{"kind":"notes","id":"nt/1lbcui","slide":15,"text":"Final conclusion: Not Yet Demonstrated. This is not evidence that GALX has no value. It is a boundary on what current simulations establish. Future work should use the acceptance requirements in Commission 12/13 production-readiness reports and reconcile operations to real resource and invoice lines. No further commission is needed to state these validation requirements."}
+{"kind":"slide","id":"sl/nnlijb","slide":16,"title":"THE ZENITH / COMMISSION 14","textShapes":3}
+{"kind":"textbox","id":"sh/nq1ojyp0","slide":16,"text":"THE ZENITH / COMMISSION 14","textPreview":"THE ZENITH / COMMISSION 14","textChars":26,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/ora5s36l","slide":16,"text":"Appendix: how the research program accumulated evidence","textPreview":"Appendix: how the research program accumulated evidence","textChars":55,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/el8nmtoj","slide":16,"text":"Every quantitative conclusion in the main deck points to a named source report or machine-readable artifact.","textPreview":"Every quantitative conclusion in the main deck points to a named source report or machine-readable artifact.","textChars":108,"textLines":1,"bbox":[64,646,1130,34]}
+{"kind":"table","id":"tb/wvmlcju9","slide":16,"name":"","rows":8,"cols":3,"preview":"Commissions | Contribution | Representative source","bbox":[64,157,1152,470]}
+{"kind":"notes","id":"nt/nnlijb","slide":16,"text":"All commission source filenames are under docs/. Commissions 1 and 2 were not found in the repository file inventory; this absence is a source limitation, not an inference about what they found."}
+{"kind":"slide","id":"sl/o513ik","slide":17,"title":"SOURCE RECONCILIATION","textShapes":3}
+{"kind":"textbox","id":"sh/ih8faxob","slide":17,"text":"SOURCE RECONCILIATION","textPreview":"SOURCE RECONCILIATION","textChars":21,"textLines":1,"bbox":[64,36,600,26]}
+{"kind":"textbox","id":"sh/5kjy5c72","slide":17,"text":"Appendix: Commission 13 text and machine ledger disagree","textPreview":"Appendix: Commission 13 text and machine ledger disagree","textChars":56,"textLines":1,"bbox":[64,72,1150,62]}
+{"kind":"textbox","id":"sh/761g7mps","slide":17,"text":"This deck uses the exact row in COMMISSION-13-RESULTS.json for its primary figures. The prose pair is retained here as an unresolved earlier or alternate summary; the artifact set lacks a run ID to identify its source.","textPreview":"This deck uses the exact row in COMMISSION-13-RESULTS.json for its primary figures. The prose pair is retained here as an unresolved earl...","textChars":218,"textLines":1,"bbox":[64,566,1112,74]}
+{"kind":"table","id":"tb/5ojitofy","slide":17,"name":"","rows":6,"cols":3,"preview":"Measure | Commission 13 prose / brief | Saved results ledger","bbox":[64,178,1120,354]}
+{"kind":"notes","id":"nt/o513ik","slide":17,"text":"Source comparison: docs/COMMISSION-13-RESEARCH-FINDINGS.md contains 80,251 and 68,568. The Commission 14 brief repeats these. docs/COMMISSION-13-RESULTS.json constant_demand[repetitive_vs_cold_unique, provider_limited] reports 80,595.4 and 68,666.4. Initial provider requests, redundant provider slot-time, and additional competing completions match. No distinct run identifier or alternate JSON ledger was found, so the two pairs are presented separately and not merged. The primary comparison in this deck follows the machine-readable results ledger."}
