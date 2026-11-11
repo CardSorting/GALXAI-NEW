@@ -1,12 +1,12 @@
 // [LAYER: INFRASTRUCTURE]
-use std::collections::HashMap;
 use chrono::Utc;
+use std::collections::HashMap;
 
 use crate::crypto::sha256_hex;
 use crate::domain::interfaces::IR2ObjectStore;
 use crate::domain::types::{
-    ChatMessage, FabricError, NormalizedResult, ProviderKind, ResultManifest, RunEvent,
-    RunStatus, UsageRecord,
+    ChatMessage, FabricError, NormalizedResult, ProviderKind, ResultManifest, RunEvent, RunStatus,
+    UsageRecord,
 };
 use crate::plumbing::sync::SharedState;
 
@@ -57,7 +57,11 @@ impl R2ObjectStore {
     }
 
     /// Retrieves a blob by its content hash and verifies cryptographic integrity on read.
-    pub fn get_cas_blob(&self, tenant_id: &str, expected_hash: &str) -> Result<Vec<u8>, FabricError> {
+    pub fn get_cas_blob(
+        &self,
+        tenant_id: &str,
+        expected_hash: &str,
+    ) -> Result<Vec<u8>, FabricError> {
         if !Self::is_valid_sha256_hex(expected_hash) {
             return Err(FabricError::BadRequest(format!(
                 "invalid CAS SHA-256 hash format: {expected_hash}"
@@ -92,8 +96,12 @@ impl R2ObjectStore {
         for (k, v) in guard.iter() {
             if k.starts_with(&prefix) && k.ends_with("/manifest.json") {
                 if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(v) {
-                    if manifest.input_checksum_sha256.eq_ignore_ascii_case(&hash_lower)
-                        || manifest.result_checksum_sha256.eq_ignore_ascii_case(&hash_lower)
+                    if manifest
+                        .input_checksum_sha256
+                        .eq_ignore_ascii_case(&hash_lower)
+                        || manifest
+                            .result_checksum_sha256
+                            .eq_ignore_ascii_case(&hash_lower)
                     {
                         return true;
                     }
@@ -204,8 +212,8 @@ impl R2ObjectStore {
         event: &RunEvent,
     ) -> Result<String, FabricError> {
         let key = Self::event_segment_key(tenant_id, run_id, event.id);
-        let bytes = serde_json::to_vec_pretty(event)
-            .map_err(|e| FabricError::BadRequest(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec_pretty(event).map_err(|e| FabricError::BadRequest(e.to_string()))?;
         self.put_if_absent(&key, bytes);
         Ok(key)
     }
@@ -295,8 +303,8 @@ impl R2ObjectStore {
     ) -> Result<NormalizedResult, FabricError> {
         let key = Self::result_key(tenant_id, run_id);
         let bytes = self.get_bytes(&key)?;
-        let res: NormalizedResult = serde_json::from_slice(&bytes)
-            .map_err(|e| FabricError::BadRequest(e.to_string()))?;
+        let res: NormalizedResult =
+            serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
         if res.tenant_id != tenant_id {
             return Err(FabricError::CrossTenantAccess {
                 expected: tenant_id.to_string(),
@@ -313,8 +321,8 @@ impl R2ObjectStore {
     ) -> Result<ResultManifest, FabricError> {
         let key = Self::manifest_key(tenant_id, run_id);
         let bytes = self.get_bytes(&key)?;
-        let manifest: ResultManifest = serde_json::from_slice(&bytes)
-            .map_err(|e| FabricError::BadRequest(e.to_string()))?;
+        let manifest: ResultManifest =
+            serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
         if manifest.tenant_id != tenant_id {
             return Err(FabricError::CrossTenantAccess {
                 expected: tenant_id.to_string(),
@@ -366,4 +374,3 @@ impl IR2ObjectStore for R2ObjectStore {
         R2ObjectStore::garbage_collect_cas_blobs(self, tenant_id)
     }
 }
-

@@ -73,7 +73,10 @@ impl ExecutionIdentityV1 {
     pub fn compute_cache_key(&self) -> JoyRideKeyMaterial {
         let fingerprint = create_joyride_fingerprint(self);
         JoyRideKeyMaterial {
-            key: format!("joyride:exec-v{}:{}:{}", self.version, self.tenant_id, fingerprint),
+            key: format!(
+                "joyride:exec-v{}:{}:{}",
+                self.version, self.tenant_id, fingerprint
+            ),
             fingerprint,
             namespace: format!("exec-v{}", self.version),
         }
@@ -169,8 +172,14 @@ mod tests {
             pool_id: None,
             required_capabilities: vec![],
             input: vec![
-                ChatMessage { role: "system".to_string(), content: "You are helpful.".to_string() },
-                ChatMessage { role: "user".to_string(), content: "Query".to_string() },
+                ChatMessage {
+                    role: "system".to_string(),
+                    content: "You are helpful.".to_string(),
+                },
+                ChatMessage {
+                    role: "user".to_string(),
+                    content: "Query".to_string(),
+                },
             ],
             stream: false,
         };

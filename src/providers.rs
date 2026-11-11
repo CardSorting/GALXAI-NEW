@@ -187,4 +187,3 @@ impl IProviderAdapterRegistry for ProviderAdapterRegistry {
         tc.clear();
     }
 }
-

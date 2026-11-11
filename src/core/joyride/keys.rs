@@ -116,7 +116,11 @@ pub fn create_scratch_artifact_cache_key(
     )
 }
 
-pub fn create_run_hot_cache_key(tenant_id: &str, run_id: &str, artifact: &str) -> JoyRideKeyMaterial {
+pub fn create_run_hot_cache_key(
+    tenant_id: &str,
+    run_id: &str,
+    artifact: &str,
+) -> JoyRideKeyMaterial {
     create_joyride_key(
         "run-hot",
         &serde_json::json!({

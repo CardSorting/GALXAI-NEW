@@ -5,14 +5,14 @@
 //! secret/token rejection, priority-ranked LRU eviction under memory pressure,
 //! bounded lifetime (TTL), and poison-resilient synchronization.
 
-use std::collections::HashMap;
 use chrono::Utc;
+use std::collections::HashMap;
 
 use crate::core::joyride::types::{
     JoyRideBudgetConfig, JoyRideCacheEntry, JoyRideCacheKind, JoyRideCacheStats,
-    JoyRideExplainResult, JoyRideInvalidateTarget,
-    JoyRideInvalidationReason, JoyRideSafetyClassification, JoyRideSetMetadata,
-    JoyRideSetResult, JoyRideTrimResult, JoyRideValidationFingerprint,
+    JoyRideExplainResult, JoyRideInvalidateTarget, JoyRideInvalidationReason,
+    JoyRideSafetyClassification, JoyRideSetMetadata, JoyRideSetResult, JoyRideTrimResult,
+    JoyRideValidationFingerprint,
 };
 use crate::plumbing::sync::SharedState;
 
@@ -244,9 +244,12 @@ impl JoyRideEngine {
         }
 
         // 3. Admission Control: Entry size check
-        let estimated_bytes = meta
-            .estimated_bytes
-            .unwrap_or_else(|| serialized.len().saturating_add(key.len()).saturating_add(256));
+        let estimated_bytes = meta.estimated_bytes.unwrap_or_else(|| {
+            serialized
+                .len()
+                .saturating_add(key.len())
+                .saturating_add(256)
+        });
         if estimated_bytes > self.budget.max_entry_bytes {
             let mut guard = self.state.write();
             guard.rejected_admission_count += 1;
@@ -301,7 +304,8 @@ impl JoyRideEngine {
         // 6. Scratch artifact deduplication and count capping
         if meta.cache_kind == JoyRideCacheKind::ScratchArtifact {
             let is_duplicate = guard.entries.values().any(|e| {
-                e.cache_kind == JoyRideCacheKind::ScratchArtifact && e.fingerprint == meta.fingerprint
+                e.cache_kind == JoyRideCacheKind::ScratchArtifact
+                    && e.fingerprint == meta.fingerprint
             });
             if is_duplicate {
                 guard.duplicate_artifact_deduplication_count += 1;
@@ -329,7 +333,12 @@ impl JoyRideEngine {
                     reason: "rejected_task_oversize".to_string(),
                 };
             }
-            Self::evict_task_under_pressure(&mut guard, &meta.owner_task_id, self.budget.max_per_task_bytes, estimated_bytes);
+            Self::evict_task_under_pressure(
+                &mut guard,
+                &meta.owner_task_id,
+                self.budget.max_per_task_bytes,
+                estimated_bytes,
+            );
         }
 
         // 8. Memory budget pressure check & priority eviction
@@ -341,7 +350,12 @@ impl JoyRideEngine {
             .sum();
 
         if current_kind + estimated_bytes > kind_budget {
-            Self::evict_kind_under_pressure(&mut guard, meta.cache_kind, kind_budget, estimated_bytes);
+            Self::evict_kind_under_pressure(
+                &mut guard,
+                meta.cache_kind,
+                kind_budget,
+                estimated_bytes,
+            );
         }
 
         let current_total: usize = guard.entries.values().map(|e| e.estimated_bytes).sum();

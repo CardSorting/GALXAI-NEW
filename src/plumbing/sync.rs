@@ -68,4 +68,3 @@ impl<T> SharedState<T> {
         self.poison_recoveries.load(Ordering::Relaxed)
     }
 }
-

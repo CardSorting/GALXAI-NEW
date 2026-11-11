@@ -98,4 +98,3 @@ pub enum FabricDomainEvent {
         occurred_at: DateTime<Utc>,
     },
 }
-

@@ -59,7 +59,10 @@ impl CredentialVault {
         revision: u32,
         plaintext_api_key: &str,
     ) -> Result<EncryptedCredential, FabricError> {
-        if tenant_id.trim().is_empty() || shard_id.trim().is_empty() || plaintext_api_key.trim().is_empty() {
+        if tenant_id.trim().is_empty()
+            || shard_id.trim().is_empty()
+            || plaintext_api_key.trim().is_empty()
+        {
             return Err(FabricError::EncryptionError(
                 "tenant_id, shard_id, and plaintext_api_key must be non-empty".to_string(),
             ));
@@ -101,17 +104,16 @@ impl CredentialVault {
         let nonce_bytes = hex::decode(&cred.nonce_hex)
             .map_err(|e| FabricError::EncryptionError(format!("invalid nonce hex: {e}")))?;
         if nonce_bytes.len() != 12 {
-            return Err(FabricError::EncryptionError("invalid nonce length".to_string()));
+            return Err(FabricError::EncryptionError(
+                "invalid nonce length".to_string(),
+            ));
         }
         let nonce = Nonce::from_slice(&nonce_bytes);
 
         let ciphertext = hex::decode(&cred.ciphertext_hex)
             .map_err(|e| FabricError::EncryptionError(format!("invalid ciphertext hex: {e}")))?;
 
-        let aad = format!(
-            "tenant={tenant_id};shard={shard_id};rev={}",
-            cred.revision
-        );
+        let aad = format!("tenant={tenant_id};shard={shard_id};rev={}", cred.revision);
         let payload = Payload {
             msg: &ciphertext,
             aad: aad.as_bytes(),
@@ -156,4 +158,3 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub fn is_valid_sha256_hex(h: &str) -> bool {
     crate::plumbing::crypto::is_valid_sha256_hex(h)
 }
-

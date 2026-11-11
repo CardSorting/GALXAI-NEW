@@ -1,6 +1,6 @@
 // [LAYER: INFRASTRUCTURE]
-use std::collections::HashMap;
 use chrono::Utc;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::domain::interfaces::ID1Ledger;
@@ -34,7 +34,9 @@ impl D1Ledger {
 
     pub fn register_tenant_token(&self, tenant_id: &str, token: &str) {
         let mut guard = self.state.write();
-        guard.tenant_tokens.insert(token.to_string(), tenant_id.to_string());
+        guard
+            .tenant_tokens
+            .insert(token.to_string(), tenant_id.to_string());
     }
 
     pub fn authenticate_token(&self, token: &str) -> Result<String, FabricError> {
@@ -61,7 +63,11 @@ impl D1Ledger {
         Ok(())
     }
 
-    pub fn get_shard_for_tenant(&self, tenant_id: &str, shard_id: &str) -> Result<Shard, FabricError> {
+    pub fn get_shard_for_tenant(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+    ) -> Result<Shard, FabricError> {
         let guard = self.state.read();
         let shard = guard
             .shards
@@ -113,7 +119,11 @@ impl D1Ledger {
         Ok(())
     }
 
-    pub fn get_pool_for_tenant(&self, tenant_id: &str, pool_id: &str) -> Result<WorkloadPool, FabricError> {
+    pub fn get_pool_for_tenant(
+        &self,
+        tenant_id: &str,
+        pool_id: &str,
+    ) -> Result<WorkloadPool, FabricError> {
         let guard = self.state.read();
         let pool = guard
             .pools
@@ -279,7 +289,10 @@ impl D1Ledger {
         entry_id: &str,
     ) -> Result<ExecutionRun, FabricError> {
         let mut guard = self.state.write();
-        let entry_opt = guard.outbox.iter_mut().find(|item| item.entry_id == entry_id);
+        let entry_opt = guard
+            .outbox
+            .iter_mut()
+            .find(|item| item.entry_id == entry_id);
         match entry_opt {
             Some(item) if !item.dispatched => {
                 item.dispatched = true;
@@ -367,7 +380,9 @@ impl D1Ledger {
         if run.status == RunStatus::Streaming || run.status == RunStatus::Dispatched {
             run.status = RunStatus::Finalizing;
         }
-        if !run.status.can_transition_to(RunStatus::Succeeded) && run.status != RunStatus::Reconciling {
+        if !run.status.can_transition_to(RunStatus::Succeeded)
+            && run.status != RunStatus::Reconciling
+        {
             return Err(FabricError::InvalidStateTransition {
                 from: run.status,
                 to: RunStatus::Succeeded,
@@ -399,7 +414,11 @@ impl D1Ledger {
         Ok(updated_run)
     }
 
-    pub fn get_run_for_tenant(&self, tenant_id: &str, run_id: &str) -> Result<ExecutionRun, FabricError> {
+    pub fn get_run_for_tenant(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+    ) -> Result<ExecutionRun, FabricError> {
         let guard = self.state.read();
         let run = guard
             .runs
@@ -422,7 +441,11 @@ impl D1Ledger {
             .filter(|r| r.tenant_id == tenant_id)
             .cloned()
             .collect();
-        runs.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.run_id.cmp(&b.run_id)));
+        runs.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.run_id.cmp(&b.run_id))
+        });
         runs
     }
 
@@ -505,7 +528,11 @@ impl ID1Ledger for D1Ledger {
         D1Ledger::upsert_pool(self, pool)
     }
 
-    fn get_pool_for_tenant(&self, tenant_id: &str, pool_id: &str) -> Result<WorkloadPool, FabricError> {
+    fn get_pool_for_tenant(
+        &self,
+        tenant_id: &str,
+        pool_id: &str,
+    ) -> Result<WorkloadPool, FabricError> {
         D1Ledger::get_pool_for_tenant(self, tenant_id, pool_id)
     }
 
@@ -513,7 +540,11 @@ impl ID1Ledger for D1Ledger {
         D1Ledger::list_pools_for_tenant(self, tenant_id)
     }
 
-    fn get_run_for_tenant(&self, tenant_id: &str, run_id: &str) -> Result<ExecutionRun, FabricError> {
+    fn get_run_for_tenant(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+    ) -> Result<ExecutionRun, FabricError> {
         D1Ledger::get_run_for_tenant(self, tenant_id, run_id)
     }
 
@@ -521,4 +552,3 @@ impl ID1Ledger for D1Ledger {
         D1Ledger::list_runs_for_tenant(self, tenant_id)
     }
 }
-

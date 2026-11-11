@@ -1,0 +1,52 @@
+{
+  "provider_price": {
+    "provider": "OpenAI API",
+    "model": "gpt-6.1-sol",
+    "input_usd_per_million_tokens": 2.0,
+    "output_usd_per_million_tokens": 10.0,
+    "price_checked_on": "2026-11-11",
+    "price_source": "https://developers.openai.com/api/docs/pricing"
+  },
+  "provider_execution": {
+    "max_concurrency": 8,
+    "max_requests_per_minute": 600,
+    "median_service_latency_ms": 900,
+    "latency_jitter_ms": 600,
+    "provider_timeout_ms": 8000,
+    "client_queue_timeout_ms": 3000,
+    "tokens_per_second": 1200,
+    "throttle_probability": 0.03,
+    "partial_failure_probability": 0.02,
+    "max_retries": 2,
+    "retry_backoff_ms": 150
+  },
+  "d1_price": {
+    "monthly_included_read_rows": 25000000000,
+    "usd_per_million_read_rows": 0.001,
+    "monthly_included_write_rows": 50000000,
+    "usd_per_million_write_rows": 1.0,
+    "included_storage_gb": 5.0,
+    "usd_per_gb_month_after_included": 0.75,
+    "source": "https://developers.cloudflare.com/d1/platform/pricing/",
+    "checked_on": "2026-11-11"
+  },
+  "r2_price": {
+    "usd_per_million_class_a": 4.5,
+    "usd_per_million_class_b": 0.36,
+    "usd_per_gb_month": 0.015,
+    "usd_per_gb_egress": 0.0,
+    "source": "https://developers.cloudflare.com/r2/pricing/",
+    "checked_on": "2026-11-11"
+  },
+  "reference_monthly_requests": 1000000,
+  "baseline_monthly_d1_read_rows": 25000000000,
+  "baseline_monthly_d1_write_rows": 50000000,
+  "database_rows_per_operation": 1,
+  "retained_gb": 5.0,
+  "galx_fixed_monthly_cost_assumption": 75.0,
+  "galx_cpu_seconds_per_request": 0.0002,
+  "galx_memory_mb_seconds_per_request": 0.12,
+  "galx_per_request_ops_cost_assumption": 0.000001,
+  "request_input_tokens": 900,
+  "request_output_tokens": 300
+}

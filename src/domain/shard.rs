@@ -93,7 +93,9 @@ impl Shard {
             if !evidence.is_fresh_at(now) {
                 return false;
             }
-            required_caps.iter().all(|c| evidence.capabilities.contains(c))
+            required_caps
+                .iter()
+                .all(|c| evidence.capabilities.contains(c))
         } else {
             false
         }
@@ -126,4 +128,3 @@ impl Shard {
         self.failure_history.push(record);
     }
 }
-

@@ -1,0 +1,2647 @@
+{
+  "_layer": "UI",
+  "commission": 10,
+  "synthetic_only": true,
+  "method": {
+    "seed": 42,
+    "composition_requests_per_workload": 100,
+    "transition_requests": 200,
+    "composition_window": 20,
+    "cost_profile": "balanced by default",
+    "cost_units": "synthetic accounting units"
+  },
+  "reproduction_commands": [
+    "node bin/joy-sim.mjs --composition-study --seed 42 --count 100 --composition-window 20 --json",
+    "node bin/joy-sim.mjs --mechanism-study --seed 42 --count 100 --json",
+    "node bin/joy-sim.mjs --all-composition-transitions --seed 42 --count 200 --composition-window 20 --json",
+    "node bin/joy-sim.mjs --tenant-study --seed 42 --count 200 --json",
+    "node bin/joy-sim.mjs --correctness-study --seed 42 --json"
+  ],
+  "composition": [
+    {
+      "workload": "uniform_random",
+      "static_best_strategy": "joy_ride_only",
+      "policies": {
+        "direct": {
+          "total_cost": 1004032.4000000001,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 1004047.1460000002,
+          "net_savings": -14.74600000004284,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "joy_ride_only"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 1004219.1880000001,
+          "net_savings": -186.78799999994226,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 1004039.678,
+          "net_savings": -7.2779999998165295,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "direct_execution",
+            "direct_execution",
+            "direct_execution",
+            "direct_execution"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 1004034.236,
+          "net_savings": -1.8359999998938292,
+          "decision_cost": 1.836,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "direct_execution",
+            "direct_execution",
+            "direct_execution",
+            "direct_execution"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 1004032.4000000001,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    },
+    {
+      "workload": "highly_repetitive",
+      "static_best_strategy": "joy_ride_single_flight_broccoli_db",
+      "policies": {
+        "direct": {
+          "total_cost": 1003911.3,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 150947.09399999998,
+          "net_savings": 852964.206,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "joy_ride_single_flight_broccoli_db"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 150971.709,
+          "net_savings": 852939.591,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 150979.446,
+          "net_savings": 852931.854,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 321543.09800000006,
+          "net_savings": 682368.202,
+          "decision_cost": 1.9360000000000002,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 150947.84399999998,
+          "net_savings": 852963.456,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    },
+    {
+      "workload": "zipfian",
+      "static_best_strategy": "joy_ride_single_flight_broccoli_db",
+      "policies": {
+        "direct": {
+          "total_cost": 1004011.2,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 602698.211,
+          "net_savings": 401312.98899999994,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "joy_ride_single_flight_broccoli_db"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 602728.961,
+          "net_savings": 401282.23899999994,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 602704.316,
+          "net_savings": 401306.88399999996,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 692999.2,
+          "net_savings": 311012.0,
+          "decision_cost": 1.9360000000000002,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 602638.296,
+          "net_savings": 401372.904,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    },
+    {
+      "workload": "bursty",
+      "static_best_strategy": "full_galx",
+      "policies": {
+        "direct": {
+          "total_cost": 1004211.6000000001,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 442325.11699999997,
+          "net_savings": 561886.4830000001,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "full_galx"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 442351.36699999997,
+          "net_savings": 561860.2330000001,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 442337.9060000001,
+          "net_savings": 561873.694,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 552700.287,
+          "net_savings": 451511.3130000001,
+          "decision_cost": 1.9360000000000002,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 452320.23900000006,
+          "net_savings": 551891.361,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    },
+    {
+      "workload": "concurrent_hot_keys",
+      "static_best_strategy": "joy_ride_single_flight_broccoli_db",
+      "policies": {
+        "direct": {
+          "total_cost": 1004011.5,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 120932.935,
+          "net_savings": 883078.565,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "joy_ride_single_flight_broccoli_db"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 120957.12700000001,
+          "net_savings": 883054.373,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 120967.07299999999,
+          "net_savings": 883044.427,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "joy_ride_single_flight_broccoli_db",
+            "joy_ride_single_flight_broccoli_db",
+            "joy_ride_single_flight_broccoli_db",
+            "joy_ride_single_flight_broccoli_db"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 301566.702,
+          "net_savings": 702444.798,
+          "decision_cost": 1.9360000000000002,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "joy_ride_single_flight_broccoli_db",
+            "joy_ride_single_flight_broccoli_db",
+            "joy_ride_single_flight_broccoli_db",
+            "joy_ride_single_flight_broccoli_db"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 120932.323,
+          "net_savings": 883079.177,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    },
+    {
+      "workload": "multi_tenant",
+      "static_best_strategy": "joy_ride_single_flight_broccoli_db",
+      "policies": {
+        "direct": {
+          "total_cost": 1004211.3,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 251612.80899999998,
+          "net_savings": 752598.491,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "joy_ride_single_flight_broccoli_db"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 251638.83399999997,
+          "net_savings": 752572.466,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 251639.155,
+          "net_savings": 752572.145,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 402135.69,
+          "net_savings": 602075.6100000001,
+          "decision_cost": 1.9360000000000002,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 251613.059,
+          "net_savings": 752598.241,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    },
+    {
+      "workload": "large_payload",
+      "static_best_strategy": "full_galx",
+      "policies": {
+        "direct": {
+          "total_cost": 1036024.1000000001,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 899673.0210000001,
+          "net_savings": 136351.07900000003,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "full_galx"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 899706.0610000001,
+          "net_savings": 136318.039,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 899693.186,
+          "net_savings": 136330.9140000001,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 928981.5179999999,
+          "net_savings": 107042.58200000017,
+          "decision_cost": 1.9360000000000002,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 896637.431,
+          "net_savings": 139386.6690000001,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    },
+    {
+      "workload": "high_churn",
+      "static_best_strategy": "direct_execution",
+      "policies": {
+        "direct": {
+          "total_cost": 1004289.1,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 1004289.1,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "direct_execution"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 1004481.0730000001,
+          "net_savings": -191.97300000011455,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 1004298.226,
+          "net_savings": -9.126000000047497,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "direct_execution",
+            "direct_execution",
+            "direct_execution",
+            "direct_execution"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 1004290.936,
+          "net_savings": -1.8360000000102445,
+          "decision_cost": 1.836,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "direct_execution",
+            "direct_execution",
+            "direct_execution",
+            "direct_execution"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 1004289.1,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    },
+    {
+      "workload": "mixed",
+      "static_best_strategy": "full_galx",
+      "policies": {
+        "direct": {
+          "total_cost": 1005042.3,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 533510.559,
+          "net_savings": 471531.74100000004,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "full_galx"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 533538.067,
+          "net_savings": 471504.233,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 533525.246,
+          "net_savings": 471517.054,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 653923.523,
+          "net_savings": 351118.777,
+          "decision_cost": 1.9360000000000002,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 533458.987,
+          "net_savings": 471583.3130000001,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    },
+    {
+      "workload": "adversarial",
+      "static_best_strategy": "full_galx",
+      "policies": {
+        "direct": {
+          "total_cost": 1004211.5,
+          "net_savings": 0.0,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "static_best_configuration": {
+          "total_cost": 371711.82499999995,
+          "net_savings": 632499.675,
+          "decision_cost": 0.0,
+          "decision_count": 1,
+          "selected_strategies": [
+            "full_galx"
+          ]
+        },
+        "existing_adaptive": {
+          "total_cost": 371736.181,
+          "net_savings": 632475.319,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        },
+        "adaptive_composition": {
+          "total_cost": 371866.278,
+          "net_savings": 632345.2220000001,
+          "decision_cost": 2.3760000000000003,
+          "decision_count": 5,
+          "selected_strategies": [
+            "joy_ride_single_flight_only",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "direct_first_adaptive": {
+          "total_cost": 472197.577,
+          "net_savings": 532013.923,
+          "decision_cost": 1.9360000000000002,
+          "decision_count": 5,
+          "selected_strategies": [
+            "direct_execution",
+            "full_galx",
+            "full_galx",
+            "full_galx",
+            "full_galx"
+          ]
+        },
+        "oracle_upper_bound": {
+          "total_cost": 371709.31299999997,
+          "net_savings": 632502.187,
+          "decision_cost": 0.0,
+          "decision_count": 0,
+          "selected_strategies": []
+        }
+      }
+    }
+  ],
+  "mechanism_interactions": [
+    {
+      "workload": "uniform_random",
+      "direct_cost": 1004030.4,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": 9988.562999999966
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": -10.099999999976717
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": -118.19499999994878
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": 18.95000000006985
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": 0.10100000002421439,
+          "classification": "additive",
+          "combined_cost": 994051.836
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": 1.0330000000540167,
+          "classification": "synergistic",
+          "combined_cost": 994158.999
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": -19.94900000002235,
+          "classification": "antagonistic",
+          "combined_cost": 994042.836
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": 0.0,
+          "classification": "counterproductive",
+          "combined_cost": 1004158.695
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": -1.1641532182693481e-10,
+          "classification": "additive",
+          "combined_cost": 1004021.55
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": -1.1641532182693481e-10,
+          "classification": "counterproductive",
+          "combined_cost": 1004129.645
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": -1.1641532182693481e-10,
+          "classification": "additive",
+          "combined_cost": 994168.998
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": -18.815000000060536,
+          "classification": "antagonistic",
+          "combined_cost": 994169.997
+        }
+      ]
+    },
+    {
+      "workload": "highly_repetitive",
+      "direct_cost": 1003911.3,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": 772570.0560000001
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": 862871.932
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": 845.2420000000857
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": 1934.1500000000233
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": -662203.6150000001,
+          "classification": "antagonistic",
+          "combined_cost": 30672.927
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": -498.8220000001602,
+          "classification": "antagonistic",
+          "combined_cost": 230994.824
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": -1535.4730000001146,
+          "classification": "antagonistic",
+          "combined_cost": 230942.567
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": -675.3420000000624,
+          "classification": "antagonistic",
+          "combined_cost": 140869.468
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": -1715.0139999999665,
+          "classification": "antagonistic",
+          "combined_cost": 140820.232
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": -1.1641532182693481e-10,
+          "classification": "additive",
+          "combined_cost": 1001131.908
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": 517.5500000005122,
+          "classification": "synergistic",
+          "combined_cost": 30484.299
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": -664794.6820000003,
+          "classification": "antagonistic",
+          "combined_cost": 30484.602
+        }
+      ]
+    },
+    {
+      "workload": "zipfian",
+      "direct_cost": 1004011.2,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": 591955.7749999999
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": 421397.36199999996
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": 308.5019999999786
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": 1375.5499999999302
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": -321066.19299999997,
+          "classification": "antagonistic",
+          "combined_cost": 311724.256
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": -191.78499999991618,
+          "classification": "antagonistic",
+          "combined_cost": 411938.708
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": -1176.390999999945,
+          "classification": "antagonistic",
+          "combined_cost": 411856.266
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": -245.97899999993388,
+          "classification": "antagonistic",
+          "combined_cost": 582551.315
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": -837.5579999999609,
+          "classification": "antagonistic",
+          "combined_cost": 582075.846
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": 0.0,
+          "classification": "additive",
+          "combined_cost": 1002327.148
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": 219.98700000008103,
+          "classification": "synergistic",
+          "combined_cost": 311633.531
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": -322659.8509999998,
+          "classification": "antagonistic",
+          "combined_cost": 311633.862
+        }
+      ]
+    },
+    {
+      "workload": "bursty",
+      "direct_cost": 1004211.6,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": 591937.139
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": 521732.68
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": 485.69699999992736
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": 1774.25
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": -311028.129,
+          "classification": "antagonistic",
+          "combined_cost": 201569.91
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": -179.76299999991897,
+          "classification": "antagonistic",
+          "combined_cost": 411968.527
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": -1176.3910000000615,
+          "classification": "antagonistic",
+          "combined_cost": 411676.602
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": -377.67499999993015,
+          "classification": "antagonistic",
+          "combined_cost": 482370.898
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": -1036.7480000000214,
+          "classification": "antagonistic",
+          "combined_cost": 481741.418
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": 0.0,
+          "classification": "additive",
+          "combined_cost": 1001951.653
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": 219.93299999996088,
+          "classification": "synergistic",
+          "combined_cost": 201421.718
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": -312960.65399999986,
+          "classification": "antagonistic",
+          "combined_cost": 201242.488
+        }
+      ]
+    },
+    {
+      "workload": "concurrent_hot_keys",
+      "direct_cost": 1004011.5,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": 401331.26599999995
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": 913037.174
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": 1107.390999999945
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": 796.4000000000233
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": -361201.36399999994,
+          "classification": "antagonistic",
+          "combined_cost": 50844.424
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": -362.45999999984633,
+          "classification": "antagonistic",
+          "combined_cost": 601935.303
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": -797.359999999986,
+          "classification": "antagonistic",
+          "combined_cost": 602681.194
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": -936.5629999999655,
+          "classification": "antagonistic",
+          "combined_cost": 90803.498
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": -716.9089999999851,
+          "classification": "antagonistic",
+          "combined_cost": 90894.835
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": 0.0,
+          "classification": "additive",
+          "combined_cost": 1002107.709
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": 370.88999999989755,
+          "classification": "synergistic",
+          "combined_cost": 50665.166
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": -362926.2019999997,
+          "classification": "antagonistic",
+          "combined_cost": 50665.471
+        }
+      ]
+    },
+    {
+      "workload": "multi_tenant",
+      "direct_cost": 1004211.3,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": 752500.399
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": 802670.8600000001
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": 457.0920000000624
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": 1893.6500000000233
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": -602002.745,
+          "classification": "antagonistic",
+          "combined_cost": 51042.786
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": -201.83400000003166,
+          "classification": "antagonistic",
+          "combined_cost": 251455.643
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": -1495.2750000000233,
+          "classification": "antagonistic",
+          "combined_cost": 251312.526
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": -296.13300000014715,
+          "classification": "antagonistic",
+          "combined_cost": 201379.481
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": -1594.7200000000885,
+          "classification": "antagonistic",
+          "combined_cost": 201241.51
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": 0.0,
+          "classification": "additive",
+          "combined_cost": 1001860.558
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": 223.45300000021234,
+          "classification": "synergistic",
+          "combined_cost": 50860.208
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": -604171.2140000002,
+          "classification": "antagonistic",
+          "combined_cost": 50860.513
+        }
+      ]
+    },
+    {
+      "workload": "large_payload",
+      "direct_cost": 1036024.1,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": 181247.652
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": 40123.97999999998
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": -0.5929999999934807
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": 1314.5
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": 19779.736000000034,
+          "classification": "synergistic",
+          "combined_cost": 794872.732
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": 7.664999999920838,
+          "classification": "synergistic",
+          "combined_cost": 854769.376
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": -378.4309999999823,
+          "classification": "antagonistic",
+          "combined_cost": 853840.379
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": 60.820999999996275,
+          "classification": "synergistic",
+          "combined_cost": 995839.892
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": -79.49600000004284,
+          "classification": "antagonistic",
+          "combined_cost": 994665.116
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": 0.0,
+          "classification": "additive",
+          "combined_cost": 1034710.193
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": -5.657999999937601,
+          "classification": "antagonistic",
+          "combined_cost": 794810.497
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": 19344.439000000013,
+          "classification": "synergistic",
+          "combined_cost": 793994.122
+        }
+      ]
+    },
+    {
+      "workload": "high_churn",
+      "direct_cost": 1004287.1,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": -76.00900000007823
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": -10.099999999976717
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": -118.69599999999627
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": -1.3000000000465661
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": 0.0,
+          "classification": "counterproductive",
+          "combined_cost": 1004373.209
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": 0.0,
+          "classification": "counterproductive",
+          "combined_cost": 1004481.805
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": 1.1641532182693481e-10,
+          "classification": "counterproductive",
+          "combined_cost": 1004364.409
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": 0.0,
+          "classification": "counterproductive",
+          "combined_cost": 1004415.896
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": 0.0,
+          "classification": "counterproductive",
+          "combined_cost": 1004298.5
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": 0.0,
+          "classification": "counterproductive",
+          "combined_cost": 1004407.096
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": 0.0,
+          "classification": "counterproductive",
+          "combined_cost": 1004491.905
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": 1.1641532182693481e-10,
+          "classification": "counterproductive",
+          "combined_cost": 1004493.205
+        }
+      ]
+    },
+    {
+      "workload": "mixed",
+      "direct_cost": 1005042.3,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": 461498.07200000004
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": 571897.584
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": 332.26699999999255
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": 1514.9000000000233
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": -290975.70700000005,
+          "classification": "antagonistic",
+          "combined_cost": 262622.351
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": -58.48499999998603,
+          "classification": "antagonistic",
+          "combined_cost": 543270.446
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": -917.0540000000037,
+          "classification": "antagonistic",
+          "combined_cost": 542946.382
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": -226.4199999999255,
+          "classification": "antagonistic",
+          "combined_cost": 433038.869
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": -1136.4930000000168,
+          "classification": "antagonistic",
+          "combined_cost": 432766.309
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": 0.0,
+          "classification": "additive",
+          "combined_cost": 1003195.133
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": 75.4989999999525,
+          "classification": "synergistic",
+          "combined_cost": 262499.49
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": -292660.439,
+          "classification": "antagonistic",
+          "combined_cost": 262459.916
+        }
+      ]
+    },
+    {
+      "workload": "adversarial",
+      "direct_cost": 1004211.5,
+      "contributions": [
+        {
+          "mechanism": "joy_ride",
+          "net_savings_vs_direct": 30083.65599999996
+        },
+        {
+          "mechanism": "single_flight",
+          "net_savings_vs_direct": 702335.88
+        },
+        {
+          "mechanism": "write_buffering",
+          "net_savings_vs_direct": 493.08700000005774
+        },
+        {
+          "mechanism": "cas_deduplication",
+          "net_savings_vs_direct": 1894.25
+        }
+      ],
+      "interactions": [
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight"
+          ],
+          "strategy": "joy_ride_single_flight_only",
+          "residual": -30093.282999999938,
+          "classification": "antagonistic",
+          "combined_cost": 301885.247
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_broccoli_db",
+          "residual": 3.006999999983236,
+          "classification": "synergistic",
+          "combined_cost": 973631.75
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "cas_deduplication"
+          ],
+          "strategy": "joy_ride_cas",
+          "residual": -59.84699999995064,
+          "classification": "antagonistic",
+          "combined_cost": 972293.441
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "single_flight_broccoli_db",
+          "residual": -284.3320000000531,
+          "classification": "antagonistic",
+          "combined_cost": 301666.865
+        },
+        {
+          "mechanisms": [
+            "single_flight",
+            "cas_deduplication"
+          ],
+          "strategy": "single_flight_cas",
+          "residual": -1395.829999999958,
+          "classification": "antagonistic",
+          "combined_cost": 301377.2
+        },
+        {
+          "mechanisms": [
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "broccoli_db_cas",
+          "residual": 0.0,
+          "classification": "additive",
+          "combined_cost": 1001824.163
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering"
+          ],
+          "strategy": "joy_ride_single_flight_broccoli_db",
+          "residual": -3.0080000000307336,
+          "classification": "antagonistic",
+          "combined_cost": 301676.493
+        },
+        {
+          "mechanisms": [
+            "joy_ride",
+            "single_flight",
+            "write_buffering",
+            "cas_deduplication"
+          ],
+          "strategy": "full_galx",
+          "residual": -31773.445999999996,
+          "classification": "antagonistic",
+          "combined_cost": 301178.073
+        }
+      ]
+    }
+  ],
+  "transitions": [
+    {
+      "transition": "repetitive_to_uniform",
+      "static_best_strategy": "joy_ride_single_flight_broccoli_db",
+      "static_net_savings": 862848.2640000002,
+      "adaptive_net_savings": 852895.503,
+      "direct_first_net_savings": 682331.8509999998,
+      "metrics": {
+        "detection_delay_requests": 20,
+        "adaptation_delay_requests": 60,
+        "cost_before_adaptation": 602464.1699999999,
+        "missed_optimization_cost": 10065.34600000002,
+        "unnecessary_optimization_cost": 36.351000000024214,
+        "policy_changes": 4,
+        "time_in_suboptimal_config_ticks": 530,
+        "recovery_time_requests": 80
+      }
+    },
+    {
+      "transition": "uniform_to_repetitive",
+      "static_best_strategy": "joy_ride_only",
+      "static_net_savings": -22.709000000031665,
+      "adaptive_net_savings": 682359.3360000004,
+      "direct_first_net_savings": 682364.7780000002,
+      "metrics": {
+        "detection_delay_requests": 20,
+        "adaptation_delay_requests": 100,
+        "cost_before_adaptation": 321544.686,
+        "missed_optimization_cost": 170602.01299999998,
+        "unnecessary_optimization_cost": 0.45900000000256114,
+        "policy_changes": 2,
+        "time_in_suboptimal_config_ticks": 338,
+        "recovery_time_requests": 100
+      }
+    },
+    {
+      "transition": "zipfian_to_high_churn",
+      "static_best_strategy": "joy_ride_single_flight_broccoli_db",
+      "static_net_savings": 401160.46099999966,
+      "adaptive_net_savings": 401273.216,
+      "direct_first_net_savings": 310978.3319999997,
+      "metrics": {
+        "detection_delay_requests": 0,
+        "adaptation_delay_requests": 20,
+        "cost_before_adaptation": 200885.952,
+        "missed_optimization_cost": 33.66800000000512,
+        "unnecessary_optimization_cost": 33.66800000000512,
+        "policy_changes": 2,
+        "time_in_suboptimal_config_ticks": 439,
+        "recovery_time_requests": 80
+      }
+    },
+    {
+      "transition": "high_churn_to_zipfian",
+      "static_best_strategy": "direct_execution",
+      "static_net_savings": 0.0,
+      "adaptive_net_savings": 270849.5039999995,
+      "direct_first_net_savings": 270856.7939999995,
+      "metrics": {
+        "detection_delay_requests": 20,
+        "adaptation_delay_requests": 100,
+        "cost_before_adaptation": 733152.57,
+        "missed_optimization_cost": 80290.306,
+        "unnecessary_optimization_cost": 0.45900000000256114,
+        "policy_changes": 2,
+        "time_in_suboptimal_config_ticks": 507,
+        "recovery_time_requests": 100
+      }
+    },
+    {
+      "transition": "bursty_to_steady",
+      "static_best_strategy": "full_galx",
+      "static_net_savings": 571768.942,
+      "adaptive_net_savings": 561837.3430000001,
+      "direct_first_net_savings": 451474.96200000006,
+      "metrics": {
+        "detection_delay_requests": 20,
+        "adaptation_delay_requests": 60,
+        "cost_before_adaptation": 602464.1699999999,
+        "missed_optimization_cost": 10065.34600000002,
+        "unnecessary_optimization_cost": 36.351000000024214,
+        "policy_changes": 4,
+        "time_in_suboptimal_config_ticks": 530,
+        "recovery_time_requests": 80
+      }
+    },
+    {
+      "transition": "steady_to_bursty",
+      "static_best_strategy": "joy_ride_only",
+      "static_net_savings": 80232.44700000016,
+      "adaptive_net_savings": 411360.3140000007,
+      "direct_first_net_savings": 411365.7560000005,
+      "metrics": {
+        "detection_delay_requests": 20,
+        "adaptation_delay_requests": 100,
+        "cost_before_adaptation": 592844.008,
+        "missed_optimization_cost": 120419.58499999999,
+        "unnecessary_optimization_cost": 0.45900000000256114,
+        "policy_changes": 2,
+        "time_in_suboptimal_config_ticks": 753,
+        "recovery_time_requests": 100
+      }
+    },
+    {
+      "transition": "single_tenant_to_multi_tenant",
+      "static_best_strategy": "joy_ride_only",
+      "static_net_savings": -34.86100000003353,
+      "adaptive_net_savings": -9.572999999858439,
+      "direct_first_net_savings": -4.131000000052154,
+      "metrics": {
+        "detection_delay_requests": 20,
+        "adaptation_delay_requests": 0,
+        "cost_before_adaptation": 0.0,
+        "missed_optimization_cost": 2.2950000000128057,
+        "unnecessary_optimization_cost": 2.2950000000128057,
+        "policy_changes": 1,
+        "time_in_suboptimal_config_ticks": 496,
+        "recovery_time_requests": 80
+      }
+    },
+    {
+      "transition": "tenant_dominance_shift",
+      "static_best_strategy": "joy_ride_single_flight_broccoli_db",
+      "static_net_savings": 642047.2089999998,
+      "adaptive_net_savings": 622072.1459999997,
+      "direct_first_net_savings": 501673.7949999999,
+      "metrics": {
+        "detection_delay_requests": 20,
+        "adaptation_delay_requests": 20,
+        "cost_before_adaptation": 200830.28,
+        "missed_optimization_cost": 20094.732000000018,
+        "unnecessary_optimization_cost": 36.75000000005821,
+        "policy_changes": 4,
+        "time_in_suboptimal_config_ticks": 468,
+        "recovery_time_requests": 100
+      }
+    },
+    {
+      "transition": "small_to_large_payload",
+      "static_best_strategy": "joy_ride_only",
+      "static_net_savings": -2846.3760000003967,
+      "adaptive_net_savings": 96979.1949999996,
+      "direct_first_net_savings": 96984.63699999964,
+      "metrics": {
+        "detection_delay_requests": 20,
+        "adaptation_delay_requests": 100,
+        "cost_before_adaptation": 931018.6270000001,
+        "missed_optimization_cost": 53638.52900000001,
+        "unnecessary_optimization_cost": 1544.786999999982,
+        "policy_changes": 2,
+        "time_in_suboptimal_config_ticks": 3281,
+        "recovery_time_requests": 100
+      }
+    },
+    {
+      "transition": "cold_to_hot_keys",
+      "static_best_strategy": "joy_ride_only",
+      "static_net_savings": -172.71399999968708,
+      "adaptive_net_savings": 702408.2140000002,
+      "direct_first_net_savings": 702442.4130000002,
+      "metrics": {
+        "detection_delay_requests": 20,
+        "adaptation_delay_requests": 100,
+        "cost_before_adaptation": 301567.251,
+        "missed_optimization_cost": 180640.45799999998,
+        "unnecessary_optimization_cost": 0.45900000000256114,
+        "policy_changes": 2,
+        "time_in_suboptimal_config_ticks": 546,
+        "recovery_time_requests": 100
+      }
+    }
+  ],
+  "tenant_study": {
+    "seed": 42,
+    "request_count": 200,
+    "tenant_count": 2,
+    "resource_budget_per_tenant_bytes": 67108864,
+    "global_adaptive_total_cost": 783849.4389999999,
+    "shared_tenant_admission_total_cost": 783785.1049999999,
+    "shared_tenant_admission_net_savings": 1224237.395,
+    "independent_per_tenant_total_cost": 914231.6,
+    "independent_per_tenant_net_savings": 1093789.9000000004,
+    "independent_decision_cost": 4.231,
+    "admissions": [
+      {
+        "tenant_id": "tenant_churn",
+        "workload_profile": "high_churn",
+        "request_count": 50,
+        "selected_strategy": "direct_execution",
+        "evidence": {
+          "observation_count": 50,
+          "key_reuse_rate": 0.0,
+          "concurrent_duplicate_rate": 0.0,
+          "payload_reuse_rate": 0.0,
+          "hot_key_share": 0.02,
+          "tenant_concentration": 1.0,
+          "mean_payload_bytes": 5069.44,
+          "volatility_rate": 1.0,
+          "memory_pressure_ratio": 0.0,
+          "queue_depth": 20
+        },
+        "explanation": "Commission 9 workload-profile mapping is applied per tenant while all selected mechanisms run through one shared simulator and resource manager. This profile baseline is preconfigured and has no runtime decision overhead."
+      },
+      {
+        "tenant_id": "tenant_repetitive",
+        "workload_profile": "highly_repetitive",
+        "request_count": 150,
+        "selected_strategy": "joy_ride_single_flight_broccoli_db",
+        "evidence": {
+          "observation_count": 150,
+          "key_reuse_rate": 0.98,
+          "concurrent_duplicate_rate": 0.98,
+          "payload_reuse_rate": 0.98,
+          "hot_key_share": 0.35333333333333333,
+          "tenant_concentration": 1.0,
+          "mean_payload_bytes": 1024.0,
+          "volatility_rate": 0.020000000000000018,
+          "memory_pressure_ratio": 0.0,
+          "queue_depth": 20
+        },
+        "explanation": "Commission 9 workload-profile mapping is applied per tenant while all selected mechanisms run through one shared simulator and resource manager. This profile baseline is preconfigured and has no runtime decision overhead."
+      }
+    ],
+    "per_tenant_runs": [
+      {
+        "tenant_id": "tenant_churn",
+        "total_cost": 502155.468,
+        "net_savings": -0.9180000000051223,
+        "decisions": [
+          {
+            "decision_index": 0,
+            "request_start_index": 0,
+            "request_end_index": 20,
+            "selected_strategy": "direct_execution",
+            "selected_mechanisms": [],
+            "evidence": {
+              "observation_count": 0,
+              "key_reuse_rate": 0.0,
+              "concurrent_duplicate_rate": 0.0,
+              "payload_reuse_rate": 0.0,
+              "hot_key_share": 0.0,
+              "tenant_concentration": 0.0,
+              "mean_payload_bytes": 0.0,
+              "volatility_rate": 0.0,
+              "memory_pressure_ratio": 0.0,
+              "queue_depth": 0
+            },
+            "expected_net_benefit": 0.0,
+            "actual_net_benefit": 0.0,
+            "decision_cost": 0.0,
+            "explanation": "Cold start: execute directly while collecting the first evidence window."
+          },
+          {
+            "decision_index": 1,
+            "request_start_index": 20,
+            "request_end_index": 40,
+            "selected_strategy": "direct_execution",
+            "selected_mechanisms": [],
+            "evidence": {
+              "observation_count": 20,
+              "key_reuse_rate": 0.0,
+              "concurrent_duplicate_rate": 0.0,
+              "payload_reuse_rate": 0.0,
+              "hot_key_share": 0.05,
+              "tenant_concentration": 1.0,
+              "mean_payload_bytes": 5242.95,
+              "volatility_rate": 1.0,
+              "memory_pressure_ratio": 0.0,
+              "queue_depth": 20
+            },
+            "expected_net_benefit": 0.0,
+            "actual_net_benefit": -0.45900000000256114,
+            "decision_cost": 0.459,
+            "explanation": "Selected from the preceding 20-request observation window; estimated net value 0.000 units."
+          },
+          {
+            "decision_index": 2,
+            "request_start_index": 40,
+            "request_end_index": 50,
+            "selected_strategy": "direct_execution",
+            "selected_mechanisms": [],
+            "evidence": {
+              "observation_count": 20,
+              "key_reuse_rate": 0.0,
+              "concurrent_duplicate_rate": 0.0,
+              "payload_reuse_rate": 0.0,
+              "hot_key_share": 0.05,
+              "tenant_concentration": 1.0,
+              "mean_payload_bytes": 5236.2,
+              "volatility_rate": 1.0,
+              "memory_pressure_ratio": 0.0,
+              "queue_depth": 20
+            },
+            "expected_net_benefit": 0.0,
+            "actual_net_benefit": -0.45900000000256114,
+            "decision_cost": 0.459,
+            "explanation": "Selected from the preceding 20-request observation window; estimated net value 0.000 units."
+          }
+        ]
+      },
+      {
+        "tenant_id": "tenant_repetitive",
+        "total_cost": 412076.132,
+        "net_savings": 1093790.8180000002,
+        "decisions": [
+          {
+            "decision_index": 0,
+            "request_start_index": 0,
+            "request_end_index": 20,
+            "selected_strategy": "direct_execution",
+            "selected_mechanisms": [],
+            "evidence": {
+              "observation_count": 0,
+              "key_reuse_rate": 0.0,
+              "concurrent_duplicate_rate": 0.0,
+              "payload_reuse_rate": 0.0,
+              "hot_key_share": 0.0,
+              "tenant_concentration": 0.0,
+              "mean_payload_bytes": 0.0,
+              "volatility_rate": 0.0,
+              "memory_pressure_ratio": 0.0,
+              "queue_depth": 0
+            },
+            "expected_net_benefit": 0.0,
+            "actual_net_benefit": 0.0,
+            "decision_cost": 0.0,
+            "explanation": "Cold start: execute directly while collecting the first evidence window."
+          },
+          {
+            "decision_index": 1,
+            "request_start_index": 20,
+            "request_end_index": 40,
+            "selected_strategy": "full_galx",
+            "selected_mechanisms": [
+              "joy_ride",
+              "single_flight",
+              "write_buffering",
+              "cas_deduplication"
+            ],
+            "evidence": {
+              "observation_count": 20,
+              "key_reuse_rate": 0.85,
+              "concurrent_duplicate_rate": 0.85,
+              "payload_reuse_rate": 0.85,
+              "hot_key_share": 0.5,
+              "tenant_concentration": 1.0,
+              "mean_payload_bytes": 1024.0,
+              "volatility_rate": 0.15000000000000002,
+              "memory_pressure_ratio": 0.0,
+              "queue_depth": 20
+            },
+            "expected_net_benefit": 268221.0,
+            "actual_net_benefit": 170591.97,
+            "decision_cost": 0.559,
+            "explanation": "Selected from the preceding 20-request observation window; estimated net value 268221.000 units."
+          },
+          {
+            "decision_index": 2,
+            "request_start_index": 40,
+            "request_end_index": 60,
+            "selected_strategy": "full_galx",
+            "selected_mechanisms": [
+              "joy_ride",
+              "single_flight",
+              "write_buffering",
+              "cas_deduplication"
+            ],
+            "evidence": {
+              "observation_count": 20,
+              "key_reuse_rate": 0.85,
+              "concurrent_duplicate_rate": 0.85,
+              "payload_reuse_rate": 0.85,
+              "hot_key_share": 0.4,
+              "tenant_concentration": 1.0,
+              "mean_payload_bytes": 1024.0,
+              "volatility_rate": 0.15000000000000002,
+              "memory_pressure_ratio": 6.762146949768066e-05,
+              "queue_depth": 20
+            },
+            "expected_net_benefit": 268221.0,
+            "actual_net_benefit": 170592.068,
+            "decision_cost": 0.459,
+            "explanation": "Selected from the preceding 20-request observation window; estimated net value 268221.000 units."
+          },
+          {
+            "decision_index": 3,
+            "request_start_index": 60,
+            "request_end_index": 80,
+            "selected_strategy": "full_galx",
+            "selected_mechanisms": [
+              "joy_ride",
+              "single_flight",
+              "write_buffering",
+              "cas_deduplication"
+            ],
+            "evidence": {
+              "observation_count": 20,
+              "key_reuse_rate": 0.85,
+              "concurrent_duplicate_rate": 0.85,
+              "payload_reuse_rate": 0.85,
+              "hot_key_share": 0.4,
+              "tenant_concentration": 1.0,
+              "mean_payload_bytes": 1024.0,
+              "volatility_rate": 0.15000000000000002,
+              "memory_pressure_ratio": 6.762146949768066e-05,
+              "queue_depth": 20
+            },
+            "expected_net_benefit": 268221.0,
+            "actual_net_benefit": 170592.06900000002,
+            "decision_cost": 0.459,
+            "explanation": "Selected from the preceding 20-request observation window; estimated net value 268221.000 units."
+          },
+          {
+            "decision_index": 4,
+            "request_start_index": 80,
+            "request_end_index": 100,
+            "selected_strategy": "full_galx",
+            "selected_mechanisms": [
+              "joy_ride",
+              "single_flight",
+              "write_buffering",
+              "cas_deduplication"
+            ],
+            "evidence": {
+              "observation_count": 20,
+              "key_reuse_rate": 0.85,
+              "concurrent_duplicate_rate": 0.85,
+              "payload_reuse_rate": 0.85,
+              "hot_key_share": 0.35,
+              "tenant_concentration": 1.0,
+              "mean_payload_bytes": 1024.0,
+              "volatility_rate": 0.15000000000000002,
+              "memory_pressure_ratio": 6.762146949768066e-05,
+              "queue_depth": 20
+            },
+            "expected_net_benefit": 268221.0,
+            "actual_net_benefit": 170592.08500000002,
+            "decision_cost": 0.459,
+            "explanation": "Selected from the preceding 20-request observation window; estimated net value 268221.000 units."
+          },
+          {
+            "decision_index": 5,
+            "request_start_index": 100,
+            "request_end_index": 120,
+            "selected_strategy": "full_galx",
+            "selected_mechanisms": [
+              "joy_ride",
+              "single_flight",
+              "write_buffering",
+              "cas_deduplication"
+            ],
+            "evidence": {
+              "observation_count": 20,
+              "key_reuse_rate": 0.85,
+              "concurrent_duplicate_rate": 0.85,
+              "payload_reuse_rate": 0.85,
+              "hot_key_share": 0.6,
+              "tenant_concentration": 1.0,
+              "mean_payload_bytes": 1024.0,
+              "volatility_rate": 0.15000000000000002,
+              "memory_pressure_ratio": 6.762146949768066e-05,
+              "queue_depth": 20
+            },
+            "expected_net_benefit": 268221.0,
+            "actual_net_benefit": 170592.075,
+            "decision_cost": 0.459,
+            "explanation": "Selected from the preceding 20-request observation window; estimated net value 268221.000 units."
+          },
+          {
+            "decision_index": 6,
+            "request_start_index": 120,
+            "request_end_index": 140,
+            "selected_strategy": "full_galx",
+            "selected_mechanisms": [
+              "joy_ride",
+              "single_flight",
+              "write_buffering",
+              "cas_deduplication"
+            ],
+            "evidence": {
+              "observation_count": 20,
+              "key_reuse_rate": 0.85,
+              "concurrent_duplicate_rate": 0.85,
+              "payload_reuse_rate": 0.85,
+              "hot_key_share": 0.5,
+              "tenant_concentration": 1.0,
+              "mean_payload_bytes": 1024.0,
+              "volatility_rate": 0.15000000000000002,
+              "memory_pressure_ratio": 6.762146949768066e-05,
+              "queue_depth": 20
+            },
+            "expected_net_benefit": 268221.0,
+            "actual_net_benefit": 170592.06900000002,
+            "decision_cost": 0.459,
+            "explanation": "Selected from the preceding 20-request observation window; estimated net value 268221.000 units."
+          },
+          {
+            "decision_index": 7,
+            "request_start_index": 140,
+            "request_end_index": 150,
+            "selected_strategy": "full_galx",
+            "selected_mechanisms": [
+              "joy_ride",
+              "single_flight",
+              "write_buffering",
+              "cas_deduplication"
+            ],
+            "evidence": {
+              "observation_count": 20,
+              "key_reuse_rate": 0.85,
+              "concurrent_duplicate_rate": 0.85,
+              "payload_reuse_rate": 0.85,
+              "hot_key_share": 0.45,
+              "tenant_concentration": 1.0,
+              "mean_payload_bytes": 1024.0,
+              "volatility_rate": 0.15000000000000002,
+              "memory_pressure_ratio": 6.762146949768066e-05,
+              "queue_depth": 20
+            },
+            "expected_net_benefit": 268221.0,
+            "actual_net_benefit": 70238.482,
+            "decision_cost": 0.459,
+            "explanation": "Selected from the preceding 20-request observation window; estimated net value 268221.000 units."
+          }
+        ]
+      }
+    ],
+    "isolation_note": "The shared-admission run uses one mechanism state and resource manager with tenant-key isolation. Per-tenant adaptive runs use separate replays with partitioned memory/concurrency budgets, so cross-tenant contention under partitioned quotas is not simulated."
+  },
+  "correctness": {
+    "synthetic_only": true,
+    "broccoli_db": {
+      "read_through_pending_write": true,
+      "write_coalescing_preserves_latest": true,
+      "flush_ordering_preserves_sequence": true,
+      "crash_replay_restores_latest": true,
+      "duplicate_flush_prevented": true,
+      "failed_flush_is_atomic": true,
+      "durability_exposure_ticks": 6,
+      "replayed_records": 2
+    },
+    "cas": {
+      "retrieval_round_trip": true,
+      "integrity_mismatch_detected": true,
+      "tenant_isolation_preserved": true,
+      "reference_interleaving_count": 5,
+      "orphan_retrievable_before_gc": true,
+      "gc_removed_orphan": true,
+      "failed_gc_is_atomic": true,
+      "storage_reads": 6,
+      "gc_blobs_collected": 1
+    },
+    "all_checks_passed": true,
+    "limitations": [
+      "BroccoliDB crash replay uses a deterministic in-memory journal harness; it is not a production persistence integration.",
+      "Concurrent CAS reference operations are applied in a deterministic serialized interleaving, not stressed with native threads."
+    ]
+  },
+  "cost_profile_sensitivity": [
+    {
+      "profile": "balanced",
+      "adaptive_beats_static_count": 1,
+      "direct_first_beats_static_count": 1,
+      "adaptive_beats_direct_count": 8,
+      "direct_first_beats_direct_count": 8,
+      "max_adaptive_cost_minus_static": 154.45300000003772
+    },
+    {
+      "profile": "provider",
+      "adaptive_beats_static_count": 1,
+      "direct_first_beats_static_count": 1,
+      "adaptive_beats_direct_count": 8,
+      "direct_first_beats_direct_count": 8,
+      "max_adaptive_cost_minus_static": 154.4529999999795
+    },
+    {
+      "profile": "network",
+      "adaptive_beats_static_count": 1,
+      "direct_first_beats_static_count": 1,
+      "adaptive_beats_direct_count": 8,
+      "direct_first_beats_direct_count": 8,
+      "max_adaptive_cost_minus_static": 154.45300000003772
+    },
+    {
+      "profile": "storage",
+      "adaptive_beats_static_count": 1,
+      "direct_first_beats_static_count": 1,
+      "adaptive_beats_direct_count": 8,
+      "direct_first_beats_direct_count": 8,
+      "max_adaptive_cost_minus_static": 1652.7030000000377
+    },
+    {
+      "profile": "memory",
+      "adaptive_beats_static_count": 2,
+      "direct_first_beats_static_count": 2,
+      "adaptive_beats_direct_count": 7,
+      "direct_first_beats_direct_count": 7,
+      "max_adaptive_cost_minus_static": 175.04000000003725
+    },
+    {
+      "profile": "concurrency",
+      "adaptive_beats_static_count": 1,
+      "direct_first_beats_static_count": 1,
+      "adaptive_beats_direct_count": 8,
+      "direct_first_beats_direct_count": 8,
+      "max_adaptive_cost_minus_static": 150.65299999999115
+    }
+  ],
+  "parameter_sweeps": [
+    {
+      "parameter": "provider_cost",
+      "tested_points": [
+        0.0,
+        0.0001,
+        0.00025,
+        0.0005,
+        0.001,
+        0.0025,
+        0.005,
+        0.01,
+        0.025,
+        0.05,
+        0.075,
+        0.1,
+        0.15,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        5.0,
+        10.0
+      ],
+      "break_even_threshold": 0.0,
+      "optimal_range": [
+        0.0,
+        10.0
+      ],
+      "first": {
+        "parameter_value": 0.0,
+        "total_cost": 2499.49,
+        "net_savings": 2542.8100000000004,
+        "p95_latency": 47,
+        "peak_memory_kb": 566,
+        "reuse_rate": 46.0
+      },
+      "last": {
+        "parameter_value": 10.0,
+        "total_cost": 2602499.49,
+        "net_savings": 7402542.8100000005,
+        "p95_latency": 47,
+        "peak_memory_kb": 566,
+        "reuse_rate": 46.0
+      }
+    },
+    {
+      "parameter": "storage_cost",
+      "tested_points": [
+        0.1,
+        0.5,
+        1.0,
+        2.0,
+        5.0,
+        10.0
+      ],
+      "break_even_threshold": 0.1,
+      "optimal_range": [
+        0.1,
+        10.0
+      ],
+      "first": {
+        "parameter_value": 0.1,
+        "total_cost": 261806.49,
+        "net_savings": 740535.81,
+        "p95_latency": 47,
+        "peak_memory_kb": 566,
+        "reuse_rate": 46.0
+      },
+      "last": {
+        "parameter_value": 10.0,
+        "total_cost": 269429.49,
+        "net_savings": 762612.81,
+        "p95_latency": 47,
+        "peak_memory_kb": 566,
+        "reuse_rate": 46.0
+      }
+    },
+    {
+      "parameter": "payload_size",
+      "tested_points": [
+        128.0,
+        256.0,
+        1024.0,
+        4096.0,
+        16384.0,
+        65536.0
+      ],
+      "break_even_threshold": null,
+      "optimal_range": [
+        128.0,
+        65536.0
+      ],
+      "first": {
+        "parameter_value": 128.0,
+        "total_cost": 241173.611,
+        "net_savings": 762650.689,
+        "p95_latency": 45,
+        "peak_memory_kb": 10,
+        "reuse_rate": 47.0
+      },
+      "last": {
+        "parameter_value": 65536.0,
+        "total_cost": 247693.906,
+        "net_savings": 762517.3940000001,
+        "p95_latency": 77,
+        "peak_memory_kb": 1159,
+        "reuse_rate": 37.0
+      }
+    },
+    {
+      "parameter": "cache_capacity",
+      "tested_points": [
+        4.0,
+        16.0,
+        64.0,
+        256.0
+      ],
+      "break_even_threshold": null,
+      "optimal_range": [
+        4.0,
+        256.0
+      ],
+      "first": {
+        "parameter_value": 4.0,
+        "total_cost": 262499.49,
+        "net_savings": 742542.81,
+        "p95_latency": 47,
+        "peak_memory_kb": 566,
+        "reuse_rate": 46.0
+      },
+      "last": {
+        "parameter_value": 256.0,
+        "total_cost": 262499.49,
+        "net_savings": 742542.81,
+        "p95_latency": 47,
+        "peak_memory_kb": 566,
+        "reuse_rate": 46.0
+      }
+    },
+    {
+      "parameter": "concurrency",
+      "tested_points": [
+        1.0,
+        2.0,
+        4.0,
+        8.0,
+        16.0,
+        32.0
+      ],
+      "break_even_threshold": null,
+      "optimal_range": [
+        1.0,
+        32.0
+      ],
+      "first": {
+        "parameter_value": 1.0,
+        "total_cost": 826149.723,
+        "net_savings": 178892.57700000005,
+        "p95_latency": 3933,
+        "peak_memory_kb": 566,
+        "reuse_rate": 11.0
+      },
+      "last": {
+        "parameter_value": 32.0,
+        "total_cost": 262499.49,
+        "net_savings": 742542.81,
+        "p95_latency": 47,
+        "peak_memory_kb": 566,
+        "reuse_rate": 46.0
+      }
+    },
+    {
+      "parameter": "failure_rate",
+      "tested_points": [
+        0.0,
+        0.05,
+        0.1,
+        0.2,
+        0.4
+      ],
+      "break_even_threshold": null,
+      "optimal_range": [
+        0.0,
+        0.4
+      ],
+      "first": {
+        "parameter_value": 0.0,
+        "total_cost": 262499.49,
+        "net_savings": 742542.81,
+        "p95_latency": 47,
+        "peak_memory_kb": 566,
+        "reuse_rate": 46.0
+      },
+      "last": {
+        "parameter_value": 0.4,
+        "total_cost": 272088.562,
+        "net_savings": 732953.7380000001,
+        "p95_latency": 100,
+        "peak_memory_kb": 297,
+        "reuse_rate": 42.0
+      }
+    }
+  ],
+  "provider_break_even_reconciliation": {
+    "multipliers": [
+      0.0,
+      0.01,
+      0.025,
+      0.05,
+      0.075,
+      0.08,
+      0.1,
+      0.15,
+      0.25,
+      0.5,
+      1.0
+    ],
+    "profiles": [
+      {
+        "label": "Commission 7 documented matrix reconstruction (full fixed stack)",
+        "break_even_by_strategy": [
+          [
+            "full_galx",
+            0.0
+          ]
+        ]
+      },
+      {
+        "label": "Commission 7 sensitivity harness reconstruction (40 requests)",
+        "break_even_by_strategy": [
+          [
+            "full_galx",
+            0.0
+          ]
+        ]
+      },
+      {
+        "label": "Commission 8 reconstruction (predictive policies)",
+        "break_even_by_strategy": [
+          [
+            "full_galx",
+            0.0
+          ],
+          [
+            "adaptive_galx",
+            0.0
+          ],
+          [
+            "predictive_economic",
+            0.0
+          ],
+          [
+            "predictive_hysteresis",
+            0.0
+          ],
+          [
+            "oracle_upper_bound",
+            0.0
+          ]
+        ]
+      },
+      {
+        "label": "Commission 9 matched mechanism set",
+        "break_even_by_strategy": [
+          [
+            "joy_ride_only",
+            0.0
+          ],
+          [
+            "single_flight_only",
+            0.0
+          ],
+          [
+            "broccoli_db_only",
+            0.0
+          ],
+          [
+            "cas_only",
+            0.0
+          ],
+          [
+            "joy_ride_single_flight_only",
+            0.0
+          ],
+          [
+            "joy_ride_broccoli_db",
+            0.0
+          ],
+          [
+            "joy_ride_cas",
+            0.0
+          ],
+          [
+            "single_flight_broccoli_db",
+            0.0
+          ],
+          [
+            "single_flight_cas",
+            0.0
+          ],
+          [
+            "broccoli_db_cas",
+            0.0
+          ],
+          [
+            "joy_ride_single_flight_broccoli_db",
+            0.0
+          ],
+          [
+            "full_galx",
+            0.0
+          ],
+          [
+            "adaptive_galx",
+            0.0
+          ],
+          [
+            "oracle_upper_bound",
+            0.0
+          ]
+        ]
+      }
+    ]
+  }
+}

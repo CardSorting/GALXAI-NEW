@@ -10,9 +10,11 @@
 //! - Non-destructive paragraph and newline structure outside code fences.
 //! - Explicit separation between measured byte savings and estimated token heuristics.
 
-use serde::{Deserialize, Serialize};
-use crate::core::joyride::summaries::{summarize_joyride_command_output, JoyRideCommandOutputSummary};
+use crate::core::joyride::summaries::{
+    summarize_joyride_command_output, JoyRideCommandOutputSummary,
+};
 use crate::domain::types::ChatMessage;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OptimizationMetrics {
@@ -78,7 +80,10 @@ impl TokenCompressionService {
                 // INSIDE CODE BLOCK:
                 // Check for matching closing fence: must use the same delimiter, count >= opening count,
                 // and no trailing content other than whitespace.
-                let leading_fences = line_trimmed.chars().take_while(|&c| c == fence_char).count();
+                let leading_fences = line_trimmed
+                    .chars()
+                    .take_while(|&c| c == fence_char)
+                    .count();
                 let is_closing = leading_fences >= fence_count
                     && line_trimmed[leading_fences..].trim().is_empty();
 
@@ -104,7 +109,10 @@ impl TokenCompressionService {
             // Check for code fence opening: sequence of 3 or more ` or ~
             let first_char = line_trimmed.chars().next().unwrap_or('\0');
             if first_char == '`' || first_char == '~' {
-                let fence_len = line_trimmed.chars().take_while(|&c| c == first_char).count();
+                let fence_len = line_trimmed
+                    .chars()
+                    .take_while(|&c| c == first_char)
+                    .count();
                 if fence_len >= 3 {
                     active_fence = Some((first_char, fence_len));
                     code_blocks_preserved += 1;
@@ -149,7 +157,9 @@ impl TokenCompressionService {
     }
 
     /// Optimizes a slice of ChatMessages, reducing payload bytes and token overhead.
-    pub fn optimize_chat_messages(messages: &[ChatMessage]) -> (Vec<ChatMessage>, OptimizationMetrics) {
+    pub fn optimize_chat_messages(
+        messages: &[ChatMessage],
+    ) -> (Vec<ChatMessage>, OptimizationMetrics) {
         let mut original_bytes = 0;
         let mut optimized_messages = Vec::with_capacity(messages.len());
         let mut optimized_bytes = 0;
@@ -204,7 +214,8 @@ mod tests {
     #[test]
     fn test_code_block_indentation_preserved() {
         let python_snippet = "Here is the code:\n```python\ndef compute(x):\n    if x > 0:\n        return x * 2\n    return 0\n```\nCheck it out.";
-        let (normalized, preserved) = TokenCompressionService::normalize_text_with_stats(python_snippet);
+        let (normalized, preserved) =
+            TokenCompressionService::normalize_text_with_stats(python_snippet);
         assert_eq!(preserved, 1);
         assert!(normalized.contains("    if x > 0:"));
         assert!(normalized.contains("        return x * 2"));
@@ -213,22 +224,27 @@ mod tests {
     #[test]
     fn test_nested_and_mixed_code_fences_preserved() {
         // 4-backtick fence containing a 3-backtick fence inside
-        let nested_snippet = "Outer:\n````markdown\n```python\ndef inner():\n    return 42\n```\n````\nDone.";
-        let (normalized, preserved) = TokenCompressionService::normalize_text_with_stats(nested_snippet);
+        let nested_snippet =
+            "Outer:\n````markdown\n```python\ndef inner():\n    return 42\n```\n````\nDone.";
+        let (normalized, preserved) =
+            TokenCompressionService::normalize_text_with_stats(nested_snippet);
         assert_eq!(preserved, 1);
         assert!(normalized.contains("```python"));
         assert!(normalized.contains("    return 42"));
         assert!(normalized.contains("````"));
 
         // 3-backtick fence containing ~~~ tildes inside
-        let mixed_snippet = "Code with tildes:\n```yaml\nkey: value\n~~~\n  nested: yaml\n```\nAfter.";
-        let (norm_mixed, pres_mixed) = TokenCompressionService::normalize_text_with_stats(mixed_snippet);
+        let mixed_snippet =
+            "Code with tildes:\n```yaml\nkey: value\n~~~\n  nested: yaml\n```\nAfter.";
+        let (norm_mixed, pres_mixed) =
+            TokenCompressionService::normalize_text_with_stats(mixed_snippet);
         assert_eq!(pres_mixed, 1);
         assert!(norm_mixed.contains("  nested: yaml"));
 
         // Unclosed code fence: continues to EOF without crashing or corruption
         let unclosed = "Start:\n```python\ndef unclosed():\n    pass";
-        let (norm_unclosed, pres_unclosed) = TokenCompressionService::normalize_text_with_stats(unclosed);
+        let (norm_unclosed, pres_unclosed) =
+            TokenCompressionService::normalize_text_with_stats(unclosed);
         assert_eq!(pres_unclosed, 1);
         assert!(norm_unclosed.contains("    pass"));
     }

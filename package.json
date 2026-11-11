@@ -6,6 +6,7 @@
   "bin": {
     "joy": "./bin/joy.mjs",
     "joy-check": "./bin/joy-check.mjs",
+    "joy-sim": "./bin/joy-sim.mjs",
     "docs-check": "./bin/docs-check.mjs",
     "joy-trinity": "./bin/joy-trinity.mjs"
   },
@@ -15,6 +16,7 @@
     "doctor": "node bin/joy-check.mjs . --doctor",
     "heal": "node bin/joy-check.mjs . --heal",
     "test": "cargo test",
+    "sim": "node bin/joy-sim.mjs",
     "trinity": "node bin/joy-trinity.mjs",
     "trinity:selftest": "node bin/joy-trinity.mjs selftest",
     "trinity:doctor": "node bin/joy-trinity.mjs doctor",

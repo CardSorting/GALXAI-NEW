@@ -42,8 +42,7 @@ impl WorkloadPool {
     }
 
     pub fn merged_required_capabilities(&self, request_caps: &[Capability]) -> Vec<Capability> {
-        let mut all_caps: Vec<Capability> =
-            self.required_capabilities.iter().copied().collect();
+        let mut all_caps: Vec<Capability> = self.required_capabilities.iter().copied().collect();
         for c in request_caps {
             if !all_caps.contains(c) {
                 all_caps.push(*c);
@@ -52,4 +51,3 @@ impl WorkloadPool {
         all_caps
     }
 }
-

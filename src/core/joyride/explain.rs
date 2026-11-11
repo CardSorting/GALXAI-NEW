@@ -5,8 +5,8 @@
 //! fingerprint drift, and tenant boundary verification.
 
 use crate::core::joyride::types::{
-    JoyRideCacheEntry, JoyRideExplainResult, JoyRideInvalidationReason, JoyRideValidationFingerprint,
-    JoyRideValidity,
+    JoyRideCacheEntry, JoyRideExplainResult, JoyRideInvalidationReason,
+    JoyRideValidationFingerprint, JoyRideValidity,
 };
 
 /// Generates a missing explanation record for keys that do not exist or are denied access.
@@ -40,10 +40,7 @@ pub fn missing_explain(key: &str) -> JoyRideExplainResult {
 
 /// Sovereign 11-point validation function verifying cache validity against context.
 /// Returns true if valid, false if drift or mismatch is detected.
-pub fn validate_fingerprint(
-    entry: &JoyRideCacheEntry,
-    vf: &JoyRideValidationFingerprint,
-) -> bool {
+pub fn validate_fingerprint(entry: &JoyRideCacheEntry, vf: &JoyRideValidationFingerprint) -> bool {
     // 1. workspace_fingerprint
     if let Some(ref w_fp) = vf.workspace_fingerprint {
         if !entry.workspace_fingerprint.is_empty() && &entry.workspace_fingerprint != w_fp {
@@ -210,4 +207,3 @@ pub fn explain_entry(
         access_count: Some(entry.access_count),
     }
 }
-

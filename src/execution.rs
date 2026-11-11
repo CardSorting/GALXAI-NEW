@@ -1,15 +1,14 @@
 // [LAYER: CORE]
 // @sovereign-ignore SPI-203
+use chrono::Utc;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use chrono::Utc;
 use tokio::sync::broadcast;
 
 use crate::core::joyride::{
-    ExecutionIdentityV1, FlightJoinResult, JoyRideCacheKind, JoyRideCacheScope,
-    JoyRideDurability, JoyRideEngine, JoyRideInvalidationReason,
-    JoyRideSafetyClassification, JoyRideSetMetadata, SingleFlightCoordinator,
-    TokenCompressionService,
+    ExecutionIdentityV1, FlightJoinResult, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability,
+    JoyRideEngine, JoyRideInvalidationReason, JoyRideSafetyClassification, JoyRideSetMetadata,
+    SingleFlightCoordinator, TokenCompressionService,
 };
 use crate::domain::{
     ExecutionRun, FabricError, InfrastructureEfficiencyMetrics, NormalizedResult, ProviderKind,
@@ -167,10 +166,14 @@ impl HeavensFabric {
         req: RunSubmissionRequest,
     ) -> Result<RunSubmissionResponse, FabricError> {
         if req.model.trim().is_empty() {
-            return Err(FabricError::BadRequest("model must not be empty".to_string()));
+            return Err(FabricError::BadRequest(
+                "model must not be empty".to_string(),
+            ));
         }
         if req.input.is_empty() {
-            return Err(FabricError::BadRequest("input messages must not be empty".to_string()));
+            return Err(FabricError::BadRequest(
+                "input messages must not be empty".to_string(),
+            ));
         }
         if req.input.iter().all(|m| m.content.trim().is_empty()) {
             return Err(FabricError::BadRequest(
@@ -229,7 +232,11 @@ impl HeavensFabric {
                         data: serde_json::json!({ "run_id": run.run_id }),
                         created_at: Utc::now(),
                     };
-                    segment_keys.push(self.r2.store_event_segment(tenant_id, &run.run_id, &started_ev)?);
+                    segment_keys.push(self.r2.store_event_segment(
+                        tenant_id,
+                        &run.run_id,
+                        &started_ev,
+                    )?);
                     self.stream_hub.publish(tenant_id, &run.run_id, started_ev);
 
                     // Emit and store response.delta event containing cached response text
@@ -240,7 +247,11 @@ impl HeavensFabric {
                             data: serde_json::json!({ "text": run_res.output_text }),
                             created_at: Utc::now(),
                         };
-                        segment_keys.push(self.r2.store_event_segment(tenant_id, &run.run_id, &delta_ev)?);
+                        segment_keys.push(self.r2.store_event_segment(
+                            tenant_id,
+                            &run.run_id,
+                            &delta_ev,
+                        )?);
                         self.stream_hub.publish(tenant_id, &run.run_id, delta_ev);
                     }
 
@@ -254,8 +265,13 @@ impl HeavensFabric {
                         }),
                         created_at: Utc::now(),
                     };
-                    segment_keys.push(self.r2.store_event_segment(tenant_id, &run.run_id, &completed_ev)?);
-                    self.stream_hub.publish(tenant_id, &run.run_id, completed_ev);
+                    segment_keys.push(self.r2.store_event_segment(
+                        tenant_id,
+                        &run.run_id,
+                        &completed_ev,
+                    )?);
+                    self.stream_hub
+                        .publish(tenant_id, &run.run_id, completed_ev);
                     self.stream_hub.close_run(tenant_id, &run.run_id);
 
                     let manifest = self.r2.store_result_and_manifest(
@@ -270,16 +286,36 @@ impl HeavensFabric {
                     )?;
 
                     let manifest_key = R2ObjectStore::manifest_key(tenant_id, &run.run_id);
-                    self.ledger
-                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Validating, None)?;
-                    self.ledger
-                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Routing, None)?;
-                    self.ledger
-                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Reserved, None)?;
-                    self.ledger
-                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Dispatched, None)?;
-                    self.ledger
-                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Finalizing, None)?;
+                    self.ledger.transition_run_status(
+                        tenant_id,
+                        &run.run_id,
+                        RunStatus::Validating,
+                        None,
+                    )?;
+                    self.ledger.transition_run_status(
+                        tenant_id,
+                        &run.run_id,
+                        RunStatus::Routing,
+                        None,
+                    )?;
+                    self.ledger.transition_run_status(
+                        tenant_id,
+                        &run.run_id,
+                        RunStatus::Reserved,
+                        None,
+                    )?;
+                    self.ledger.transition_run_status(
+                        tenant_id,
+                        &run.run_id,
+                        RunStatus::Dispatched,
+                        None,
+                    )?;
+                    self.ledger.transition_run_status(
+                        tenant_id,
+                        &run.run_id,
+                        RunStatus::Finalizing,
+                        None,
+                    )?;
                     let settled_run = self.ledger.commit_terminal_success(
                         tenant_id,
                         &run.run_id,
@@ -336,14 +372,20 @@ impl HeavensFabric {
 
         let (pool, lease, shard) = match route_result {
             Ok(tuple) => tuple,
-            Err(FabricError::UnsupportedCapability { model, capabilities }) => {
+            Err(FabricError::UnsupportedCapability {
+                model,
+                capabilities,
+            }) => {
                 let _ = self.ledger.transition_run_status(
                     tenant_id,
                     &run.run_id,
                     RunStatus::Rejected,
                     Some(format!("unsupported capability for model {model}")),
                 );
-                return Err(FabricError::UnsupportedCapability { model, capabilities });
+                return Err(FabricError::UnsupportedCapability {
+                    model,
+                    capabilities,
+                });
             }
             Err(FabricError::NoAvailableCapacity { pool_id }) => {
                 let _ = self.ledger.transition_run_status(
@@ -376,23 +418,23 @@ impl HeavensFabric {
         )?;
 
         // Claim outbox entry before enqueuing so concurrent flush_pending_outbox cannot double-enqueue
-        let updated_run = match self.ledger.mark_outbox_dispatched(
-            tenant_id,
-            &run.run_id,
-            &outbox_entry.entry_id,
-        ) {
-            Ok(r) => {
-                self.queue.enqueue(QueueMessage {
-                    tenant_id: tenant_id.to_string(),
-                    run_id: run.run_id.clone(),
-                });
-                r
-            }
-            Err(FabricError::DuplicateExecutionClaim { .. }) => {
-                self.ledger.get_run_for_tenant(tenant_id, &run.run_id)?
-            }
-            Err(e) => return Err(e),
-        };
+        let updated_run =
+            match self
+                .ledger
+                .mark_outbox_dispatched(tenant_id, &run.run_id, &outbox_entry.entry_id)
+            {
+                Ok(r) => {
+                    self.queue.enqueue(QueueMessage {
+                        tenant_id: tenant_id.to_string(),
+                        run_id: run.run_id.clone(),
+                    });
+                    r
+                }
+                Err(FabricError::DuplicateExecutionClaim { .. }) => {
+                    self.ledger.get_run_for_tenant(tenant_id, &run.run_id)?
+                }
+                Err(e) => return Err(e),
+            };
 
         Ok(Self::build_submission_response(&updated_run))
     }
@@ -449,13 +491,7 @@ impl HeavensFabric {
                 let _ = coord.release_lease(tenant_id, lease_id);
 
                 if rate_limited {
-                    let _ = coord.report_shard_rate_limit(
-                        tenant_id,
-                        shard_id,
-                        60,
-                        &message,
-                        false,
-                    );
+                    let _ = coord.report_shard_rate_limit(tenant_id, shard_id, 60, &message, false);
                     let _ = self.ledger.transition_run_status(
                         tenant_id,
                         run_id,
@@ -470,7 +506,9 @@ impl HeavensFabric {
                         tenant_id,
                         run_id,
                         RunStatus::Unknown,
-                        Some(format!("provider timeout (awaiting reconciliation): {message}")),
+                        Some(format!(
+                            "provider timeout (awaiting reconciliation): {message}"
+                        )),
                     );
                 } else {
                     let _ = self.ledger.transition_run_status(
@@ -513,18 +551,15 @@ impl HeavensFabric {
     ) -> Result<ExecutionRun, FabricError> {
         // 1. Claim execution atomically
         let (run, _attempt_id) = self.ledger.claim_execution(tenant_id, run_id)?;
-        let pool_id = run
-            .pool_id
-            .clone()
-            .ok_or_else(|| FabricError::BadRequest("missing pool_id on reserved run".to_string()))?;
-        let shard_id = run
-            .shard_id
-            .clone()
-            .ok_or_else(|| FabricError::BadRequest("missing shard_id on reserved run".to_string()))?;
-        let lease_id = run
-            .lease_id
-            .clone()
-            .ok_or_else(|| FabricError::BadRequest("missing lease_id on reserved run".to_string()))?;
+        let pool_id = run.pool_id.clone().ok_or_else(|| {
+            FabricError::BadRequest("missing pool_id on reserved run".to_string())
+        })?;
+        let shard_id = run.shard_id.clone().ok_or_else(|| {
+            FabricError::BadRequest("missing shard_id on reserved run".to_string())
+        })?;
+        let lease_id = run.lease_id.clone().ok_or_else(|| {
+            FabricError::BadRequest("missing lease_id on reserved run".to_string())
+        })?;
         let provider = run.provider.unwrap_or(ProviderKind::OpenAI);
 
         // 2. Fetch input from R2 and decrypt tenant credential
@@ -555,7 +590,10 @@ impl HeavensFabric {
             data: serde_json::json!({ "run_id": run_id }),
             created_at: Utc::now(),
         };
-        segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &started_ev)?);
+        segment_keys.push(
+            self.r2
+                .store_event_segment(tenant_id, run_id, &started_ev)?,
+        );
         self.stream_hub.publish(tenant_id, run_id, started_ev);
 
         // 4. Canonical Execution Identity and Pre-Execution Reuse Check
@@ -585,7 +623,8 @@ impl HeavensFabric {
                             data: serde_json::json!({ "text": run_res.output_text }),
                             created_at: Utc::now(),
                         };
-                        segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &delta_ev)?);
+                        segment_keys
+                            .push(self.r2.store_event_segment(tenant_id, run_id, &delta_ev)?);
                         self.stream_hub.publish(tenant_id, run_id, delta_ev);
                     }
 
@@ -598,7 +637,11 @@ impl HeavensFabric {
                         }),
                         created_at: Utc::now(),
                     };
-                    segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &completed_ev)?);
+                    segment_keys.push(self.r2.store_event_segment(
+                        tenant_id,
+                        run_id,
+                        &completed_ev,
+                    )?);
 
                     let manifest = self.r2.store_result_and_manifest(
                         tenant_id,
@@ -689,7 +732,10 @@ impl HeavensFabric {
                     }),
                     created_at: Utc::now(),
                 };
-                segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &completed_ev)?);
+                segment_keys.push(
+                    self.r2
+                        .store_event_segment(tenant_id, run_id, &completed_ev)?,
+                );
 
                 let manifest = self.r2.store_result_and_manifest(
                     tenant_id,
@@ -737,17 +783,30 @@ impl HeavensFabric {
                 return Ok(settled_run);
             }
             FlightJoinResult::Leader(mut guard) => {
-                let out = match self.execute_provider_call(tenant_id, run_id, &pool_id, &shard_id, &lease_id, &provider_req) {
+                let out = match self.execute_provider_call(
+                    tenant_id,
+                    run_id,
+                    &pool_id,
+                    &shard_id,
+                    &lease_id,
+                    &provider_req,
+                ) {
                     Ok(o) => o,
                     Err(e) => {
-                        self.single_flight.fail_leader(tenant_id, &work_key.key, run_id, e.clone());
+                        self.single_flight
+                            .fail_leader(tenant_id, &work_key.key, run_id, e.clone());
                         guard.mark_completed();
                         return Err(e);
                     }
                 };
                 (out, Some(guard))
             }
-            FlightJoinResult::BypassOrFailed(Some(FabricError::ProviderError { provider, message, rate_limited, timeout })) => {
+            FlightJoinResult::BypassOrFailed(Some(FabricError::ProviderError {
+                provider,
+                message,
+                rate_limited,
+                timeout,
+            })) => {
                 let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
                 let _ = coord.release_lease(tenant_id, &lease_id);
                 if timeout {
@@ -765,7 +824,12 @@ impl HeavensFabric {
                         Some(format!("single-flight leader provider failure: {message}")),
                     );
                 }
-                return Err(FabricError::ProviderError { provider, message, rate_limited, timeout });
+                return Err(FabricError::ProviderError {
+                    provider,
+                    message,
+                    rate_limited,
+                    timeout,
+                });
             }
             FlightJoinResult::BypassOrFailed(Some(other_err)) => {
                 let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
@@ -783,7 +847,14 @@ impl HeavensFabric {
                     let mut m = self.efficiency_metrics.write();
                     m.single_flight_bypassed += 1;
                 }
-                let out = self.execute_provider_call(tenant_id, run_id, &pool_id, &shard_id, &lease_id, &provider_req)?;
+                let out = self.execute_provider_call(
+                    tenant_id,
+                    run_id,
+                    &pool_id,
+                    &shard_id,
+                    &lease_id,
+                    &provider_req,
+                )?;
                 (out, None)
             }
         };
@@ -817,7 +888,10 @@ impl HeavensFabric {
             }),
             created_at: Utc::now(),
         };
-        segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &completed_ev)?);
+        segment_keys.push(
+            self.r2
+                .store_event_segment(tenant_id, run_id, &completed_ev)?,
+        );
 
         // 7. Store final result & manifest in R2
         let normalized_result = NormalizedResult {
@@ -845,12 +919,9 @@ impl HeavensFabric {
 
         // 8. Commit terminal outcome & usage attribution in D1
         let manifest_key = R2ObjectStore::manifest_key(tenant_id, run_id);
-        let settled_run = self.ledger.commit_terminal_success(
-            tenant_id,
-            run_id,
-            manifest_key,
-            manifest.usage,
-        )?;
+        let settled_run =
+            self.ledger
+                .commit_terminal_success(tenant_id, run_id, manifest_key, manifest.usage)?;
 
         // 9. Release reservation lease in PoolCoordinatorDO
         let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
@@ -896,11 +967,17 @@ impl HeavensFabric {
                 };
                 let _ = self.joyride.set(&work_key.key, val, meta);
             }
-            self.single_flight.complete_leader(tenant_id, &work_key.key, run_id, &normalized_result);
+            self.single_flight.complete_leader(
+                tenant_id,
+                &work_key.key,
+                run_id,
+                &normalized_result,
+            );
         } else {
             // Execution unsafe for reuse (e.g. side-effecting tool calls or empty output).
             // Notify waiting requests to bypass and execute independently using their reserved leases!
-            self.single_flight.bypass_leader(tenant_id, &work_key.key, run_id);
+            self.single_flight
+                .bypass_leader(tenant_id, &work_key.key, run_id);
         }
         if let Some(mut g) = leader_guard {
             g.mark_completed();
@@ -948,9 +1025,7 @@ impl HeavensFabric {
                         recovered.push(dispatched_run);
                     }
                 }
-                RunStatus::Streaming
-                | RunStatus::Dispatched
-                | RunStatus::Reserved => {
+                RunStatus::Streaming | RunStatus::Dispatched | RunStatus::Reserved => {
                     if let (Some(pool_id), Some(lease_id)) = (&run.pool_id, &run.lease_id) {
                         let coord = self.router.get_or_create_coordinator(tenant_id, pool_id);
                         let _ = coord.release_lease(tenant_id, lease_id);
@@ -1099,8 +1174,12 @@ impl HeavensFabric {
                 }
             };
             let manifest_key = R2ObjectStore::manifest_key(tenant_id, run_id);
-            let settled = match self.ledger
-                .commit_terminal_success(tenant_id, run_id, manifest_key, manifest.usage) {
+            let settled = match self.ledger.commit_terminal_success(
+                tenant_id,
+                run_id,
+                manifest_key,
+                manifest.usage,
+            ) {
                 Ok(s) => s,
                 Err(e) => {
                     let _ = self.ledger.transition_run_status(
@@ -1179,7 +1258,8 @@ impl HeavensFabric {
     ) -> Result<Vec<RunEvent>, FabricError> {
         // Verify tenant ownership of the run first
         let _run = self.ledger.get_run_for_tenant(tenant_id, run_id)?;
-        self.r2.list_event_segments(tenant_id, run_id, last_event_id)
+        self.r2
+            .list_event_segments(tenant_id, run_id, last_event_id)
     }
 
     /// Retrieve the persisted final result from R2 and mark the run as `DELIVERED` if currently `SUCCEEDED`.
@@ -1191,9 +1271,9 @@ impl HeavensFabric {
         let run = self.ledger.get_run_for_tenant(tenant_id, run_id)?;
         let res = self.r2.load_result(tenant_id, run_id)?;
         if run.status == RunStatus::Succeeded {
-            let _ = self
-                .ledger
-                .transition_run_status(tenant_id, run_id, RunStatus::Delivered, None);
+            let _ =
+                self.ledger
+                    .transition_run_status(tenant_id, run_id, RunStatus::Delivered, None);
         }
         Ok(res)
     }
@@ -1231,4 +1311,3 @@ impl HeavensFabric {
         }
     }
 }
-

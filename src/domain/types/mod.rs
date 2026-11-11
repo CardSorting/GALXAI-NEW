@@ -6,5 +6,5 @@ pub use crate::domain::identity::*;
 pub use crate::domain::pool::*;
 pub use crate::domain::run::*;
 pub use crate::domain::shard::*;
+pub use crate::domain::simulation::*;
 pub use crate::domain::specifications::*;
-

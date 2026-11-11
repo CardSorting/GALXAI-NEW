@@ -71,7 +71,8 @@ impl FlightLeaderGuard {
             state.completed = true;
             cvar.notify_all();
         }
-        self.coordinator.complete_leader(&self.tenant_id, &self.key, &self.leader_run_id, result);
+        self.coordinator
+            .complete_leader(&self.tenant_id, &self.key, &self.leader_run_id, result);
         self.completed = true;
     }
 
@@ -86,7 +87,8 @@ impl FlightLeaderGuard {
             state.completed = true;
             cvar.notify_all();
         }
-        self.coordinator.bypass_leader(&self.tenant_id, &self.key, &self.leader_run_id);
+        self.coordinator
+            .bypass_leader(&self.tenant_id, &self.key, &self.leader_run_id);
         self.completed = true;
     }
 
@@ -101,7 +103,8 @@ impl FlightLeaderGuard {
             state.completed = true;
             cvar.notify_all();
         }
-        self.coordinator.fail_leader(&self.tenant_id, &self.key, &self.leader_run_id, error);
+        self.coordinator
+            .fail_leader(&self.tenant_id, &self.key, &self.leader_run_id, error);
         self.completed = true;
     }
 }
@@ -122,7 +125,8 @@ impl Drop for FlightLeaderGuard {
                 state.completed = true;
                 cvar.notify_all();
             }
-            self.coordinator.bypass_leader(&self.tenant_id, &self.key, &self.leader_run_id);
+            self.coordinator
+                .bypass_leader(&self.tenant_id, &self.key, &self.leader_run_id);
         }
     }
 }
@@ -164,7 +168,13 @@ impl SingleFlightCoordinator {
         run_id: &str,
         timeout: Duration,
     ) -> FlightJoinResult {
-        self.enter_or_wait_with_stale_threshold(tenant_id, identity_key, run_id, timeout, Duration::from_secs(60))
+        self.enter_or_wait_with_stale_threshold(
+            tenant_id,
+            identity_key,
+            run_id,
+            timeout,
+            Duration::from_secs(60),
+        )
     }
 
     /// Coordinate execution with configurable stale eviction threshold.
@@ -281,7 +291,9 @@ impl SingleFlightCoordinator {
 
             match &state.outcome {
                 Some(FlightOutcome::Success(res)) => FlightJoinResult::WaitSuccess(res.clone()),
-                Some(FlightOutcome::Failure(err)) => FlightJoinResult::BypassOrFailed(Some(err.clone())),
+                Some(FlightOutcome::Failure(err)) => {
+                    FlightJoinResult::BypassOrFailed(Some(err.clone()))
+                }
                 Some(FlightOutcome::Bypass) | None => FlightJoinResult::BypassOrFailed(None),
             }
         }
@@ -325,12 +337,7 @@ impl SingleFlightCoordinator {
 
     /// Bypass a flight identifying the specific leader run ID.
     /// Only removes the registration if this leader is still the active leader.
-    pub fn bypass_leader(
-        &self,
-        tenant_id: &str,
-        identity_key: &str,
-        leader_run_id: &str,
-    ) {
+    pub fn bypass_leader(&self, tenant_id: &str, identity_key: &str, leader_run_id: &str) {
         let key_tuple = (tenant_id.to_string(), identity_key.to_string());
         let flight = {
             let mut inner = self.flights.write();
@@ -486,7 +493,11 @@ impl SingleFlightCoordinator {
     /// Retrieve the leader run ID for an active flight, if present.
     pub fn in_flight_leader(&self, tenant_id: &str, identity_key: &str) -> Option<String> {
         let key_tuple = (tenant_id.to_string(), identity_key.to_string());
-        self.flights.read().flights.get(&key_tuple).map(|f| f.leader_run_id.clone())
+        self.flights
+            .read()
+            .flights
+            .get(&key_tuple)
+            .map(|f| f.leader_run_id.clone())
     }
 
     /// Retrieve the count of waiters currently awaiting an active flight.

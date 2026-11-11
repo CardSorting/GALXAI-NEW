@@ -21,7 +21,9 @@ pub enum FabricError {
     PoolNotFound(String),
     #[error("run not found: {0}")]
     RunNotFound(String),
-    #[error("unsupported model or capability: model={model}, required_capabilities={capabilities:?}")]
+    #[error(
+        "unsupported model or capability: model={model}, required_capabilities={capabilities:?}"
+    )]
     UnsupportedCapability {
         model: String,
         capabilities: Vec<Capability>,
@@ -54,4 +56,3 @@ impl From<CryptoError> for FabricError {
         }
     }
 }
-

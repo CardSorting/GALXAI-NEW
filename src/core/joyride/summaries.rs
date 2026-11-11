@@ -52,4 +52,3 @@ pub fn summarize_joyride_command_output(
         truncated: true,
     }
 }
-

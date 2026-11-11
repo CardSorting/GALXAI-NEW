@@ -1,10 +1,10 @@
 // [LAYER: CORE]
 //! Cache telemetry, performance statistics, and diagnostic reporting helpers.
 
-use std::collections::{BTreeMap, HashMap};
 use crate::core::joyride::types::{
     JoyRideCacheEntry, JoyRideCacheKind, JoyRideCacheStats, JoyRideEntrySummary,
 };
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default, Clone, Copy)]
 pub struct JoyRideSnapshotCounters {
@@ -57,9 +57,7 @@ pub fn compute_joyride_stats(
         let k_name = e.cache_kind.as_str().to_string();
         *per_cache_mem.entry(k_name).or_insert(0) += e.estimated_bytes;
 
-        *per_task_mem
-            .entry(e.owner_task_id.clone())
-            .or_insert(0) += e.estimated_bytes;
+        *per_task_mem.entry(e.owner_task_id.clone()).or_insert(0) += e.estimated_bytes;
 
         if e.cache_kind == JoyRideCacheKind::ScratchArtifact {
             artifact_count += 1;

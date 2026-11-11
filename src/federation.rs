@@ -1,6 +1,6 @@
 // [LAYER: CORE]
-use std::collections::{BTreeSet, HashMap};
 use chrono::{DateTime, Duration, Utc};
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 use crate::crypto::CredentialVault;
@@ -35,7 +35,9 @@ impl ShardRegistry {
         evidence_list: Vec<ModelEvidence>,
         provider_config: HashMap<String, String>,
     ) -> Result<Shard, FabricError> {
-        let encrypted = self.vault.encrypt(tenant_id, shard_id, 1, plaintext_api_key)?;
+        let encrypted = self
+            .vault
+            .encrypt(tenant_id, shard_id, 1, plaintext_api_key)?;
         let mut model_evidence = HashMap::new();
         for ev in evidence_list {
             model_evidence.insert(ev.model_id.clone(), ev);
@@ -67,9 +69,9 @@ impl ShardRegistry {
     ) -> Result<Shard, FabricError> {
         let mut shard = self.ledger.get_shard_for_tenant(tenant_id, shard_id)?;
         let next_rev = shard.credential.revision + 1;
-        shard.credential = self
-            .vault
-            .encrypt(tenant_id, shard_id, next_rev, new_plaintext_api_key)?;
+        shard.credential =
+            self.vault
+                .encrypt(tenant_id, shard_id, next_rev, new_plaintext_api_key)?;
         self.ledger.upsert_shard(shard.clone())?;
         Ok(shard)
     }
@@ -239,7 +241,9 @@ impl PoolCoordinatorDO {
         };
 
         let mut updated_shard = selected_shard;
-        if updated_shard.availability == ShardAvailability::Cooldown && updated_shard.is_available_at(now) {
+        if updated_shard.availability == ShardAvailability::Cooldown
+            && updated_shard.is_available_at(now)
+        {
             updated_shard.availability = ShardAvailability::Eligible;
             updated_shard.cooldown_until = None;
         }
@@ -284,7 +288,9 @@ impl PoolCoordinatorDO {
         let until = Utc::now() + Duration::seconds(cooldown_secs.max(1));
         {
             let mut coord = self.state.write();
-            coord.pool_shard_cooldowns.insert(shard_id.to_string(), until);
+            coord
+                .pool_shard_cooldowns
+                .insert(shard_id.to_string(), until);
         }
 
         let mut shard = self.ledger.get_shard_for_tenant(tenant_id, shard_id)?;
@@ -362,7 +368,11 @@ impl FederationRouter {
         guard
             .entry((tenant_id.to_string(), pool_id.to_string()))
             .or_insert_with(|| {
-                PoolCoordinatorDO::new(tenant_id.to_string(), pool_id.to_string(), self.ledger.clone())
+                PoolCoordinatorDO::new(
+                    tenant_id.to_string(),
+                    pool_id.to_string(),
+                    self.ledger.clone(),
+                )
             })
             .clone()
     }
@@ -409,10 +419,9 @@ impl FederationRouter {
             if !pool.supported_models.is_empty() && !pool.supported_models.contains(model) {
                 continue;
             }
-            if !required_caps
-                .iter()
-                .all(|c| pool.required_capabilities.contains(c) || pool.required_capabilities.is_empty())
-            {
+            if !required_caps.iter().all(|c| {
+                pool.required_capabilities.contains(c) || pool.required_capabilities.is_empty()
+            }) {
                 // Still check if shards inside the pool support the requested capabilities
             }
             let coord = self.get_or_create_coordinator(tenant_id, &pool.pool_id);
@@ -441,4 +450,3 @@ impl FederationRouter {
         }
     }
 }
-

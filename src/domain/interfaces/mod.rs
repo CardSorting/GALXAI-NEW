@@ -35,9 +35,17 @@ pub trait ID1Ledger {
     fn get_shard_for_tenant(&self, tenant_id: &str, shard_id: &str) -> Result<Shard, FabricError>;
     fn list_shards_for_tenant(&self, tenant_id: &str) -> Vec<Shard>;
     fn upsert_pool(&self, pool: WorkloadPool) -> Result<(), FabricError>;
-    fn get_pool_for_tenant(&self, tenant_id: &str, pool_id: &str) -> Result<WorkloadPool, FabricError>;
+    fn get_pool_for_tenant(
+        &self,
+        tenant_id: &str,
+        pool_id: &str,
+    ) -> Result<WorkloadPool, FabricError>;
     fn list_pools_for_tenant(&self, tenant_id: &str) -> Vec<WorkloadPool>;
-    fn get_run_for_tenant(&self, tenant_id: &str, run_id: &str) -> Result<ExecutionRun, FabricError>;
+    fn get_run_for_tenant(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+    ) -> Result<ExecutionRun, FabricError>;
     fn list_runs_for_tenant(&self, tenant_id: &str) -> Vec<ExecutionRun>;
 }
 

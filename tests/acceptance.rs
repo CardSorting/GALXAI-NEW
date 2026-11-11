@@ -1,18 +1,17 @@
 // [LAYER: UI]
 // @sovereign-ignore SPI-203
-use std::collections::{BTreeSet, HashMap};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
+use std::collections::{BTreeSet, HashMap};
 use tower::ServiceExt;
 
 use galxai::api::build_router;
 use galxai::build_default_fabric;
 use galxai::domain::{
-    Capability, ChatMessage, FabricError, ModelEvidence, NormalizedResult, ProviderKind,
-    RunStatus, RunSubmissionRequest, SelectionPolicy, ShardAvailability, UsageRecord,
-    WorkloadPool,
+    Capability, ChatMessage, FabricError, ModelEvidence, NormalizedResult, ProviderKind, RunStatus,
+    RunSubmissionRequest, SelectionPolicy, ShardAvailability, UsageRecord, WorkloadPool,
 };
 use galxai::execution::HeavensFabric;
 use galxai::providers::SimulatedFault;
@@ -49,7 +48,10 @@ fn test_01_one_provider_one_key_success() {
             ProviderKind::OpenAI,
             "sk-openai-key-a1",
             2,
-            vec![make_evidence("gpt-4o", &[Capability::Reasoning, Capability::Streaming])],
+            vec![make_evidence(
+                "gpt-4o",
+                &[Capability::Reasoning, Capability::Streaming],
+            )],
             HashMap::new(),
         )
         .unwrap();
@@ -96,7 +98,10 @@ fn test_01_one_provider_one_key_success() {
     assert!(res.output_text.contains("Hello HEAV3NS"));
 
     // After retrieving result, run status transitions to DELIVERED
-    let post_run = fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap();
+    let post_run = fabric
+        .ledger
+        .get_run_for_tenant("tenant_A", &sub.run_id)
+        .unwrap();
     assert_eq!(post_run.status, RunStatus::Delivered);
 }
 
@@ -172,8 +177,14 @@ fn test_02_multiple_keys_shard_selection() {
         )
         .unwrap();
 
-    let run1 = fabric.ledger.get_run_for_tenant("tenant_A", &sub1.run_id).unwrap();
-    let run2 = fabric.ledger.get_run_for_tenant("tenant_A", &sub2.run_id).unwrap();
+    let run1 = fabric
+        .ledger
+        .get_run_for_tenant("tenant_A", &sub1.run_id)
+        .unwrap();
+    let run2 = fabric
+        .ledger
+        .get_run_for_tenant("tenant_A", &sub2.run_id)
+        .unwrap();
 
     assert_eq!(run1.shard_id.as_deref(), Some("shard_a1"));
     assert_eq!(run2.shard_id.as_deref(), Some("shard_a2"));
@@ -391,7 +402,10 @@ fn test_04_unsupported_model_or_expired_evidence_rejected() {
             },
         )
         .unwrap_err();
-    assert!(matches!(err_expired, FabricError::UnsupportedCapability { .. }));
+    assert!(matches!(
+        err_expired,
+        FabricError::UnsupportedCapability { .. }
+    ));
 }
 
 // 5. Provider rate limit -> Shard cooldown and automatic fallback to healthy shard
@@ -1238,8 +1252,14 @@ fn test_15_edge_cases_validation_revocation_rotation_and_outbox_recovery() {
     let enc1 = vault.encrypt("tenant_A", "shard_x", 1, "secret-1").unwrap();
     let enc2 = vault.encrypt("tenant_A", "shard_x", 1, "secret-2").unwrap();
     assert_ne!(enc1.nonce_hex, enc2.nonce_hex);
-    assert_eq!(vault.decrypt("tenant_A", "shard_x", &enc1).unwrap(), "secret-1");
-    assert_eq!(vault.decrypt("tenant_A", "shard_x", &enc2).unwrap(), "secret-2");
+    assert_eq!(
+        vault.decrypt("tenant_A", "shard_x", &enc1).unwrap(),
+        "secret-1"
+    );
+    assert_eq!(
+        vault.decrypt("tenant_A", "shard_x", &enc2).unwrap(),
+        "secret-2"
+    );
 
     // 7. Verify lease TTL sweep recovers leaked capacity if a worker crashes before releasing
     fabric
@@ -1268,7 +1288,13 @@ fn test_15_edge_cases_validation_revocation_rotation_and_outbox_recovery() {
         })
         .unwrap();
     let (_lease, _shard) = coord
-        .acquire_lease("tenant_A", "run_stalled", "gpt-4o", None, &[Capability::Reasoning])
+        .acquire_lease(
+            "tenant_A",
+            "run_stalled",
+            "gpt-4o",
+            None,
+            &[Capability::Reasoning],
+        )
         .unwrap();
     assert_eq!(coord.active_lease_count(), 1);
     let swept = coord.sweep_expired_leases(0);
@@ -1878,7 +1904,10 @@ fn test_18_documentation_knowledgebase_wiki_adrs_postmortems_playbooks_integrity
     let summary = summarize_joyride_command_output(&"x".repeat(500), 100);
     assert!(summary.truncated);
     assert_eq!(summary.original_bytes, 500);
-    assert_eq!(JoyRideBudgetConfig::default().max_total_bytes, 32 * 1024 * 1024);
+    assert_eq!(
+        JoyRideBudgetConfig::default().max_total_bytes,
+        32 * 1024 * 1024
+    );
 
     let fabric = build_default_fabric("doc-test-secret");
     let shard = fabric
@@ -1908,7 +1937,9 @@ fn test_18_documentation_knowledgebase_wiki_adrs_postmortems_playbooks_integrity
     assert!(adm_spec.is_satisfied_by(&shard));
 
     // Verify PM-004 / KB-02 bounded failure history invariant on PoolCoordinatorDO::report_shard_rate_limit
-    let coord = fabric.router.get_or_create_coordinator("tenant_A", "pool_doc");
+    let coord = fabric
+        .router
+        .get_or_create_coordinator("tenant_A", "pool_doc");
     for i in 0..100 {
         let s = coord
             .report_shard_rate_limit("tenant_A", "shard_doc", 60, &format!("429 #{i}"), false)
@@ -2033,7 +2064,11 @@ fn test_19_joyride_engine_budget_pressure_lru_and_invalidation() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("joyride:hot:1", serde_json::json!({ "k": 1 }), hot_meta).accepted);
+    assert!(
+        engine
+            .set("joyride:hot:1", serde_json::json!({ "k": 1 }), hot_meta)
+            .accepted
+    );
 
     let ws_meta = JoyRideSetMetadata {
         cache_kind: JoyRideCacheKind::WorkspaceIndex,
@@ -2058,7 +2093,11 @@ fn test_19_joyride_engine_budget_pressure_lru_and_invalidation() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("joyride:ws:1", serde_json::json!({ "k": 2 }), ws_meta).accepted);
+    assert!(
+        engine
+            .set("joyride:ws:1", serde_json::json!({ "k": 2 }), ws_meta)
+            .accepted
+    );
 
     // Now insert a third entry that triggers memory budget pressure (> 1000 total)
     let verify_meta = JoyRideSetMetadata {
@@ -2084,7 +2123,15 @@ fn test_19_joyride_engine_budget_pressure_lru_and_invalidation() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("joyride:verify:1", serde_json::json!({ "k": 3 }), verify_meta).accepted);
+    assert!(
+        engine
+            .set(
+                "joyride:verify:1",
+                serde_json::json!({ "k": 3 }),
+                verify_meta
+            )
+            .accepted
+    );
 
     // HotExecution (rank 0) should have been evicted to make room, triggering cleanup handler!
     assert!(cleaned_up.load(Ordering::SeqCst));
@@ -2116,7 +2163,10 @@ fn test_19_joyride_engine_budget_pressure_lru_and_invalidation() {
 
     let explanation = engine.explain("joyride:verify:1", None);
     assert!(explanation.exists);
-    assert_eq!(explanation.validity, galxai::core::joyride::JoyRideValidity::Valid);
+    assert_eq!(
+        explanation.validity,
+        galxai::core::joyride::JoyRideValidity::Valid
+    );
 }
 
 // 20. Reusable Execution: Avoids repeated provider invocation, eliminates network round trips,
@@ -2134,7 +2184,10 @@ fn test_20_execution_reuse_avoids_provider_call_and_attributes_savings() {
             ProviderKind::OpenAI,
             "sk-openai-reuse",
             2,
-            vec![make_evidence("gpt-4o", &[Capability::Reasoning, Capability::Streaming])],
+            vec![make_evidence(
+                "gpt-4o",
+                &[Capability::Reasoning, Capability::Streaming],
+            )],
             HashMap::new(),
         )
         .unwrap();
@@ -2252,11 +2305,13 @@ async fn test_21_token_compression_and_cache_management_http_api() {
     let raw_messages = vec![
         ChatMessage {
             role: "system".to_string(),
-            content: "You are a helpful assistant.   \n\n\n\n   Please respond succinctly.  ".to_string(),
+            content: "You are a helpful assistant.   \n\n\n\n   Please respond succinctly.  "
+                .to_string(),
         },
         ChatMessage {
             role: "user".to_string(),
-            content: "Write a short summary.   \r\n\r\n\r\n   Ensure no trailing spaces.  ".to_string(),
+            content: "Write a short summary.   \r\n\r\n\r\n   Ensure no trailing spaces.  "
+                .to_string(),
         },
     ];
 
@@ -2302,7 +2357,12 @@ async fn test_21_token_compression_and_cache_management_http_api() {
         .unwrap();
     let compress_resp = app.clone().oneshot(compress_req).await.unwrap();
     assert_eq!(compress_resp.status(), StatusCode::OK);
-    let c_body = compress_resp.into_body().collect().await.unwrap().to_bytes();
+    let c_body = compress_resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
     let c_json: serde_json::Value = serde_json::from_slice(&c_body).unwrap();
     assert!(c_json.get("optimized_messages").is_some());
     assert!(c_json.get("metrics").is_some());
@@ -2367,23 +2427,27 @@ fn test_22_canonical_versioned_identity_and_semantic_collision_resistance() {
     // 2. Collision resistance: Different capabilities
     let mut req_diff_caps = req_base.clone();
     req_diff_caps.required_capabilities = vec![Capability::Reasoning];
-    let key_diff_caps = ExecutionIdentityV1::from_submission("tenant_A", &req_diff_caps).compute_cache_key();
+    let key_diff_caps =
+        ExecutionIdentityV1::from_submission("tenant_A", &req_diff_caps).compute_cache_key();
     assert_ne!(key1.key, key_diff_caps.key);
 
     // 3. Collision resistance: Different provider
     let mut req_diff_prov = req_base.clone();
     req_diff_prov.provider = Some(ProviderKind::Anthropic);
-    let key_diff_prov = ExecutionIdentityV1::from_submission("tenant_A", &req_diff_prov).compute_cache_key();
+    let key_diff_prov =
+        ExecutionIdentityV1::from_submission("tenant_A", &req_diff_prov).compute_cache_key();
     assert_ne!(key1.key, key_diff_prov.key);
 
     // 4. Stream transparency: Transport stream flag does not mutate semantic execution identity
     let mut req_diff_stream = req_base.clone();
     req_diff_stream.stream = false;
-    let key_diff_stream = ExecutionIdentityV1::from_submission("tenant_A", &req_diff_stream).compute_cache_key();
+    let key_diff_stream =
+        ExecutionIdentityV1::from_submission("tenant_A", &req_diff_stream).compute_cache_key();
     assert_eq!(key1.key, key_diff_stream.key);
 
     // 5. Collision resistance: Different tenant
-    let key_diff_tenant = ExecutionIdentityV1::from_submission("tenant_B", &req_base).compute_cache_key();
+    let key_diff_tenant =
+        ExecutionIdentityV1::from_submission("tenant_B", &req_base).compute_cache_key();
     assert_ne!(key1.key, key_diff_tenant.key);
     assert!(key1.key.contains("tenant_A"));
     assert!(key_diff_tenant.key.contains("tenant_B"));
@@ -2429,7 +2493,10 @@ fn test_24_single_flight_coalesces_concurrent_identical_requests() {
             ProviderKind::OpenAI,
             "sk-openai-sf",
             4,
-            vec![make_evidence("gpt-4o", &[Capability::Reasoning, Capability::Streaming])],
+            vec![make_evidence(
+                "gpt-4o",
+                &[Capability::Reasoning, Capability::Streaming],
+            )],
             HashMap::new(),
         )
         .unwrap();
@@ -2461,8 +2528,12 @@ fn test_24_single_flight_coalesces_concurrent_identical_requests() {
     };
 
     // Submit Run 1 and Run 2 into queue before processing
-    let sub1 = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
-    let sub2 = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+    let sub1 = fabric
+        .submit_run("tenant_A", None, request.clone())
+        .unwrap();
+    let sub2 = fabric
+        .submit_run("tenant_A", None, request.clone())
+        .unwrap();
     assert_eq!(fabric.queue.len(), 2);
 
     // Process Run 1: Worker executes paid provider inference and populates cache
@@ -2523,13 +2594,23 @@ async fn test_25_strict_tenant_cache_isolation_and_explain_security() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    fabric.joyride.set("joyride:exec:tenant_A:secret_key", serde_json::json!({"secret": "data"}), meta);
+    fabric.joyride.set(
+        "joyride:exec:tenant_A:secret_key",
+        serde_json::json!({"secret": "data"}),
+        meta,
+    );
 
     // Tenant A can retrieve it
-    assert!(fabric.joyride.get_for_tenant("tenant_A", "joyride:exec:tenant_A:secret_key", None).is_some());
+    assert!(fabric
+        .joyride
+        .get_for_tenant("tenant_A", "joyride:exec:tenant_A:secret_key", None)
+        .is_some());
 
     // Tenant B attempting to retrieve Tenant A's entry is strictly DENIED
-    assert!(fabric.joyride.get_for_tenant("tenant_B", "joyride:exec:tenant_A:secret_key", None).is_none());
+    assert!(fabric
+        .joyride
+        .get_for_tenant("tenant_B", "joyride:exec:tenant_A:secret_key", None)
+        .is_none());
     let stats = fabric.joyride.stats();
     assert_eq!(stats.cross_tenant_access_denied_count, 1);
 
@@ -2552,16 +2633,18 @@ async fn test_25_strict_tenant_cache_isolation_and_explain_security() {
 // 26. Per-Tier Budget Pressure Eviction and Active TTL Sweep
 #[test]
 fn test_26_per_tier_budget_enforcement_and_active_ttl_sweep() {
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
+        JoyRideSafetyClassification, JoyRideSetMetadata,
+    };
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use galxai::core::joyride::{
-        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability,
-        JoyRideEngine, JoyRideSafetyClassification, JoyRideSetMetadata,
-    };
 
     // Budget with 500 bytes for HotExecution, 10_000 max total
     let mut budget = JoyRideBudgetConfig::default();
-    budget.per_kind_budget_bytes.insert(JoyRideCacheKind::HotExecution, 500);
+    budget
+        .per_kind_budget_bytes
+        .insert(JoyRideCacheKind::HotExecution, 500);
     budget.max_total_bytes = 10_000;
     let engine = JoyRideEngine::new(budget);
 
@@ -2593,14 +2676,22 @@ fn test_26_per_tier_budget_enforcement_and_active_ttl_sweep() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("hot:1", serde_json::json!({"n": 1}), meta1.clone()).accepted);
+    assert!(
+        engine
+            .set("hot:1", serde_json::json!({"n": 1}), meta1.clone())
+            .accepted
+    );
 
     // Second HotExecution entry (300 bytes) -> 300 + 300 = 600 > kind_budget(500)
     // Even though total (600) is far below max_total_bytes (10_000), per-tier budget MUST evict hot:1!
     let mut meta2 = meta1.clone();
     meta2.fingerprint = "fp2".to_string();
     meta2.cleanup_handler = None;
-    assert!(engine.set("hot:2", serde_json::json!({"n": 2}), meta2).accepted);
+    assert!(
+        engine
+            .set("hot:2", serde_json::json!({"n": 2}), meta2)
+            .accepted
+    );
 
     // hot:1 must be evicted by per-tier pressure, triggering cleanup handler!
     assert!(cleaned_up.load(Ordering::SeqCst));
@@ -2612,7 +2703,11 @@ fn test_26_per_tier_budget_enforcement_and_active_ttl_sweep() {
     meta_ttl.ttl_ms = 1;
     meta_ttl.fingerprint = "fp_ttl".to_string();
     meta_ttl.cleanup_handler = None;
-    assert!(engine.set("hot:ttl", serde_json::json!({"n": 3}), meta_ttl).accepted);
+    assert!(
+        engine
+            .set("hot:ttl", serde_json::json!({"n": 3}), meta_ttl)
+            .accepted
+    );
 
     std::thread::sleep(std::time::Duration::from_millis(5));
     let swept = engine.sweep_expired();
@@ -2642,7 +2737,9 @@ fn test_27_content_addressable_storage_deduplication_and_integrity_verification(
     assert_eq!(retrieved, payload);
 
     // 4. Integrity verification failure: corrupt the stored bytes
-    fabric.r2.put_bytes(&key1, b"Tampered malicious payload".to_vec());
+    fabric
+        .r2
+        .put_bytes(&key1, b"Tampered malicious payload".to_vec());
     let tamper_result = fabric.r2.get_cas_blob("tenant_A", &hash1);
     assert!(tamper_result.is_err());
     match tamper_result {
@@ -2678,12 +2775,16 @@ fn test_28_side_effecting_tool_calls_bypass_reuse() {
         "tool": "modify_database_record",
         "parameters": { "id": 42 }
     }));
-    assert!(!ExecutionIdentityV1::is_result_safe_for_reuse(&mutating_result));
+    assert!(!ExecutionIdentityV1::is_result_safe_for_reuse(
+        &mutating_result
+    ));
 
     // Empty output is not safe for reuse
     let mut empty_result = pure_result.clone();
     empty_result.output_text = "   ".to_string();
-    assert!(!ExecutionIdentityV1::is_result_safe_for_reuse(&empty_result));
+    assert!(!ExecutionIdentityV1::is_result_safe_for_reuse(
+        &empty_result
+    ));
 }
 
 // 29. Cache Benchmarking & Disposable Infrastructure Resilience
@@ -2734,7 +2835,9 @@ fn test_29_cache_benchmarks_and_resilience_under_adversarial_pressure() {
     };
 
     // Cold miss submission + worker execution
-    let sub = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+    let sub = fabric
+        .submit_run("tenant_A", None, request.clone())
+        .unwrap();
     assert_eq!(sub.run_status, RunStatus::Dispatched);
     let _ = fabric.process_next_queue_item().unwrap().unwrap();
 
@@ -2742,19 +2845,26 @@ fn test_29_cache_benchmarks_and_resilience_under_adversarial_pressure() {
     let start = Instant::now();
     let iterations = 100;
     for _ in 0..iterations {
-        let hit = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+        let hit = fabric
+            .submit_run("tenant_A", None, request.clone())
+            .unwrap();
         assert_eq!(hit.run_status, RunStatus::Succeeded);
     }
     let total_duration = start.elapsed();
     let avg_latency_us = total_duration.as_micros() / iterations;
-    assert!(avg_latency_us < 2000, "Cache hit avg latency was {avg_latency_us}us");
+    assert!(
+        avg_latency_us < 2000,
+        "Cache hit avg latency was {avg_latency_us}us"
+    );
 
     // Disposable Cache Resilience: losing cache entirely never destabilizes system
     fabric.joyride.clear();
     assert_eq!(fabric.joyride.stats().entry_count, 0);
 
     // Submission after cache wipe transparently routes and executes without failure!
-    let recovery_sub = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+    let recovery_sub = fabric
+        .submit_run("tenant_A", None, request.clone())
+        .unwrap();
     assert_eq!(recovery_sub.run_status, RunStatus::Dispatched);
     let recovered_run = fabric.process_next_queue_item().unwrap().unwrap();
     assert_eq!(recovered_run.status, RunStatus::Succeeded);
@@ -2763,11 +2873,11 @@ fn test_29_cache_benchmarks_and_resilience_under_adversarial_pressure() {
 // 30. Concurrent Single-Flight Coordination & Zero Duplicate Leader Invariant
 #[test]
 fn test_30_concurrent_single_flight_coordination_and_zero_duplicate_leader() {
+    use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier};
     use std::thread;
     use std::time::Duration;
-    use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
 
     let coordinator = Arc::new(SingleFlightCoordinator::new());
     let thread_count = 10;
@@ -2797,7 +2907,12 @@ fn test_30_concurrent_single_flight_coordination_and_zero_duplicate_leader() {
 
         handles.push(thread::spawn(move || {
             b.wait(); // Release all threads at the exact same instant
-            match coord.enter_or_wait("tenant_A", "identical_key_42", &format!("run_{i}"), Duration::from_secs(5)) {
+            match coord.enter_or_wait(
+                "tenant_A",
+                "identical_key_42",
+                &format!("run_{i}"),
+                Duration::from_secs(5),
+            ) {
                 FlightJoinResult::Leader(mut guard) => {
                     leaders.fetch_add(1, Ordering::SeqCst);
                     // Simulate provider execution delay while holding flight open
@@ -2822,19 +2937,23 @@ fn test_30_concurrent_single_flight_coordination_and_zero_duplicate_leader() {
 
     // Atomic leader invariant: EXACTLY 1 thread became leader, all other 9 threads coalesced
     assert_eq!(leader_count.load(Ordering::SeqCst), 1);
-    assert_eq!(waiter_success_count.load(Ordering::SeqCst), thread_count - 1);
+    assert_eq!(
+        waiter_success_count.load(Ordering::SeqCst),
+        thread_count - 1
+    );
     assert_eq!(coordinator.active_flights_count(), 0);
 }
 
 // 31. Single-Flight Provider Timeout Failure Propagation (No Blind Retry)
 #[test]
 fn test_31_single_flight_timeout_failure_marks_unknown_without_blind_retry() {
-    use std::time::Duration;
     use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+    use std::time::Duration;
 
     // 1. Direct SingleFlightCoordinator failure propagation verification
     let coord = SingleFlightCoordinator::new();
-    let join_leader = coord.enter_or_wait("tenant_A", "key_timeout", "run_1", Duration::from_secs(5));
+    let join_leader =
+        coord.enter_or_wait("tenant_A", "key_timeout", "run_1", Duration::from_secs(5));
     let mut leader_guard = match join_leader {
         FlightJoinResult::Leader(g) => g,
         _ => panic!("Expected leader"),
@@ -2865,7 +2984,10 @@ fn test_31_single_flight_timeout_failure_marks_unknown_without_blind_retry() {
         FlightJoinResult::BypassOrFailed(Some(FabricError::ProviderError { timeout, .. })) => {
             assert!(timeout, "Expected timeout failure propagated to waiter");
         }
-        other => panic!("Expected BypassOrFailed with ProviderError timeout, got {:?}", std::mem::discriminant(&other)),
+        other => panic!(
+            "Expected BypassOrFailed with ProviderError timeout, got {:?}",
+            std::mem::discriminant(&other)
+        ),
     }
 
     // 2. End-to-end fabric execution authority: provider timeout marks UNKNOWN and releases lease
@@ -2924,7 +3046,10 @@ fn test_31_single_flight_timeout_failure_marks_unknown_without_blind_retry() {
     assert!(res1.is_err());
 
     // Verify run 1 transitioned to Unknown and lease was released
-    let r1 = fabric.ledger.get_run_for_tenant("tenant_A", &sub1.run_id).unwrap();
+    let r1 = fabric
+        .ledger
+        .get_run_for_tenant("tenant_A", &sub1.run_id)
+        .unwrap();
     assert_eq!(r1.status, RunStatus::Unknown);
     assert_eq!(pool_coord.active_lease_count(), 0);
 }
@@ -2932,12 +3057,12 @@ fn test_31_single_flight_timeout_failure_marks_unknown_without_blind_retry() {
 // 32. Per-Task Memory Budget Enforcement & Stale-First Eviction Priority
 #[test]
 fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
+        JoyRideInvalidationReason, JoyRideSafetyClassification, JoyRideSetMetadata,
+    };
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use galxai::core::joyride::{
-        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability,
-        JoyRideEngine, JoyRideInvalidationReason, JoyRideSafetyClassification, JoyRideSetMetadata,
-    };
 
     // Configure budget: 1000 bytes max per task, 300 max artifact, 2000 max total bytes
     let budget = JoyRideBudgetConfig {
@@ -2972,7 +3097,11 @@ fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    let res = engine.set("sc:over", serde_json::json!({}), meta_oversized_artifact.clone());
+    let res = engine.set(
+        "sc:over",
+        serde_json::json!({}),
+        meta_oversized_artifact.clone(),
+    );
     assert!(!res.accepted);
     assert_eq!(res.reason, "rejected_oversized_artifact");
 
@@ -3005,7 +3134,11 @@ fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("task:a1", serde_json::json!({}), meta_a1).accepted);
+    assert!(
+        engine
+            .set("task:a1", serde_json::json!({}), meta_a1)
+            .accepted
+    );
 
     // Insert 600 bytes for tenant_B (succeeds independently)
     let meta_b1 = JoyRideSetMetadata {
@@ -3031,7 +3164,11 @@ fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("task:b1", serde_json::json!({}), meta_b1).accepted);
+    assert!(
+        engine
+            .set("task:b1", serde_json::json!({}), meta_b1)
+            .accepted
+    );
 
     // Insert another 600 bytes for tenant_A -> 600 + 600 = 1200 > max_per_task_bytes (1000)
     // Must evict task:a1 to make room, while task:b1 remains untouched!
@@ -3040,12 +3177,22 @@ fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
     meta_a2.estimated_bytes = Some(600);
     meta_a2.fingerprint = "fp_a2".to_string();
     meta_a2.owner_task_id = "tenant_A".to_string();
-    assert!(engine.set("task:a2", serde_json::json!({}), meta_a2).accepted);
+    assert!(
+        engine
+            .set("task:a2", serde_json::json!({}), meta_a2)
+            .accepted
+    );
 
-    assert!(cleaned_a1.load(Ordering::SeqCst), "task:a1 must be evicted under tenant_A task pressure");
+    assert!(
+        cleaned_a1.load(Ordering::SeqCst),
+        "task:a1 must be evicted under tenant_A task pressure"
+    );
     assert!(engine.get("task:a1", None).is_none());
     assert!(engine.get("task:a2", None).is_some());
-    assert!(engine.get("task:b1", None).is_some(), "tenant_B entries must remain untouched");
+    assert!(
+        engine.get("task:b1", None).is_some(),
+        "tenant_B entries must remain untouched"
+    );
 
     // 3. Stale-first eviction priority:
     // WorkspaceIndex (eviction rank 4) marked stale vs HotExecution (rank 0, valid)
@@ -3072,7 +3219,11 @@ fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("ws:stale", serde_json::json!({}), meta_ws).accepted);
+    assert!(
+        engine
+            .set("ws:stale", serde_json::json!({}), meta_ws)
+            .accepted
+    );
     engine.mark_stale("ws:stale", JoyRideInvalidationReason::ManualStaleMark);
 
     let meta_hot = JoyRideSetMetadata {
@@ -3098,7 +3249,11 @@ fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("hot:valid", serde_json::json!({}), meta_hot).accepted);
+    assert!(
+        engine
+            .set("hot:valid", serde_json::json!({}), meta_hot)
+            .accepted
+    );
 
     // Stale WorkspaceIndex must be evicted first under memory pressure
     assert!(engine.get("ws:stale", None).is_none());
@@ -3108,12 +3263,12 @@ fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
 // 33. Key Replacement Invokes Cleanup Handler & Updates Accounting
 #[test]
 fn test_33_key_replacement_invokes_cleanup_handler_and_updates_accounting() {
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
+        JoyRideSafetyClassification, JoyRideSetMetadata,
+    };
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use galxai::core::joyride::{
-        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability,
-        JoyRideEngine, JoyRideSafetyClassification, JoyRideSetMetadata,
-    };
 
     let engine = JoyRideEngine::new(JoyRideBudgetConfig::default());
     let cleaned_old = Arc::new(AtomicBool::new(false));
@@ -3144,7 +3299,11 @@ fn test_33_key_replacement_invokes_cleanup_handler_and_updates_accounting() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("key_replace_test", serde_json::json!({"ver": 1}), meta_v1).accepted);
+    assert!(
+        engine
+            .set("key_replace_test", serde_json::json!({"ver": 1}), meta_v1)
+            .accepted
+    );
     assert!(!cleaned_old.load(Ordering::SeqCst));
 
     // Replace the existing key with version 2
@@ -3171,10 +3330,17 @@ fn test_33_key_replacement_invokes_cleanup_handler_and_updates_accounting() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    assert!(engine.set("key_replace_test", serde_json::json!({"ver": 2}), meta_v2).accepted);
+    assert!(
+        engine
+            .set("key_replace_test", serde_json::json!({"ver": 2}), meta_v2)
+            .accepted
+    );
 
     // Old entry's cleanup handler MUST have been called!
-    assert!(cleaned_old.load(Ordering::SeqCst), "Replacing an existing key must invoke old entry's cleanup handler");
+    assert!(
+        cleaned_old.load(Ordering::SeqCst),
+        "Replacing an existing key must invoke old entry's cleanup handler"
+    );
 
     // Value must be updated to version 2
     let val = engine.get("key_replace_test", None).unwrap();
@@ -3188,8 +3354,8 @@ fn test_33_key_replacement_invokes_cleanup_handler_and_updates_accounting() {
 #[test]
 fn test_34_secret_detection_precision_and_false_positive_elimination() {
     use galxai::core::joyride::{
-        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability,
-        JoyRideEngine, JoyRideSafetyClassification, JoyRideSetMetadata,
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
+        JoyRideSafetyClassification, JoyRideSetMetadata,
     };
 
     let engine = JoyRideEngine::new(JoyRideBudgetConfig::default());
@@ -3220,29 +3386,63 @@ fn test_34_secret_detection_precision_and_false_positive_elimination() {
 
     // Words containing "sk-" (task-, disk-, risk-, flask-) must NOT be rejected!
     let legitimate_payloads = [
-        ("key_task_1", serde_json::json!({"task-id": "task-42", "description": "Run task-based job"})),
-        ("key_risk_mgmt", serde_json::json!({"analysis": "Perform risk-assessment and risk-adjusted pricing"})),
-        ("key_disk_io", serde_json::json!({"metric": "disk-usage on /dev/disk-1"})),
-        ("key_flask_api", serde_json::json!({"framework": "flask-app deployed on k8s"})),
+        (
+            "key_task_1",
+            serde_json::json!({"task-id": "task-42", "description": "Run task-based job"}),
+        ),
+        (
+            "key_risk_mgmt",
+            serde_json::json!({"analysis": "Perform risk-assessment and risk-adjusted pricing"}),
+        ),
+        (
+            "key_disk_io",
+            serde_json::json!({"metric": "disk-usage on /dev/disk-1"}),
+        ),
+        (
+            "key_flask_api",
+            serde_json::json!({"framework": "flask-app deployed on k8s"}),
+        ),
     ];
 
     for (k, val) in &legitimate_payloads {
         let res = engine.set(k, val.clone(), make_meta("tenant_A"));
-        assert!(res.accepted, "Legitimate payload with key '{k}' must be accepted, got: {}", res.reason);
+        assert!(
+            res.accepted,
+            "Legitimate payload with key '{k}' must be accepted, got: {}",
+            res.reason
+        );
     }
 
     // Authentic secret tokens MUST be rejected
     let secret_payloads = [
-        ("key_sk_proj", serde_json::json!({"api_key": "sk-proj-abc123456789012345"})),
-        ("key_sk_ant", serde_json::json!({"anthropic_key": "sk-ant-api03-abcdef1234567890"})),
-        ("key_ghp", serde_json::json!({"github_token": "ghp_1234567890abcdef1234567890abcdef"})),
-        ("key_bearer", serde_json::json!({"auth": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"})),
-        ("key_openai_raw", serde_json::json!({"token": "sk-1234567890abcdef1234567890abcdef"})),
+        (
+            "key_sk_proj",
+            serde_json::json!({"api_key": "sk-proj-abc123456789012345"}),
+        ),
+        (
+            "key_sk_ant",
+            serde_json::json!({"anthropic_key": "sk-ant-api03-abcdef1234567890"}),
+        ),
+        (
+            "key_ghp",
+            serde_json::json!({"github_token": "ghp_1234567890abcdef1234567890abcdef"}),
+        ),
+        (
+            "key_bearer",
+            serde_json::json!({"auth": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"}),
+        ),
+        (
+            "key_openai_raw",
+            serde_json::json!({"token": "sk-1234567890abcdef1234567890abcdef"}),
+        ),
     ];
 
     for (k, val) in &secret_payloads {
         let res = engine.set(k, val.clone(), make_meta("tenant_A"));
-        assert!(!res.accepted, "Secret payload with key '{k}' must be rejected");
+        assert!(
+            !res.accepted,
+            "Secret payload with key '{k}' must be rejected"
+        );
         assert_eq!(res.reason, "rejected_secrets");
     }
 
@@ -3342,7 +3542,10 @@ fn test_36_reused_and_coalesced_runs_complete_event_stream_integrity() {
             ProviderKind::OpenAI,
             "sk-key-events",
             4,
-            vec![make_evidence("gpt-4o", &[Capability::Reasoning, Capability::Streaming])],
+            vec![make_evidence(
+                "gpt-4o",
+                &[Capability::Reasoning, Capability::Streaming],
+            )],
             HashMap::new(),
         )
         .unwrap();
@@ -3374,27 +3577,45 @@ fn test_36_reused_and_coalesced_runs_complete_event_stream_integrity() {
     };
 
     // 1. First run executes normally
-    let sub1 = fabric.submit_run("tenant_A", None, submission_req.clone()).unwrap();
+    let sub1 = fabric
+        .submit_run("tenant_A", None, submission_req.clone())
+        .unwrap();
     let run1 = fabric.process_next_queue_item().unwrap().unwrap();
     assert_eq!(run1.status, RunStatus::Succeeded);
 
-    let events1 = fabric.replay_events("tenant_A", &sub1.run_id, None).unwrap();
-    assert!(events1.len() >= 3, "Expected at least started, delta, completed");
+    let events1 = fabric
+        .replay_events("tenant_A", &sub1.run_id, None)
+        .unwrap();
+    assert!(
+        events1.len() >= 3,
+        "Expected at least started, delta, completed"
+    );
     assert_eq!(events1[0].event, "run.started");
     assert_eq!(events1[1].event, "response.delta");
     assert_eq!(events1.last().unwrap().event, "run.completed");
 
     // 2. Second run is submitted and hits the in-process JoyRide cache in submit_run!
-    let sub2 = fabric.submit_run("tenant_A", None, submission_req.clone()).unwrap();
+    let sub2 = fabric
+        .submit_run("tenant_A", None, submission_req.clone())
+        .unwrap();
     // Cache hit delivers terminal Succeeded outcome immediately!
     assert_eq!(sub2.run_status, RunStatus::Succeeded);
 
     // Verify event replay from R2 for the cache-reused run: MUST have started, delta, and completed!
-    let events2 = fabric.replay_events("tenant_A", &sub2.run_id, None).unwrap();
-    assert_eq!(events2.len(), 3, "Cache-reused run must have started, delta, and completed events");
+    let events2 = fabric
+        .replay_events("tenant_A", &sub2.run_id, None)
+        .unwrap();
+    assert_eq!(
+        events2.len(),
+        3,
+        "Cache-reused run must have started, delta, and completed events"
+    );
     assert_eq!(events2[0].event, "run.started");
     assert_eq!(events2[1].event, "response.delta");
-    assert!(events2[1].data["text"].as_str().unwrap().contains("Normalized response to:"));
+    assert!(events2[1].data["text"]
+        .as_str()
+        .unwrap()
+        .contains("Normalized response to:"));
     assert_eq!(events2[2].event, "run.completed");
     assert_eq!(events2[2].data["reused_from_cache"], true);
 
@@ -3478,7 +3699,10 @@ fn test_38_automatic_pre_execution_token_compression_and_efficiency_attribution(
             ProviderKind::OpenAI,
             "sk-key-comp",
             4,
-            vec![make_evidence("gpt-4o", &[Capability::Reasoning, Capability::ToolsAndCode])],
+            vec![make_evidence(
+                "gpt-4o",
+                &[Capability::Reasoning, Capability::ToolsAndCode],
+            )],
             HashMap::new(),
         )
         .unwrap();
@@ -3499,26 +3723,34 @@ fn test_38_automatic_pre_execution_token_compression_and_efficiency_attribution(
 
     // Submit a run with redundant whitespace outside code block, but exact code block indentation
     let bloated_content = "Please analyze this function:   \n\n\n\n```python\n    def calculate_total(a, b):\n        # 4 spaces indentation must be preserved\n        return a + b\n```\n\n\n   Thank you!   ";
-    let sub = fabric.submit_run(
-        "tenant_A",
-        None,
-        RunSubmissionRequest {
-            model: "gpt-4o".to_string(),
-            provider: Some(ProviderKind::OpenAI),
-            pool_id: None,
-            required_capabilities: vec![Capability::Reasoning],
-            input: vec![ChatMessage {
-                role: "user".to_string(),
-                content: bloated_content.to_string(),
-            }],
-            stream: true,
-        },
-    ).unwrap();
+    let sub = fabric
+        .submit_run(
+            "tenant_A",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![Capability::Reasoning],
+                input: vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: bloated_content.to_string(),
+                }],
+                stream: true,
+            },
+        )
+        .unwrap();
 
     // Verify efficiency metrics recorded compression reduction
     let metrics = fabric.efficiency_metrics();
-    assert!(metrics.bytes_reduced_compression > 0, "Expected bytes_reduced_compression to be attributed");
-    assert!(metrics.tokens_estimated_saved > 0, "Expected tokens_estimated_saved to be attributed");
+    assert!(
+        metrics.bytes_reduced_compression > 0,
+        "Expected bytes_reduced_compression to be attributed"
+    );
+    assert!(
+        metrics.tokens_estimated_saved > 0,
+        "Expected tokens_estimated_saved to be attributed"
+    );
 
     // Execute run
     let settled = fabric.process_next_queue_item().unwrap().unwrap();
@@ -3527,33 +3759,48 @@ fn test_38_automatic_pre_execution_token_compression_and_efficiency_attribution(
     // Verify stored input in R2 has preserved code block indentation verbatim
     let stored_input = fabric.r2.load_input("tenant_A", &sub.run_id).unwrap();
     let stored_text = &stored_input[0].content;
-    assert!(stored_text.contains("    def calculate_total(a, b):"), "Code indentation must be verbatim");
+    assert!(
+        stored_text.contains("    def calculate_total(a, b):"),
+        "Code indentation must be verbatim"
+    );
     assert!(stored_text.contains("        # 4 spaces indentation must be preserved"));
-    assert!(!stored_text.contains("   \n\n\n\n"), "Redundant blank lines outside code block must be cleaned");
+    assert!(
+        !stored_text.contains("   \n\n\n\n"),
+        "Redundant blank lines outside code block must be cleaned"
+    );
 
     // Semantic reuse check: Submit identical request but with slightly different whitespace outside code block
     let slightly_different_whitespace = "Please analyze this function: \n\n```python\n    def calculate_total(a, b):\n        # 4 spaces indentation must be preserved\n        return a + b\n```\n\nThank you!";
-    let sub2 = fabric.submit_run(
-        "tenant_A",
-        None,
-        RunSubmissionRequest {
-            model: "gpt-4o".to_string(),
-            provider: Some(ProviderKind::OpenAI),
-            pool_id: None,
-            required_capabilities: vec![Capability::Reasoning],
-            input: vec![ChatMessage {
-                role: "user".to_string(),
-                content: slightly_different_whitespace.to_string(),
-            }],
-            stream: true,
-        },
-    ).unwrap();
+    let sub2 = fabric
+        .submit_run(
+            "tenant_A",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![Capability::Reasoning],
+                input: vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: slightly_different_whitespace.to_string(),
+                }],
+                stream: true,
+            },
+        )
+        .unwrap();
 
     // Because normalized text is identical, JoyRide execution cache hits!
-    assert_eq!(sub2.run_status, RunStatus::Succeeded, "Normalized request must hit execution cache");
+    assert_eq!(
+        sub2.run_status,
+        RunStatus::Succeeded,
+        "Normalized request must hit execution cache"
+    );
 
     let post_metrics = fabric.efficiency_metrics();
-    assert!(post_metrics.operations_avoided >= 1, "Cache reuse operation avoided must be incremented");
+    assert!(
+        post_metrics.operations_avoided >= 1,
+        "Cache reuse operation avoided must be incremented"
+    );
 }
 
 // 39. End-to-End Concurrent Single-Flight Tool-Call Bypass & Independent Execution Under Pool Limits
@@ -3570,7 +3817,10 @@ fn test_39_concurrent_single_flight_tool_call_bypass_under_pool_limits() {
             ProviderKind::OpenAI,
             "sk-tool-concurrent",
             2,
-            vec![make_evidence("gpt-4o", &[Capability::Reasoning, Capability::ToolsAndCode])],
+            vec![make_evidence(
+                "gpt-4o",
+                &[Capability::Reasoning, Capability::ToolsAndCode],
+            )],
             HashMap::new(),
         )
         .unwrap();
@@ -3611,20 +3861,24 @@ fn test_39_concurrent_single_flight_tool_call_bypass_under_pool_limits() {
     };
 
     // 1. Submit Run 1 and Run 2 into queue (occupies both pool reservation slots)
-    let sub1 = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
-    let sub2 = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+    let sub1 = fabric
+        .submit_run("tenant_A", None, request.clone())
+        .unwrap();
+    let sub2 = fabric
+        .submit_run("tenant_A", None, request.clone())
+        .unwrap();
     assert_eq!(fabric.queue.len(), 2);
     assert_eq!(pool.active_lease_count(), 2);
 
     // 2. 3rd concurrent submission while capacity is exhausted must fail with NoAvailableCapacity
-    let err3 = fabric.submit_run("tenant_A", None, request.clone()).unwrap_err();
+    let err3 = fabric
+        .submit_run("tenant_A", None, request.clone())
+        .unwrap_err();
     assert!(matches!(err3, FabricError::NoAvailableCapacity { .. }));
 
     // 3. Concurrently process Run 1 and Run 2
     let fabric_clone = fabric.clone();
-    let h1 = std::thread::spawn(move || {
-        fabric_clone.process_next_queue_item().unwrap().unwrap()
-    });
+    let h1 = std::thread::spawn(move || fabric_clone.process_next_queue_item().unwrap().unwrap());
 
     let fabric_clone2 = fabric.clone();
     let h2 = std::thread::spawn(move || {
@@ -3647,13 +3901,21 @@ fn test_39_concurrent_single_flight_tool_call_bypass_under_pool_limits() {
     assert_eq!(result2.tool_calls.len(), 1);
 
     // 5. Events must contain response.tool_call
-    let events1 = fabric.replay_events("tenant_A", &sub1.run_id, None).unwrap();
+    let events1 = fabric
+        .replay_events("tenant_A", &sub1.run_id, None)
+        .unwrap();
     assert!(events1.iter().any(|e| e.event == "response.tool_call"));
 
     // 6. Because result contained tool calls, it was NOT cached in JoyRide (fail-closed)
     let metrics = fabric.efficiency_metrics();
-    assert_eq!(metrics.operations_avoided, 0, "Tool calls must not be reused");
-    assert_eq!(metrics.operations_executed, 2, "Both runs must execute independently");
+    assert_eq!(
+        metrics.operations_avoided, 0,
+        "Tool calls must not be reused"
+    );
+    assert_eq!(
+        metrics.operations_executed, 2,
+        "Both runs must execute independently"
+    );
 
     // 7. Pool leases must be fully released back to 0
     assert_eq!(pool.active_lease_count(), 0);
@@ -3753,13 +4015,18 @@ async fn test_40_cas_http_gateway_integrity_validation_and_bad_request_rejection
 // 41. Single-Flight Dropped Leader Failover Resilience & Stale Eviction Awakening
 #[test]
 fn test_41_single_flight_dropped_leader_failover_and_stale_eviction() {
-    use std::time::Duration;
     use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+    use std::time::Duration;
 
     let coordinator = SingleFlightCoordinator::new();
 
     // 1. Leader enters flight
-    let join1 = coordinator.enter_or_wait("tenant_A", "key_dropped_leader", "run_lead", Duration::from_secs(5));
+    let join1 = coordinator.enter_or_wait(
+        "tenant_A",
+        "key_dropped_leader",
+        "run_lead",
+        Duration::from_secs(5),
+    );
     let leader_guard = match join1 {
         FlightJoinResult::Leader(g) => g,
         _ => panic!("Expected leader"),
@@ -3768,11 +4035,19 @@ fn test_41_single_flight_dropped_leader_failover_and_stale_eviction() {
     // 2. Waiter enters concurrently
     let coord_clone = coordinator.clone();
     let waiter_handle = std::thread::spawn(move || {
-        coord_clone.enter_or_wait("tenant_A", "key_dropped_leader", "run_waiter", Duration::from_secs(5))
+        coord_clone.enter_or_wait(
+            "tenant_A",
+            "key_dropped_leader",
+            "run_waiter",
+            Duration::from_secs(5),
+        )
     });
 
     std::thread::sleep(Duration::from_millis(30));
-    assert_eq!(coordinator.waiters_count("tenant_A", "key_dropped_leader"), 1);
+    assert_eq!(
+        coordinator.waiters_count("tenant_A", "key_dropped_leader"),
+        1
+    );
 
     // 3. Leader drops unexpectedly (e.g. panic or cancellation) without calling complete or fail
     drop(leader_guard);
@@ -3783,7 +4058,10 @@ fn test_41_single_flight_dropped_leader_failover_and_stale_eviction() {
         FlightJoinResult::BypassOrFailed(None) => {
             // Expected: waiter is cleanly signaled to bypass and execute independently!
         }
-        other => panic!("Expected BypassOrFailed(None) on leader drop, got: {:?}", std::mem::discriminant(&other)),
+        other => panic!(
+            "Expected BypassOrFailed(None) on leader drop, got: {:?}",
+            std::mem::discriminant(&other)
+        ),
     }
 
     // 5. Active flight is cleaned up
@@ -3835,7 +4113,9 @@ fn test_42_reconciled_unknown_run_admitted_to_joyride_cache_and_empty_prompt_rej
         }],
         stream: false,
     };
-    let empty_err = fabric.submit_run("tenant_A", None, empty_prompt_req).unwrap_err();
+    let empty_err = fabric
+        .submit_run("tenant_A", None, empty_prompt_req)
+        .unwrap_err();
     assert!(matches!(empty_err, FabricError::BadRequest(_)));
 
     // 2. Submit valid request and trigger provider timeout to transition run to UNKNOWN
@@ -3858,11 +4138,19 @@ fn test_42_reconciled_unknown_run_admitted_to_joyride_cache_and_empty_prompt_rej
         stream: false,
     };
 
-    let sub1 = fabric.submit_run("tenant_A", None, valid_req.clone()).unwrap();
+    let sub1 = fabric
+        .submit_run("tenant_A", None, valid_req.clone())
+        .unwrap();
     let exec_err = fabric.process_next_queue_item().unwrap_err();
-    assert!(matches!(exec_err, FabricError::ProviderError { timeout: true, .. }));
+    assert!(matches!(
+        exec_err,
+        FabricError::ProviderError { timeout: true, .. }
+    ));
 
-    let unknown_run = fabric.ledger.get_run_for_tenant("tenant_A", &sub1.run_id).unwrap();
+    let unknown_run = fabric
+        .ledger
+        .get_run_for_tenant("tenant_A", &sub1.run_id)
+        .unwrap();
     assert_eq!(unknown_run.status, RunStatus::Unknown);
 
     // 3. Reconcile the UNKNOWN run with recovered provider result
@@ -3882,7 +4170,9 @@ fn test_42_reconciled_unknown_run_admitted_to_joyride_cache_and_empty_prompt_rej
         completed_at: Utc::now(),
     };
 
-    let reconciled = fabric.reconcile_unknown_run("tenant_A", &sub1.run_id, Some(recovered)).unwrap();
+    let reconciled = fabric
+        .reconcile_unknown_run("tenant_A", &sub1.run_id, Some(recovered))
+        .unwrap();
     assert_eq!(reconciled.status, RunStatus::Succeeded);
 
     // Clear the timeout fault so provider is healthy
@@ -3890,19 +4180,32 @@ fn test_42_reconciled_unknown_run_admitted_to_joyride_cache_and_empty_prompt_rej
 
     // 4. Submit identical request again: MUST hit JoyRide execution cache admitted during reconciliation!
     let sub2 = fabric.submit_run("tenant_A", None, valid_req).unwrap();
-    assert_eq!(sub2.run_status, RunStatus::Succeeded, "Reconciled execution result must hit cache");
-    assert!(fabric.queue.is_empty(), "Cache hit must avoid worker queueing");
+    assert_eq!(
+        sub2.run_status,
+        RunStatus::Succeeded,
+        "Reconciled execution result must hit cache"
+    );
+    assert!(
+        fabric.queue.is_empty(),
+        "Cache hit must avoid worker queueing"
+    );
 
     let metrics = fabric.efficiency_metrics();
-    assert!(metrics.operations_avoided >= 1, "Cache hit must record operation avoided");
-    assert!(metrics.tokens_saved >= 45, "Cache hit must record tokens saved");
+    assert!(
+        metrics.operations_avoided >= 1,
+        "Cache hit must record operation avoided"
+    );
+    assert!(
+        metrics.tokens_saved >= 45,
+        "Cache hit must record tokens saved"
+    );
 }
 
 // 43. Single-Flight Obsolete Leader Replacement & Late Completion Race Resilience
 #[test]
 fn test_43_single_flight_obsolete_leader_replacement_and_late_completion_race() {
-    use std::time::Duration;
     use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+    use std::time::Duration;
 
     let coordinator = SingleFlightCoordinator::new();
 
@@ -3967,7 +4270,10 @@ fn test_43_single_flight_obsolete_leader_replacement_and_late_completion_race() 
     });
     std::thread::sleep(Duration::from_millis(15));
     assert_eq!(coordinator.waiters_count("tenant_A", "key_competing"), 1);
-    assert_eq!(coordinator.in_flight_leader("tenant_A", "key_competing"), Some("run_leader_2".to_string()));
+    assert_eq!(
+        coordinator.in_flight_leader("tenant_A", "key_competing"),
+        Some("run_leader_2".to_string())
+    );
 
     // 6. Obsolete Leader 1 now completes late!
     let dummy_res_1 = NormalizedResult {
@@ -3984,7 +4290,10 @@ fn test_43_single_flight_obsolete_leader_replacement_and_late_completion_race() 
     guard1.complete(&dummy_res_1);
 
     // CRITICAL: Leader 1's late completion MUST NOT remove Leader 2 from flights or complete Waiter 2!
-    assert_eq!(coordinator.in_flight_leader("tenant_A", "key_competing"), Some("run_leader_2".to_string()));
+    assert_eq!(
+        coordinator.in_flight_leader("tenant_A", "key_competing"),
+        Some("run_leader_2".to_string())
+    );
     assert_eq!(coordinator.waiters_count("tenant_A", "key_competing"), 1);
 
     // 7. Leader 2 completes successfully with its authoritative result
@@ -4016,13 +4325,18 @@ fn test_43_single_flight_obsolete_leader_replacement_and_late_completion_race() 
 // 44. Single-Flight Coordinator Shutdown & Condvar Absolute Deadlines
 #[test]
 fn test_44_single_flight_coordinator_shutdown_and_condvar_absolute_deadlines() {
-    use std::time::Duration;
     use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+    use std::time::Duration;
 
     let coordinator = SingleFlightCoordinator::new();
 
     // 1. Leader enters flight
-    let join_lead = coordinator.enter_or_wait("tenant_A", "key_shutdown", "run_shutdown_leader", Duration::from_secs(10));
+    let join_lead = coordinator.enter_or_wait(
+        "tenant_A",
+        "key_shutdown",
+        "run_shutdown_leader",
+        Duration::from_secs(10),
+    );
     let _guard = match join_lead {
         FlightJoinResult::Leader(g) => g,
         _ => panic!("Expected leader"),
@@ -4117,7 +4431,10 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
         .unwrap();
 
     let _ = fabric.process_next_queue_item().unwrap_err();
-    let run = fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap();
+    let run = fabric
+        .ledger
+        .get_run_for_tenant("tenant_A", &sub.run_id)
+        .unwrap();
     assert_eq!(run.status, RunStatus::Unknown);
 
     // 1. Attack 1: Cross-tenant recovered result injection
@@ -4132,10 +4449,19 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
     };
-    let err1 = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(cross_tenant_res)).unwrap_err();
+    let err1 = fabric
+        .reconcile_unknown_run("tenant_A", &sub.run_id, Some(cross_tenant_res))
+        .unwrap_err();
     assert!(matches!(err1, FabricError::CrossTenantAccess { .. }));
     // Verify run status was rolled back to Unknown (not wedged in Reconciling)
-    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap().status, RunStatus::Unknown);
+    assert_eq!(
+        fabric
+            .ledger
+            .get_run_for_tenant("tenant_A", &sub.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Unknown
+    );
 
     // 2. Attack 2: Run ID spoofing
     let mismatched_run_id_res = NormalizedResult {
@@ -4149,9 +4475,18 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
     };
-    let err2 = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(mismatched_run_id_res)).unwrap_err();
+    let err2 = fabric
+        .reconcile_unknown_run("tenant_A", &sub.run_id, Some(mismatched_run_id_res))
+        .unwrap_err();
     assert!(matches!(err2, FabricError::BadRequest(_)));
-    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap().status, RunStatus::Unknown);
+    assert_eq!(
+        fabric
+            .ledger
+            .get_run_for_tenant("tenant_A", &sub.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Unknown
+    );
 
     // 3. Attack 3: Model spoofing
     let mismatched_model_res = NormalizedResult {
@@ -4165,9 +4500,18 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
     };
-    let err3 = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(mismatched_model_res)).unwrap_err();
+    let err3 = fabric
+        .reconcile_unknown_run("tenant_A", &sub.run_id, Some(mismatched_model_res))
+        .unwrap_err();
     assert!(matches!(err3, FabricError::BadRequest(_)));
-    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap().status, RunStatus::Unknown);
+    assert_eq!(
+        fabric
+            .ledger
+            .get_run_for_tenant("tenant_A", &sub.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Unknown
+    );
 
     // 4. Honest reconciliation: Valid result matching tenant, run_id, and model
     let valid_res = NormalizedResult {
@@ -4185,18 +4529,20 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
         },
         completed_at: Utc::now(),
     };
-    let reconciled = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(valid_res)).unwrap();
+    let reconciled = fabric
+        .reconcile_unknown_run("tenant_A", &sub.run_id, Some(valid_res))
+        .unwrap();
     assert_eq!(reconciled.status, RunStatus::Succeeded);
 }
 
 // 46. JoyRide Complete 11-Point Validation Suite (Independent & Combinatorial)
 #[test]
 fn test_46_joyride_complete_11_point_validation_suite() {
-    use std::collections::BTreeMap;
     use galxai::core::joyride::{
         JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
         JoyRideSafetyClassification, JoyRideSetMetadata, JoyRideValidationFingerprint,
     };
+    use std::collections::BTreeMap;
 
     let engine = JoyRideEngine::new(JoyRideBudgetConfig::default());
 
@@ -4228,16 +4574,24 @@ fn test_46_joyride_complete_11_point_validation_suite() {
         relevant_file_hashes: Some(base_files.clone()),
     };
 
-    let set_res = engine.set("key_11_point", serde_json::json!({ "result": "valid" }), meta.clone());
+    let set_res = engine.set(
+        "key_11_point",
+        serde_json::json!({ "result": "valid" }),
+        meta.clone(),
+    );
     assert!(set_res.accepted);
 
     // Baseline: Query without validation -> Hit
-    assert!(engine.get_for_tenant("tenant_11", "key_11_point", None).is_some());
+    assert!(engine
+        .get_for_tenant("tenant_11", "key_11_point", None)
+        .is_some());
 
     // 1. Test every single validation point independently with a DRIFT value (must fail):
     let check_drift = |vf: JoyRideValidationFingerprint, name: &str| {
         assert!(
-            engine.get_for_tenant("tenant_11", "key_11_point", Some(&vf)).is_none(),
+            engine
+                .get_for_tenant("tenant_11", "key_11_point", Some(&vf))
+                .is_none(),
             "Drift on {name} must cause cache miss"
         );
         let exp = engine.explain_for_tenant("key_11_point", Some(&vf), Some("tenant_11"));
@@ -4249,108 +4603,211 @@ fn test_46_joyride_complete_11_point_validation_suite() {
     };
 
     // Point 1: workspace_fingerprint drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: Some("ws_fp_MODIFIED".to_string()),
-        fingerprint: None, approval_boundary_id: None, generation: None,
-        dependency_fingerprint: None, lockfile_fingerprint: None, git_head: None,
-        environment_fingerprint: None, runtime_version: None, tool_version: None,
-        relevant_file_hashes: None,
-    }, "workspace_fingerprint");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: Some("ws_fp_MODIFIED".to_string()),
+            fingerprint: None,
+            approval_boundary_id: None,
+            generation: None,
+            dependency_fingerprint: None,
+            lockfile_fingerprint: None,
+            git_head: None,
+            environment_fingerprint: None,
+            runtime_version: None,
+            tool_version: None,
+            relevant_file_hashes: None,
+        },
+        "workspace_fingerprint",
+    );
 
     // Point 2: fingerprint drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None,
-        fingerprint: Some("fp_MODIFIED".to_string()),
-        approval_boundary_id: None, generation: None, dependency_fingerprint: None,
-        lockfile_fingerprint: None, git_head: None, environment_fingerprint: None,
-        runtime_version: None, tool_version: None, relevant_file_hashes: None,
-    }, "fingerprint");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: Some("fp_MODIFIED".to_string()),
+            approval_boundary_id: None,
+            generation: None,
+            dependency_fingerprint: None,
+            lockfile_fingerprint: None,
+            git_head: None,
+            environment_fingerprint: None,
+            runtime_version: None,
+            tool_version: None,
+            relevant_file_hashes: None,
+        },
+        "fingerprint",
+    );
 
     // Point 3: approval_boundary_id drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None,
-        approval_boundary_id: Some("approval_tier_MODIFIED".to_string()),
-        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
-        git_head: None, environment_fingerprint: None, runtime_version: None,
-        tool_version: None, relevant_file_hashes: None,
-    }, "approval_boundary_id");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: None,
+            approval_boundary_id: Some("approval_tier_MODIFIED".to_string()),
+            generation: None,
+            dependency_fingerprint: None,
+            lockfile_fingerprint: None,
+            git_head: None,
+            environment_fingerprint: None,
+            runtime_version: None,
+            tool_version: None,
+            relevant_file_hashes: None,
+        },
+        "approval_boundary_id",
+    );
 
     // Point 4: generation drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
-        generation: Some(999),
-        dependency_fingerprint: None, lockfile_fingerprint: None, git_head: None,
-        environment_fingerprint: None, runtime_version: None, tool_version: None,
-        relevant_file_hashes: None,
-    }, "generation");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: None,
+            approval_boundary_id: None,
+            generation: Some(999),
+            dependency_fingerprint: None,
+            lockfile_fingerprint: None,
+            git_head: None,
+            environment_fingerprint: None,
+            runtime_version: None,
+            tool_version: None,
+            relevant_file_hashes: None,
+        },
+        "generation",
+    );
 
     // Point 5: dependency_fingerprint drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
-        generation: None,
-        dependency_fingerprint: Some("dep_MODIFIED".to_string()),
-        lockfile_fingerprint: None, git_head: None, environment_fingerprint: None,
-        runtime_version: None, tool_version: None, relevant_file_hashes: None,
-    }, "dependency_fingerprint");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: None,
+            approval_boundary_id: None,
+            generation: None,
+            dependency_fingerprint: Some("dep_MODIFIED".to_string()),
+            lockfile_fingerprint: None,
+            git_head: None,
+            environment_fingerprint: None,
+            runtime_version: None,
+            tool_version: None,
+            relevant_file_hashes: None,
+        },
+        "dependency_fingerprint",
+    );
 
     // Point 6: lockfile_fingerprint drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
-        generation: None, dependency_fingerprint: None,
-        lockfile_fingerprint: Some("lock_MODIFIED".to_string()),
-        git_head: None, environment_fingerprint: None, runtime_version: None,
-        tool_version: None, relevant_file_hashes: None,
-    }, "lockfile_fingerprint");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: None,
+            approval_boundary_id: None,
+            generation: None,
+            dependency_fingerprint: None,
+            lockfile_fingerprint: Some("lock_MODIFIED".to_string()),
+            git_head: None,
+            environment_fingerprint: None,
+            runtime_version: None,
+            tool_version: None,
+            relevant_file_hashes: None,
+        },
+        "lockfile_fingerprint",
+    );
 
     // Point 7: git_head drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
-        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
-        git_head: Some("git_rev_MODIFIED".to_string()),
-        environment_fingerprint: None, runtime_version: None, tool_version: None,
-        relevant_file_hashes: None,
-    }, "git_head");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: None,
+            approval_boundary_id: None,
+            generation: None,
+            dependency_fingerprint: None,
+            lockfile_fingerprint: None,
+            git_head: Some("git_rev_MODIFIED".to_string()),
+            environment_fingerprint: None,
+            runtime_version: None,
+            tool_version: None,
+            relevant_file_hashes: None,
+        },
+        "git_head",
+    );
 
     // Point 8: environment_fingerprint drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
-        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
-        git_head: None,
-        environment_fingerprint: Some("env_MODIFIED".to_string()),
-        runtime_version: None, tool_version: None, relevant_file_hashes: None,
-    }, "environment_fingerprint");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: None,
+            approval_boundary_id: None,
+            generation: None,
+            dependency_fingerprint: None,
+            lockfile_fingerprint: None,
+            git_head: None,
+            environment_fingerprint: Some("env_MODIFIED".to_string()),
+            runtime_version: None,
+            tool_version: None,
+            relevant_file_hashes: None,
+        },
+        "environment_fingerprint",
+    );
 
     // Point 9: runtime_version drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
-        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
-        git_head: None, environment_fingerprint: None,
-        runtime_version: Some("rustc-1.85".to_string()),
-        tool_version: None, relevant_file_hashes: None,
-    }, "runtime_version");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: None,
+            approval_boundary_id: None,
+            generation: None,
+            dependency_fingerprint: None,
+            lockfile_fingerprint: None,
+            git_head: None,
+            environment_fingerprint: None,
+            runtime_version: Some("rustc-1.85".to_string()),
+            tool_version: None,
+            relevant_file_hashes: None,
+        },
+        "runtime_version",
+    );
 
     // Point 10: tool_version drift
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
-        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
-        git_head: None, environment_fingerprint: None, runtime_version: None,
-        tool_version: Some("tool_v3".to_string()),
-        relevant_file_hashes: None,
-    }, "tool_version");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: None,
+            approval_boundary_id: None,
+            generation: None,
+            dependency_fingerprint: None,
+            lockfile_fingerprint: None,
+            git_head: None,
+            environment_fingerprint: None,
+            runtime_version: None,
+            tool_version: Some("tool_v3".to_string()),
+            relevant_file_hashes: None,
+        },
+        "tool_version",
+    );
 
     // Point 11: relevant_file_hashes drift
     let mut modified_files = base_files.clone();
     modified_files.insert("src/lib.rs".to_string(), "hash_MODIFIED".to_string());
-    check_drift(JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
-        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
-        git_head: None, environment_fingerprint: None, runtime_version: None,
-        tool_version: None,
-        relevant_file_hashes: Some(modified_files),
-    }, "relevant_file_hashes");
+    check_drift(
+        JoyRideValidationFingerprint {
+            workspace_fingerprint: None,
+            fingerprint: None,
+            approval_boundary_id: None,
+            generation: None,
+            dependency_fingerprint: None,
+            lockfile_fingerprint: None,
+            git_head: None,
+            environment_fingerprint: None,
+            runtime_version: None,
+            tool_version: None,
+            relevant_file_hashes: Some(modified_files),
+        },
+        "relevant_file_hashes",
+    );
 
     // Reset entry to valid state
-    let _ = engine.set("key_11_point_combo", serde_json::json!({ "result": "combo" }), meta);
+    let _ = engine.set(
+        "key_11_point_combo",
+        serde_json::json!({ "result": "combo" }),
+        meta,
+    );
 
     // Combinatorial verification: all 11 points matching simultaneously -> Valid HIT!
     let matching_combo = JoyRideValidationFingerprint {
@@ -4367,19 +4824,28 @@ fn test_46_joyride_complete_11_point_validation_suite() {
         relevant_file_hashes: Some(base_files),
     };
 
-    assert!(engine.get_for_tenant("tenant_11", "key_11_point_combo", Some(&matching_combo)).is_some());
-    let exp_combo = engine.explain_for_tenant("key_11_point_combo", Some(&matching_combo), Some("tenant_11"));
-    assert_eq!(exp_combo.validity, galxai::core::joyride::JoyRideValidity::Valid);
+    assert!(engine
+        .get_for_tenant("tenant_11", "key_11_point_combo", Some(&matching_combo))
+        .is_some());
+    let exp_combo = engine.explain_for_tenant(
+        "key_11_point_combo",
+        Some(&matching_combo),
+        Some("tenant_11"),
+    );
+    assert_eq!(
+        exp_combo.validity,
+        galxai::core::joyride::JoyRideValidity::Valid
+    );
 }
 
 // 47. JoyRide Panic-Resilience on Cleanup Handler Failure & Budget Pressure
 #[test]
 fn test_47_joyride_panic_resilience_and_memory_pressure_accounting() {
-    use std::sync::Arc;
     use galxai::core::joyride::{
         JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
         JoyRideSafetyClassification, JoyRideSetMetadata,
     };
+    use std::sync::Arc;
 
     let budget = JoyRideBudgetConfig {
         max_total_bytes: 2000,
@@ -4454,7 +4920,11 @@ fn test_47_joyride_panic_resilience_and_memory_pressure_accounting() {
         tool_version: None,
         relevant_file_hashes: None,
     };
-    let set_oversized = engine.set("key_oversized", serde_json::json!({ "huge": true }), oversized_meta);
+    let set_oversized = engine.set(
+        "key_oversized",
+        serde_json::json!({ "huge": true }),
+        oversized_meta,
+    );
     assert!(!set_oversized.accepted);
     assert_eq!(set_oversized.reason, "rejected_oversize");
 }
@@ -4496,8 +4966,14 @@ async fn test_48_cas_adversarial_suite_empty_payloads_conflicting_headers_and_de
         .method("POST")
         .uri("/v1/cas")
         .header("authorization", "Bearer token_tenant_A")
-        .header("x-content-sha256", "1111111111111111111111111111111111111111111111111111111111111111")
-        .header("digest", "sha-256=2222222222222222222222222222222222222222222222222222222222222222")
+        .header(
+            "x-content-sha256",
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        )
+        .header(
+            "digest",
+            "sha-256=2222222222222222222222222222222222222222222222222222222222222222",
+        )
         .body(Body::from(test_bytes.clone()))
         .unwrap();
     let resp_conflicting = app.clone().oneshot(req_conflicting).await.unwrap();
@@ -4509,7 +4985,10 @@ async fn test_48_cas_adversarial_suite_empty_payloads_conflicting_headers_and_de
         .method("POST")
         .uri("/v1/cas")
         .header("authorization", "Bearer token_tenant_A")
-        .header("digest", format!("id-sha-256=ignored, sha-256={actual_hash}"))
+        .header(
+            "digest",
+            format!("id-sha-256=ignored, sha-256={actual_hash}"),
+        )
         .body(Body::from(test_bytes.clone()))
         .unwrap();
     let resp_multi = app.clone().oneshot(req_multi_algo).await.unwrap();
@@ -4522,7 +5001,10 @@ async fn test_48_cas_adversarial_suite_empty_payloads_conflicting_headers_and_de
         .method("POST")
         .uri("/v1/cas")
         .header("authorization", "Bearer token_tenant_A")
-        .header("x-content-sha256", "3333333333333333333333333333333333333333333333333333333333333333")
+        .header(
+            "x-content-sha256",
+            "3333333333333333333333333333333333333333333333333333333333333333",
+        )
         .body(Body::from(bad_payload))
         .unwrap();
     let resp_mismatch = app.clone().oneshot(req_mismatch).await.unwrap();
@@ -4718,22 +5200,40 @@ fn test_50_empirical_infrastructure_economics_and_efficiency_benchmark() {
 
     // 3. Verify Empirical Infrastructure Efficiency Attribution
     let m2 = fabric.efficiency_metrics();
-    assert_eq!(m2.operations_executed, 1, "Only 1 external provider call should occur");
-    assert_eq!(m2.operations_avoided, repeat_count, "All 10 repeat operations avoided");
-    assert!(m2.bytes_served_from_memory > 0, "Bytes served from memory must be accounted");
-    assert!(m2.bytes_avoided_through_reuse > 0, "External transfer bytes avoided");
+    assert_eq!(
+        m2.operations_executed, 1,
+        "Only 1 external provider call should occur"
+    );
+    assert_eq!(
+        m2.operations_avoided, repeat_count,
+        "All 10 repeat operations avoided"
+    );
+    assert!(
+        m2.bytes_served_from_memory > 0,
+        "Bytes served from memory must be accounted"
+    );
+    assert!(
+        m2.bytes_avoided_through_reuse > 0,
+        "External transfer bytes avoided"
+    );
     assert!(m2.tokens_saved > 0, "Tokens saved must be accumulated");
-    assert!(m2.estimated_cost_cents_avoided > 0.0, "Cost saved must be calculated");
-    assert!(m2.measured_latency_avoided_ms >= repeat_count * 250, "Latency avoided must be attributed");
+    assert!(
+        m2.estimated_cost_cents_avoided > 0.0,
+        "Cost saved must be calculated"
+    );
+    assert!(
+        m2.measured_latency_avoided_ms >= repeat_count * 250,
+        "Latency avoided must be attributed"
+    );
 }
 
 // 51. Single-Flight Concurrent Race on Coordinator Shutdown & High-Frequency Ingress
 #[test]
 fn test_51_single_flight_concurrent_shutdown_flood_and_immediate_bypass() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
     use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
 
     let coordinator = Arc::new(SingleFlightCoordinator::new());
     let running = Arc::new(AtomicBool::new(true));
@@ -4784,7 +5284,10 @@ fn test_51_single_flight_concurrent_shutdown_flood_and_immediate_bypass() {
         "run_after_shutdown",
         Duration::from_secs(5),
     );
-    assert!(matches!(post_shutdown_res, FlightJoinResult::BypassOrFailed(None)));
+    assert!(matches!(
+        post_shutdown_res,
+        FlightJoinResult::BypassOrFailed(None)
+    ));
 
     for h in handles {
         let _ = h.join().unwrap();
@@ -4795,10 +5298,10 @@ fn test_51_single_flight_concurrent_shutdown_flood_and_immediate_bypass() {
 // 52. Single-Flight Actual Leader Thread Panic Unwinding Fault Injection
 #[test]
 fn test_52_single_flight_leader_thread_panic_unwinding_and_waiter_survival() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
     use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
 
     let coordinator = Arc::new(SingleFlightCoordinator::new());
     let leader_ready = Arc::new(AtomicBool::new(false));
@@ -4809,7 +5312,12 @@ fn test_52_single_flight_leader_thread_panic_unwinding_and_waiter_survival() {
     let l_ready = leader_ready.clone();
     let w_waiting = waiter_waiting.clone();
     let leader_handle = std::thread::spawn(move || {
-        let join = coord1.enter_or_wait("tenant_A", "panic_key", "run_panicking_leader", Duration::from_secs(5));
+        let join = coord1.enter_or_wait(
+            "tenant_A",
+            "panic_key",
+            "run_panicking_leader",
+            Duration::from_secs(5),
+        );
         let _guard = match join {
             FlightJoinResult::Leader(g) => g,
             _ => panic!("Expected leader"),
@@ -4837,7 +5345,12 @@ fn test_52_single_flight_leader_thread_panic_unwinding_and_waiter_survival() {
     let waiter_handle = std::thread::spawn(move || {
         // Signal that waiter is about to block
         w_waiting_clone.store(true, Ordering::SeqCst);
-        coord2.enter_or_wait("tenant_A", "panic_key", "run_waiting_worker", Duration::from_secs(5))
+        coord2.enter_or_wait(
+            "tenant_A",
+            "panic_key",
+            "run_waiting_worker",
+            Duration::from_secs(5),
+        )
     });
 
     // Leader panic should unwind
@@ -4860,7 +5373,12 @@ fn test_52_single_flight_leader_thread_panic_unwinding_and_waiter_survival() {
     assert_eq!(coordinator.active_flights_count(), 0);
 
     // 5. Subsequent leader registration on the same key must succeed without poison errors
-    let next_join = coordinator.enter_or_wait("tenant_A", "panic_key", "run_subsequent_leader", Duration::from_secs(5));
+    let next_join = coordinator.enter_or_wait(
+        "tenant_A",
+        "panic_key",
+        "run_subsequent_leader",
+        Duration::from_secs(5),
+    );
     match next_join {
         FlightJoinResult::Leader(mut g) => {
             g.mark_completed();
@@ -4931,7 +5449,10 @@ async fn test_53_cas_referential_integrity_http_endpoints_and_garbage_collection
     assert!(fabric.r2.is_cas_blob_referenced("tenant_A", &result_hash));
 
     // 3. Deletion of actively referenced CAS blob MUST be rejected with BadRequest
-    let del_err = fabric.r2.delete_cas_blob("tenant_A", &result_hash).unwrap_err();
+    let del_err = fabric
+        .r2
+        .delete_cas_blob("tenant_A", &result_hash)
+        .unwrap_err();
     assert!(matches!(del_err, FabricError::BadRequest(_)));
     assert!(fabric.r2.cas_blob_exists("tenant_A", &result_hash));
 
@@ -4955,7 +5476,12 @@ async fn test_53_cas_referential_integrity_http_endpoints_and_garbage_collection
     let resp_head = app.clone().oneshot(req_head).await.unwrap();
     assert_eq!(resp_head.status(), StatusCode::OK);
     assert_eq!(
-        resp_head.headers().get("x-content-sha256").unwrap().to_str().unwrap(),
+        resp_head
+            .headers()
+            .get("x-content-sha256")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         result_hash.to_ascii_lowercase()
     );
 
@@ -5044,7 +5570,14 @@ fn test_54_reconciliation_idempotent_settlement_and_terminal_protection() {
         .unwrap();
 
     let _ = fabric.process_next_queue_item().unwrap_err();
-    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub.run_id).unwrap().status, RunStatus::Unknown);
+    assert_eq!(
+        fabric
+            .ledger
+            .get_run_for_tenant("tenant_A", &sub.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Unknown
+    );
 
     let rec_res = NormalizedResult {
         run_id: sub.run_id.clone(),
@@ -5059,11 +5592,15 @@ fn test_54_reconciliation_idempotent_settlement_and_terminal_protection() {
     };
 
     // 1. First reconciliation settles run to Succeeded
-    let first = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(rec_res.clone())).unwrap();
+    let first = fabric
+        .reconcile_unknown_run("tenant_A", &sub.run_id, Some(rec_res.clone()))
+        .unwrap();
     assert_eq!(first.status, RunStatus::Succeeded);
 
     // 2. Duplicate reconciliation request MUST return Ok(run) (idempotent settlement)
-    let duplicate = fabric.reconcile_unknown_run("tenant_A", &sub.run_id, Some(rec_res.clone())).unwrap();
+    let duplicate = fabric
+        .reconcile_unknown_run("tenant_A", &sub.run_id, Some(rec_res.clone()))
+        .unwrap();
     assert_eq!(duplicate.status, RunStatus::Succeeded);
     assert_eq!(duplicate.run_id, sub.run_id);
 
@@ -5087,10 +5624,19 @@ fn test_54_reconciliation_idempotent_settlement_and_terminal_protection() {
         .unwrap();
 
     let _ = fabric.process_next_queue_item().unwrap_err();
-    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub_fail.run_id).unwrap().status, RunStatus::Unknown);
+    assert_eq!(
+        fabric
+            .ledger
+            .get_run_for_tenant("tenant_A", &sub_fail.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Unknown
+    );
 
     // Reconcile as Failed (provider confirms inference never happened)
-    let failed_run = fabric.reconcile_unknown_run("tenant_A", &sub_fail.run_id, None).unwrap();
+    let failed_run = fabric
+        .reconcile_unknown_run("tenant_A", &sub_fail.run_id, None)
+        .unwrap();
     assert_eq!(failed_run.status, RunStatus::Failed);
 
     // Late provider response arrives after run is already Failed -> MUST BE REJECTED!
@@ -5105,19 +5651,34 @@ fn test_54_reconciliation_idempotent_settlement_and_terminal_protection() {
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
     };
-    let late_err = fabric.reconcile_unknown_run("tenant_A", &sub_fail.run_id, Some(late_res)).unwrap_err();
-    assert!(matches!(late_err, FabricError::InvalidStateTransition { from: RunStatus::Failed, to: RunStatus::Reconciling }));
-    assert_eq!(fabric.ledger.get_run_for_tenant("tenant_A", &sub_fail.run_id).unwrap().status, RunStatus::Failed);
+    let late_err = fabric
+        .reconcile_unknown_run("tenant_A", &sub_fail.run_id, Some(late_res))
+        .unwrap_err();
+    assert!(matches!(
+        late_err,
+        FabricError::InvalidStateTransition {
+            from: RunStatus::Failed,
+            to: RunStatus::Reconciling
+        }
+    ));
+    assert_eq!(
+        fabric
+            .ledger
+            .get_run_for_tenant("tenant_A", &sub_fail.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Failed
+    );
 }
 
 // 55. JoyRide Invalidation & Clear Mutex Panic Resilience
 #[test]
 fn test_55_joyride_invalidation_and_clear_panic_resilience() {
-    use std::sync::Arc;
     use galxai::core::joyride::{
         JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
         JoyRideInvalidateTarget, JoyRideSafetyClassification, JoyRideSetMetadata,
     };
+    use std::sync::Arc;
 
     let engine = JoyRideEngine::new(JoyRideBudgetConfig::default());
 
@@ -5171,7 +5732,10 @@ fn test_55_joyride_invalidation_and_clear_panic_resilience() {
     // 3. Verify engine mutex is completely healthy and operational
     let post_set = engine.set("k4", serde_json::json!({"v": 4}), make_meta("k4"));
     assert!(post_set.accepted);
-    assert_eq!(engine.get_for_tenant("tenant_inv_panic", "k4", None), Some(serde_json::json!({"v": 4})));
+    assert_eq!(
+        engine.get_for_tenant("tenant_inv_panic", "k4", None),
+        Some(serde_json::json!({"v": 4}))
+    );
 }
 
 // 56. JoyRide Rejection of Missing Optional Fingerprint Fields
@@ -5212,28 +5776,44 @@ fn test_56_joyride_rejection_of_missing_optional_fingerprint_fields() {
     let _ = engine.set("key_missing_fp", serde_json::json!({"data": "value"}), meta);
 
     // Query 1: Baseline query without validation -> Hit
-    assert!(engine.get_for_tenant("tenant_missing_fp", "key_missing_fp", None).is_some());
+    assert!(engine
+        .get_for_tenant("tenant_missing_fp", "key_missing_fp", None)
+        .is_some());
 
     // Query 2: Caller requires git_head = Some("git_rev_commit_x"), but entry has None -> MUST BE REJECTED!
     let vf_git = JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
-        generation: None, dependency_fingerprint: None, lockfile_fingerprint: None,
+        workspace_fingerprint: None,
+        fingerprint: None,
+        approval_boundary_id: None,
+        generation: None,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
         git_head: Some("git_rev_commit_x".to_string()),
-        environment_fingerprint: None, runtime_version: None, tool_version: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
         relevant_file_hashes: None,
     };
     assert!(
-        engine.get_for_tenant("tenant_missing_fp", "key_missing_fp", Some(&vf_git)).is_none(),
+        engine
+            .get_for_tenant("tenant_missing_fp", "key_missing_fp", Some(&vf_git))
+            .is_none(),
         "Entry lacking git_head must not match caller requiring git_head"
     );
 
     // Query 3: Caller requires dependency_fingerprint = Some("dep_required"), entry has None -> MUST BE REJECTED!
     let vf_dep = JoyRideValidationFingerprint {
-        workspace_fingerprint: None, fingerprint: None, approval_boundary_id: None,
+        workspace_fingerprint: None,
+        fingerprint: None,
+        approval_boundary_id: None,
         generation: None,
         dependency_fingerprint: Some("dep_required".to_string()),
-        lockfile_fingerprint: None, git_head: None, environment_fingerprint: None,
-        runtime_version: None, tool_version: None, relevant_file_hashes: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
     };
     assert!(
         engine.get_for_tenant("tenant_missing_fp", "key_missing_fp", Some(&vf_dep)).is_none(),
@@ -5241,7 +5821,1552 @@ fn test_56_joyride_rejection_of_missing_optional_fingerprint_fields() {
     );
 }
 
+// ==============================================================================
+// ZENITH COMMISSION 7: SYNTHETIC INFRASTRUCTURE LABORATORY ACCEPTANCE SUITE
+// Tests 57 - 68: Determinism, Workloads A-J, Cost Invariants, Strategy Harness,
+// JoyRide Drift, Single-Flight, Buffering, CAS Isolation, Resources, Faults,
+// Adaptive Heuristics, Sensitivity Sweeps & Break-Even Discovery.
+// ==============================================================================
 
+// 57. Deterministic Simulation Reproducibility (Bit-Exact Across Runs)
+#[test]
+fn test_57_deterministic_simulation_reproducibility() {
+    use galxai::{
+        ExecutionStrategy, FaultInjectionConfig, ResourceLimits, SimulationEngine,
+        SyntheticCostModel, WorkloadPattern,
+    };
 
+    let seed = 133742;
+    let cost_model = SyntheticCostModel::balanced();
 
+    // Run 1 with seed
+    let report1 = SimulationEngine::run_experiment(
+        "run1",
+        ExecutionStrategy::FullGalx,
+        WorkloadPattern::Mixed,
+        seed,
+        60,
+        &cost_model,
+        ResourceLimits::default(),
+        FaultInjectionConfig::default(),
+        None,
+    );
 
+    // Run 2 with identical seed
+    let report2 = SimulationEngine::run_experiment(
+        "run2",
+        ExecutionStrategy::FullGalx,
+        WorkloadPattern::Mixed,
+        seed,
+        60,
+        &cost_model,
+        ResourceLimits::default(),
+        FaultInjectionConfig::default(),
+        None,
+    );
+
+    // Bit-exact reproducibility assertions
+    assert_eq!(
+        report1.operations, report2.operations,
+        "Operations must be bit-exact across identical seeds"
+    );
+    assert_eq!(
+        report1.resources, report2.resources,
+        "Resource consumption must be bit-exact"
+    );
+    assert_eq!(
+        report1.executions, report2.executions,
+        "Execution outcomes must be bit-exact"
+    );
+    assert_eq!(
+        report1.performance, report2.performance,
+        "Performance percentiles must be bit-exact"
+    );
+    assert_eq!(
+        report1.economics.total_synthetic_cost,
+        report2.economics.total_synthetic_cost
+    );
+    assert_eq!(
+        report1.economics.net_synthetic_savings,
+        report2.economics.net_synthetic_savings
+    );
+
+    // Run with different seed should produce distinct results
+    let report_diff = SimulationEngine::run_experiment(
+        "diff_seed",
+        ExecutionStrategy::FullGalx,
+        WorkloadPattern::Mixed,
+        seed + 999,
+        60,
+        &cost_model,
+        ResourceLimits::default(),
+        FaultInjectionConfig::default(),
+        None,
+    );
+    assert_ne!(
+        report1.performance.total_simulated_ticks,
+        report_diff.performance.total_simulated_ticks
+    );
+}
+
+// 58. Workload Generator Distributions A through J
+#[test]
+fn test_58_workload_generator_distributions_a_through_j() {
+    use galxai::{WorkloadGenerator, WorkloadPattern};
+    use std::collections::HashSet;
+
+    let seed = 42;
+    let count = 50;
+
+    // Workload A: Uniform Random (high uniqueness)
+    let reqs_a = WorkloadGenerator::generate(WorkloadPattern::UniformRandom, count, seed, 1);
+    let unique_keys_a: HashSet<_> = reqs_a.iter().map(|r| &r.execution_identity).collect();
+    assert!(
+        unique_keys_a.len() > count * 8 / 10,
+        "Uniform workload must produce high key entropy"
+    );
+
+    // Workload B: Highly Repetitive (tiny population)
+    let reqs_b = WorkloadGenerator::generate(WorkloadPattern::HighlyRepetitive, count, seed, 1);
+    let unique_keys_b: HashSet<_> = reqs_b.iter().map(|r| &r.execution_identity).collect();
+    assert!(
+        unique_keys_b.len() <= 3,
+        "Highly repetitive workload must be concentrated in <= 3 keys"
+    );
+
+    // Workload C: Zipfian Distribution (power law)
+    let reqs_c = WorkloadGenerator::generate(WorkloadPattern::Zipfian, 200, seed, 1);
+    let mut key_counts = std::collections::HashMap::new();
+    for r in &reqs_c {
+        *key_counts.entry(&r.execution_identity).or_insert(0) += 1;
+    }
+    let top_key_count = key_counts.values().max().copied().unwrap_or(0);
+    assert!(
+        top_key_count > 30,
+        "Zipfian workload must demonstrate heavy head skew"
+    );
+
+    // Workload D: Bursty Traffic (clustering)
+    let reqs_d = WorkloadGenerator::generate(WorkloadPattern::Bursty, count, seed, 1);
+    let tight_arrivals = reqs_d
+        .windows(2)
+        .filter(|w| w[1].arrival_tick.saturating_sub(w[0].arrival_tick) <= 1)
+        .count();
+    assert!(
+        tight_arrivals > 15,
+        "Bursty workload must have tight clusters of arrivals"
+    );
+
+    // Workload E: Concurrent Hot Keys (exact same arrival tick)
+    let reqs_e = WorkloadGenerator::generate(WorkloadPattern::ConcurrentHotKeys, count, seed, 1);
+    let simultaneous = reqs_e
+        .windows(2)
+        .filter(|w| w[0].arrival_tick == w[1].arrival_tick)
+        .count();
+    assert!(
+        simultaneous > 20,
+        "Concurrent hot keys must share exact arrival ticks"
+    );
+
+    // Workload F: Multi-Tenant Isolation (multiple tenants, shared keys)
+    let reqs_f = WorkloadGenerator::generate(WorkloadPattern::MultiTenant, count, seed, 5);
+    let tenants: HashSet<_> = reqs_f.iter().map(|r| &r.tenant_id).collect();
+    assert_eq!(
+        tenants.len(),
+        5,
+        "Multi-tenant workload must span configured tenant population"
+    );
+
+    // Workload G: Large Payload Distribution
+    let reqs_g = WorkloadGenerator::generate(WorkloadPattern::LargePayload, count, seed, 1);
+    let max_payload = reqs_g.iter().map(|r| r.payload_bytes).max().unwrap_or(0);
+    assert!(
+        max_payload >= 1024 * 1024,
+        "Large payload workload must include megabyte-scale objects"
+    );
+
+    // Workload H: High Churn
+    let reqs_h = WorkloadGenerator::generate(WorkloadPattern::HighChurn, count, seed, 1);
+    let unique_h: HashSet<_> = reqs_h.iter().map(|r| &r.execution_identity).collect();
+    assert_eq!(
+        unique_h.len(),
+        count,
+        "High churn workload must produce unique keys for every request"
+    );
+
+    // Workload I: Mixed Workload
+    let reqs_i = WorkloadGenerator::generate(WorkloadPattern::Mixed, count, seed, 2);
+    assert_eq!(reqs_i.len(), count);
+
+    // Workload J: Adversarial Distribution
+    let reqs_j = WorkloadGenerator::generate(WorkloadPattern::Adversarial, count, seed, 2);
+    let has_side_effects = reqs_j.iter().any(|r| r.is_side_effecting);
+    assert!(
+        has_side_effects,
+        "Adversarial workload must inject side-effecting operations"
+    );
+
+    // Extreme seed boundary test: seed = 0 and seed = u64::MAX
+    let reqs_zero_seed = WorkloadGenerator::generate(WorkloadPattern::Zipfian, 100, 0, 1);
+    assert_eq!(reqs_zero_seed.len(), 100);
+    let reqs_max_seed = WorkloadGenerator::generate(WorkloadPattern::Zipfian, 100, u64::MAX, 1);
+    assert_eq!(reqs_max_seed.len(), 100);
+    assert_ne!(
+        reqs_zero_seed[0].execution_identity,
+        reqs_max_seed[0].execution_identity
+    );
+}
+
+// 59. Synthetic Infrastructure Cost Model & Accounting Invariants
+#[test]
+fn test_59_synthetic_cost_model_accounting_invariants() {
+    use galxai::{
+        CostModelEvaluator, CostProfileKind, OperationAccounting, ResourceAccounting,
+        SyntheticCostModel,
+    };
+
+    let model = SyntheticCostModel::balanced();
+    assert_eq!(model.profile_kind, CostProfileKind::Balanced);
+
+    let provider_model = SyntheticCostModel::provider_expensive();
+    assert!(provider_model.provider_invocation_cost > model.provider_invocation_cost);
+
+    let storage_model = SyntheticCostModel::storage_expensive();
+    assert!(storage_model.database_write_cost > model.database_write_cost);
+
+    let mut ops = OperationAccounting::default();
+    ops.provider_invocations = 10;
+    ops.gross_operations_avoided = 50;
+    ops.operations_moved = 30;
+    ops.single_flight_duplicate_leaders_avoided = 20;
+    ops.operations_deferred = 5; // Deferred writes in buffer
+
+    let resources = ResourceAccounting {
+        memory_time_byte_ticks: 1024 * 1024 * 100,
+        ..Default::default()
+    };
+
+    // Calculate total cost and avoided cost
+    let total_cost = CostModelEvaluator::calculate_total_cost(&model, &ops, &resources);
+    assert!(total_cost > 0.0);
+
+    let avoided_cost = CostModelEvaluator::calculate_gross_avoided_cost(&model, &ops);
+    assert!(avoided_cost > total_cost);
+
+    // Assert accounting invariants: valid accounting must pass
+    assert!(CostModelEvaluator::assert_accounting_invariants(&ops).is_ok());
+
+    // Invariant violation: if avoided < (coalesced + reused), must reject
+    let mut bad_ops = ops.clone();
+    bad_ops.gross_operations_avoided = 10; // less than 30 + 20
+    assert!(CostModelEvaluator::assert_accounting_invariants(&bad_ops).is_err());
+
+    // Invariant violation: if deferred operations are artificially counted as gross avoided, must reject
+    let mut bad_deferred = ops.clone();
+    bad_deferred.gross_operations_avoided += bad_deferred.operations_deferred;
+    assert!(CostModelEvaluator::assert_accounting_invariants(&bad_deferred).is_err());
+}
+
+// 60. Direct vs GALX Comparative Strategy Matrix Across Baselines
+#[test]
+fn test_60_direct_vs_galx_comparative_strategy_matrix() {
+    use galxai::{ExecutionStrategy, SimulationEngine, SyntheticCostModel, WorkloadPattern};
+
+    let cost_model = SyntheticCostModel::balanced();
+
+    // 1. Evaluate Highly Repetitive Workload (Expect massive JoyRide and Full GALX wins)
+    let comp_rep = SimulationEngine::run_comparative_experiment(
+        WorkloadPattern::HighlyRepetitive,
+        42,
+        40,
+        &cost_model,
+    );
+    assert_eq!(
+        comp_rep.reports.len(),
+        6,
+        "All 6 strategies must be evaluated"
+    );
+    assert!(
+        matches!(
+            comp_rep.lowest_cost_strategy,
+            ExecutionStrategy::JoyRideOnly
+                | ExecutionStrategy::FullGalx
+                | ExecutionStrategy::AdaptiveGalx
+        ),
+        "JoyRide-based strategies must dominate on repetitive workloads"
+    );
+    let full_report = comp_rep
+        .reports
+        .iter()
+        .find(|r| r.strategy == ExecutionStrategy::FullGalx)
+        .unwrap();
+    assert!(
+        full_report.economics.savings_ratio_pct > 80.0,
+        "Expected >80% savings on repetitive workload"
+    );
+
+    // 2. Evaluate Uniform Random Workload (Expect Direct Execution to win or match due to 0% reuse)
+    let comp_uniform = SimulationEngine::run_comparative_experiment(
+        WorkloadPattern::UniformRandom,
+        42,
+        30,
+        &cost_model,
+    );
+    assert_eq!(
+        comp_uniform.lowest_cost_strategy,
+        ExecutionStrategy::DirectExecution,
+        "Direct execution must win when locality is zero (no overhead penalty)"
+    );
+}
+
+// 61. JoyRide Reuse Simulation Under Context Drift, Budget, and LRU Eviction
+#[test]
+fn test_61_joyride_reuse_under_context_drift_budget_and_lru() {
+    use galxai::{JoyRideSimulator, SyntheticRequest};
+    use std::collections::BTreeMap;
+
+    let mut sim = JoyRideSimulator::new(10 * 1024, 100); // 10KB limit, 100 ticks TTL
+
+    let mut base_req = SyntheticRequest {
+        request_id: "req_01".to_string(),
+        tenant_id: "tenant_alpha".to_string(),
+        execution_identity: "task_compile".to_string(),
+        arrival_tick: 10,
+        payload_bytes: 1024,
+        prompt: "Compile project".to_string(),
+        expected_tokens: 100,
+        idempotency_key: None,
+        workspace_id: "ws_1".to_string(),
+        generation: 1,
+        dependency_fingerprint: Some("dep_v1".to_string()),
+        git_head: Some("git_rev_a".to_string()),
+        runtime_version: Some("node_v20".to_string()),
+        tool_version: Some("tool_v1".to_string()),
+        is_side_effecting: false,
+        relevant_file_hashes: None,
+    };
+
+    // Initial miss
+    assert!(sim.lookup(&base_req, 10).is_none());
+
+    // Admit entry
+    sim.admit(&base_req, "Compiled binary artifact".to_string(), 10);
+    assert_eq!(sim.admissions, 1);
+
+    // Exact match -> Hit!
+    assert!(sim.lookup(&base_req, 15).is_some());
+    assert_eq!(sim.valid_reuses, 1);
+
+    // Drift 1: Git head change -> Rejection!
+    let mut req_drift_git = base_req.clone();
+    req_drift_git.git_head = Some("git_rev_b".to_string());
+    assert!(sim.lookup(&req_drift_git, 20).is_none());
+    assert_eq!(sim.rejected_reuses, 1);
+
+    // Drift 2: Relevant file hash mutation -> Rejection!
+    let mut hashes_a = BTreeMap::new();
+    hashes_a.insert("main.rs".to_string(), "hash_abc".to_string());
+    base_req.relevant_file_hashes = Some(hashes_a.clone());
+    sim.admit(&base_req, "Compiled with hash".to_string(), 25);
+
+    let mut req_mutated_hash = base_req.clone();
+    let mut hashes_b = BTreeMap::new();
+    hashes_b.insert("main.rs".to_string(), "hash_MUTATED".to_string());
+    req_mutated_hash.relevant_file_hashes = Some(hashes_b);
+    assert!(sim.lookup(&req_mutated_hash, 30).is_none());
+
+    // Side-effecting request must never reuse
+    let mut req_side_effect = base_req.clone();
+    req_side_effect.is_side_effecting = true;
+    assert!(sim.lookup(&req_side_effect, 35).is_none());
+
+    // TTL Expiration at tick 150
+    assert!(sim.lookup(&base_req, 150).is_none());
+    assert!(sim.invalidations > 0);
+}
+
+// 62. Single-Flight Coordination Leader Drop, Failover, and Bypass
+#[test]
+fn test_62_single_flight_coordination_leader_drop_and_bypass() {
+    use galxai::{SingleFlightEntryResult, SingleFlightSimulator};
+
+    let mut sf = SingleFlightSimulator::new(50); // 50 ticks timeout
+
+    // Request 1 arrives -> Elected Leader
+    let res1 = sf.enter_or_wait("tenant_1", "hot_calc", "req_1", 10, false);
+    let leader_id = match res1 {
+        SingleFlightEntryResult::ElectedLeader { leader_run_id } => leader_run_id,
+        _ => panic!("Expected ElectedLeader"),
+    };
+
+    // Requests 2 & 3 arrive concurrently -> Joined Waiters
+    let res2 = sf.enter_or_wait("tenant_1", "hot_calc", "req_2", 10, false);
+    let res3 = sf.enter_or_wait("tenant_1", "hot_calc", "req_3", 10, false);
+    assert!(matches!(res2, SingleFlightEntryResult::JoinedWait { .. }));
+    assert!(matches!(res3, SingleFlightEntryResult::JoinedWait { .. }));
+
+    // Leader completes -> Both waiters awakened with success
+    let awakened = sf.complete_leader("tenant_1", "hot_calc", &leader_id, 25);
+    assert_eq!(awakened.len(), 2);
+    assert_eq!(sf.duplicate_executions_avoided, 2);
+
+    // Test Failover: Leader drops/panics
+    let res4 = sf.enter_or_wait("tenant_1", "failing_task", "req_4", 30, false);
+    let leader4 = match res4 {
+        SingleFlightEntryResult::ElectedLeader { leader_run_id } => leader_run_id,
+        _ => panic!("Expected ElectedLeader"),
+    };
+    let _ = sf.enter_or_wait("tenant_1", "failing_task", "req_5", 30, false);
+
+    let failover_waiters = sf.failover_leader("tenant_1", "failing_task", &leader4);
+    assert_eq!(failover_waiters.len(), 1);
+    assert_eq!(sf.failovers_triggered, 1);
+    assert!(
+        sf.bypasses > 0,
+        "Waiters must be awakened via bypass failover"
+    );
+}
+
+// 63. BroccoliDB Storage Buffering, Write Coalescing, and Durability Exposure
+#[test]
+fn test_63_broccolidb_buffering_write_coalescing_and_durability_exposure() {
+    use galxai::buffering_sim::{BroccoliBufferingSimulator, BufferingMode};
+
+    let mut buf = BroccoliBufferingSimulator::new(
+        BufferingMode::Adaptive {
+            batch_threshold: 5,
+            interval_ticks: 50,
+        },
+        1024 * 1024,
+    );
+
+    // Write 1 to key_A
+    buf.write("t1", "key_A", "val_1".to_string(), 10);
+    assert_eq!(buf.current_deferred_operations, 1);
+    assert_eq!(buf.persisted_writes, 0);
+
+    // Write 2 to key_A (Coalesced! Should not increase deferred writes)
+    buf.write("t1", "key_A", "val_2_updated".to_string(), 15);
+    assert_eq!(buf.writes_coalesced, 1);
+    assert_eq!(buf.current_deferred_operations, 1);
+
+    // Read through: should read unpersisted buffer without database read
+    let read_val = buf.read("t1", "key_A");
+    assert_eq!(read_val, "val_2_updated");
+    assert_eq!(buf.duplicate_reads_eliminated, 1);
+    assert_eq!(buf.database_reads, 0);
+
+    // Flush threshold reached: writes to 4 more distinct keys trigger flush
+    for i in 1..=4 {
+        buf.write("t1", &format!("key_{i}"), format!("val_{i}"), 20);
+    }
+
+    assert_eq!(buf.flushes_performed, 1);
+    assert_eq!(
+        buf.persisted_writes, 1,
+        "Batched flush should perform 1 database write"
+    );
+    assert_eq!(buf.current_deferred_operations, 0);
+    assert!(buf.max_durability_exposure_ticks >= 10);
+}
+
+// 64. CAS Deduplication and Strict Tenant Isolation
+#[test]
+fn test_64_cas_deduplication_and_strict_tenant_isolation() {
+    use galxai::CasSimulator;
+
+    let mut cas = CasSimulator::new();
+    let payload = b"Deterministic payload content for cryptographic CAS deduplication";
+
+    // Tenant A stores payload -> Uploads blob
+    let hash_a = cas.store_cas("tenant_A", payload, 10);
+    assert_eq!(cas.storage_writes, 1);
+    assert_eq!(cas.bytes_avoided, 0);
+
+    // Tenant A stores identical payload again -> Deduplicated!
+    let hash_a2 = cas.store_cas("tenant_A", payload, 15);
+    assert_eq!(hash_a, hash_a2);
+    assert_eq!(cas.duplicate_blobs_detected, 1);
+    assert_eq!(cas.storage_operations_avoided, 1);
+    assert!(cas.bytes_avoided > 0);
+
+    // Tenant B stores identical payload -> STRICT TENANT ISOLATION!
+    // Must NOT deduplicate across tenant boundaries!
+    let hash_b = cas.store_cas("tenant_B", payload, 20);
+    assert_eq!(hash_a, hash_b);
+    assert_eq!(
+        cas.storage_writes, 2,
+        "Tenant B must perform its own upload"
+    );
+    assert_eq!(
+        cas.duplicate_blobs_detected, 1,
+        "Cross-tenant deduplication is strictly prohibited"
+    );
+
+    // Test garbage collection
+    cas.release_reference("tenant_A", &hash_a);
+    cas.release_reference("tenant_A", &hash_a); // now 0 references
+    let collected = cas.garbage_collect("tenant_A");
+    assert_eq!(collected, 1);
+}
+
+// 65. Virtual Resource Manager Multi-Dimensional Capacity
+#[test]
+fn test_65_virtual_resource_manager_multidimensional_pressure() {
+    use galxai::{ResourceLimits, VirtualResourceManager};
+
+    let limits = ResourceLimits {
+        max_memory_bytes: 1024,
+        max_storage_bytes: 4096,
+        max_concurrent_executions: 2,
+        max_queue_depth: 3,
+        bandwidth_limit_kb_per_tick: 10,
+        max_cpu_units_per_tick: 5000,
+    };
+
+    let mut rm = VirtualResourceManager::new(limits);
+
+    // Queue capacity test
+    assert!(rm.enqueue());
+    assert!(rm.enqueue());
+    assert!(rm.enqueue());
+    assert!(!rm.enqueue(), "Queue limit of 3 exceeded");
+
+    // Concurrency limit test
+    assert!(rm.acquire_slot());
+    assert!(rm.acquire_slot());
+    assert!(!rm.acquire_slot(), "Execution slots limited to 2");
+
+    // Memory budget test
+    assert!(rm.allocate_memory(800));
+    assert!(
+        !rm.allocate_memory(500),
+        "Memory allocation must fail when budget exceeded"
+    );
+
+    // Time advance and memory-time integration
+    rm.advance_time(10);
+    let snap = rm.snapshot();
+    assert_eq!(snap.peak_memory_bytes, 800);
+    assert_eq!(snap.memory_time_byte_ticks, 8000);
+    assert_eq!(snap.queue_saturation_events, 1);
+}
+
+// 66. Failure Injection and Adversarial Correctness
+#[test]
+fn test_66_failure_injection_and_adversarial_correctness() {
+    use galxai::{
+        ExecutionStrategy, FaultInjectionConfig, ResourceLimits, SimulationEngine,
+        SyntheticCostModel, WorkloadPattern,
+    };
+
+    let fault_config = FaultInjectionConfig {
+        enabled: true,
+        provider_timeout_rate: 0.25, // 25% timeouts
+        storage_write_failure_rate: 0.0,
+        leader_panic_rate: 0.0,
+        leader_disappearance_rate: 0.0,
+        stale_cache_rate: 0.0,
+        late_completion_rate: 0.0,
+        memory_exhaustion_rate: 0.0,
+    };
+
+    let report = SimulationEngine::run_experiment(
+        "fault_test",
+        ExecutionStrategy::FullGalx,
+        WorkloadPattern::Mixed,
+        42,
+        50,
+        &SyntheticCostModel::balanced(),
+        ResourceLimits::default(),
+        fault_config,
+        None,
+    );
+
+    assert!(
+        report.executions.failed_requests > 0,
+        "Fault injector must induce accounted failures"
+    );
+    assert_eq!(
+        report.executions.succeeded_requests + report.executions.failed_requests,
+        report.executions.total_requests,
+        "Every request must terminate authoritatively"
+    );
+}
+
+// 67. Adaptive Optimization Decision Heuristics
+#[test]
+fn test_67_adaptive_optimization_decision_engine() {
+    use galxai::{AdaptiveDecisionEngine, SyntheticCostModel, SyntheticRequest};
+
+    let cost_model = SyntheticCostModel::balanced();
+
+    let mut req = SyntheticRequest {
+        request_id: "req_ad".to_string(),
+        tenant_id: "t1".to_string(),
+        execution_identity: "key_ad".to_string(),
+        arrival_tick: 1,
+        payload_bytes: 1024,
+        prompt: "task".to_string(),
+        expected_tokens: 50,
+        idempotency_key: None,
+        workspace_id: "ws".to_string(),
+        generation: 1,
+        dependency_fingerprint: None,
+        git_head: None,
+        runtime_version: None,
+        tool_version: None,
+        is_side_effecting: false,
+        relevant_file_hashes: None,
+    };
+
+    // Low memory pressure -> Admit
+    let dec1 = AdaptiveDecisionEngine::decide_cache_admission(&req, 0.2, &cost_model);
+    assert!(dec1.allow);
+
+    // Side-effecting request -> Reject
+    req.is_side_effecting = true;
+    let dec2 = AdaptiveDecisionEngine::decide_cache_admission(&req, 0.2, &cost_model);
+    assert!(!dec2.allow);
+
+    // Tiny payload CAS decision
+    let cas_dec = AdaptiveDecisionEngine::decide_cas_usage(32, &cost_model);
+    assert!(cas_dec.allow); // under balanced model hashing is cheap
+
+    // Extreme memory pressure -> Deny write buffering
+    let buf_dec = AdaptiveDecisionEngine::decide_buffering(0.95, &cost_model);
+    assert!(
+        !buf_dec.allow,
+        "Extreme memory pressure must force immediate persistence"
+    );
+}
+
+// 68. Parameter Sensitivity Sweeps & Break-Even Discovery
+#[test]
+fn test_68_parameter_sensitivity_sweeps_and_break_even_detection() {
+    use galxai::{ExecutionStrategy, SensitivityEngine, WorkloadPattern};
+
+    // 1. Mixed Workload: Provider Cost Multiplier Sweep
+    let multipliers = [0.1, 0.5, 1.0, 2.0, 5.0];
+    let sweep = SensitivityEngine::sweep_provider_cost(
+        WorkloadPattern::Mixed,
+        ExecutionStrategy::FullGalx,
+        42,
+        40,
+        &multipliers,
+    );
+
+    assert_eq!(sweep.points.len(), 5);
+    assert!(
+        sweep.break_even_threshold.is_some(),
+        "Break-even threshold must be detected on mixed workload"
+    );
+    let point_high = sweep.points.last().unwrap();
+    assert!(point_high.net_savings > 0.0);
+
+    // 2. Cache Capacity Sweep: Investigate diminishing returns
+    let capacities = [2, 8, 32, 128];
+    let cap_sweep = SensitivityEngine::sweep_cache_capacity(
+        WorkloadPattern::Zipfian,
+        ExecutionStrategy::FullGalx,
+        42,
+        40,
+        &capacities,
+    );
+    assert_eq!(cap_sweep.points.len(), 4);
+    assert!(cap_sweep.points[0].total_cost > 0.0);
+}
+
+// 69. Synthetic Laboratory Full Adversarial Faults, Reconciliation & Disappearance
+#[test]
+fn test_69_synthetic_laboratory_full_adversarial_reconciliation_and_disappearance() {
+    use galxai::{
+        ExecutionStrategy, FaultInjectionConfig, ResourceLimits, SimulationEngine,
+        SingleFlightSimulator, SyntheticCostModel, WorkloadPattern,
+    };
+
+    // 1. Single-Flight Simulator explicit timeout eviction
+    let mut sf = SingleFlightSimulator::new(30); // 30 ticks timeout
+    let _ = sf.enter_or_wait("tenant_1", "task_key", "req_lead", 10, false);
+    let _ = sf.enter_or_wait("tenant_1", "task_key", "req_waiter1", 12, false);
+    let _ = sf.enter_or_wait("tenant_1", "task_key", "req_waiter2", 15, false);
+
+    // At tick 20 (not timed out yet)
+    let evicted_early = sf.check_timeouts(20);
+    assert!(evicted_early.is_empty());
+
+    // At tick 45 (> 30 ticks since tick 10): leader timed out!
+    let evicted = sf.check_timeouts(45);
+    assert_eq!(evicted.len(), 1);
+    assert_eq!(
+        evicted[0].1.len(),
+        2,
+        "Both waiters must be returned on timeout eviction"
+    );
+    assert_eq!(sf.failovers_triggered, 1);
+    assert_eq!(sf.bypasses, 2);
+
+    // 2. Full simulation with leader disappearance, timeouts, and reconciliation
+    let fault_config = FaultInjectionConfig {
+        enabled: true,
+        provider_timeout_rate: 0.20,
+        storage_write_failure_rate: 0.10,
+        leader_panic_rate: 0.10,
+        leader_disappearance_rate: 0.10,
+        stale_cache_rate: 0.10,
+        late_completion_rate: 0.10,
+        memory_exhaustion_rate: 0.10,
+    };
+
+    let report = SimulationEngine::run_experiment(
+        "adversarial_laboratory",
+        ExecutionStrategy::FullGalx,
+        WorkloadPattern::Mixed,
+        42,
+        60,
+        &SyntheticCostModel::balanced(),
+        ResourceLimits::default(),
+        fault_config,
+        None,
+    );
+
+    // Authoritative settlement check
+    assert_eq!(
+        report.executions.succeeded_requests + report.executions.failed_requests,
+        report.executions.total_requests,
+        "Every request must terminate authoritatively despite severe adversarial faults"
+    );
+
+    // Reconciliations or accounted outcomes must have occurred
+    assert!(
+        report.executions.reconciliations > 0
+            || report.executions.recovered_requests > 0
+            || report.executions.failed_requests > 0,
+        "Adversarial faults must trigger fault injection and reconciliation pathways"
+    );
+
+    // Synthetic CPU units must be accounted for
+    assert!(report.resources.synthetic_cpu_units > 0);
+}
+
+// 70. Multi-Dimensional Sensitivity Sweeps: Concurrency, Storage Cost & Failure Rate
+#[test]
+fn test_70_multidimensional_sensitivity_sweeps_concurrency_zipf_storage() {
+    use galxai::{ExecutionStrategy, SensitivityEngine, WorkloadPattern};
+
+    let seed = 42;
+    let count = 40;
+
+    // 1. Concurrency slots sweep
+    let slots = [1, 2, 4, 8, 16];
+    let concurrency_sweep = SensitivityEngine::sweep_concurrency(
+        WorkloadPattern::ConcurrentHotKeys,
+        ExecutionStrategy::FullGalx,
+        seed,
+        count,
+        &slots,
+    );
+    assert_eq!(concurrency_sweep.points.len(), 5);
+    let p95_slot1 = concurrency_sweep.points[0].p95_latency;
+    let p95_slot16 = concurrency_sweep.points[4].p95_latency;
+    assert!(
+        p95_slot1 >= p95_slot16,
+        "Lower concurrency limit must increase queueing latency"
+    );
+
+    // 2. Storage cost multiplier sweep
+    let storage_mults = [0.1, 0.5, 1.0, 5.0, 10.0];
+    let storage_sweep = SensitivityEngine::sweep_storage_cost(
+        WorkloadPattern::LargePayload,
+        ExecutionStrategy::FullGalx,
+        seed,
+        count,
+        &storage_mults,
+    );
+    assert_eq!(storage_sweep.points.len(), 5);
+    assert!(storage_sweep.points[4].total_cost > storage_sweep.points[0].total_cost);
+
+    // 3. Failure rate sweep
+    let failure_rates = [0.0, 0.1, 0.2, 0.4];
+    let failure_sweep = SensitivityEngine::sweep_failure_rate(
+        WorkloadPattern::Mixed,
+        ExecutionStrategy::FullGalx,
+        seed,
+        count,
+        &failure_rates,
+    );
+    assert_eq!(failure_sweep.points.len(), 4);
+    assert_eq!(failure_sweep.points[0].parameter_value, 0.0);
+}
+
+#[test]
+fn test_71_commission8_predictive_comparison_is_explainable_and_deterministic() {
+    use galxai::{
+        ExecutionStrategy, OptimizationMechanism, SimulationEngine, SyntheticCostModel,
+        WorkloadPattern,
+    };
+
+    let first = SimulationEngine::run_predictive_comparative_experiment(
+        WorkloadPattern::HighlyRepetitive,
+        8108,
+        60,
+        &SyntheticCostModel::balanced(),
+    );
+    let second = SimulationEngine::run_predictive_comparative_experiment(
+        WorkloadPattern::HighlyRepetitive,
+        8108,
+        60,
+        &SyntheticCostModel::balanced(),
+    );
+
+    assert_eq!(first.reports.len(), 6);
+    assert_eq!(
+        serde_json::to_vec(&first).unwrap(),
+        serde_json::to_vec(&second).unwrap(),
+        "identical seed and configuration must produce bit-identical JSON"
+    );
+
+    let adaptive = first
+        .reports
+        .iter()
+        .find(|report| report.strategy == ExecutionStrategy::AdaptiveGalx)
+        .unwrap();
+    assert!(!adaptive.decision_trace.is_empty());
+    assert!(adaptive.economics.decision_overhead_cost > 0.0);
+
+    for strategy in [
+        ExecutionStrategy::PredictiveEconomic,
+        ExecutionStrategy::PredictiveHysteresis,
+    ] {
+        let report = first
+            .reports
+            .iter()
+            .find(|r| r.strategy == strategy)
+            .unwrap();
+        assert!(report.workload_classification.is_some());
+        assert!(!report.decision_trace.is_empty());
+        assert!(report.decision_overhead.total_cpu_units() > 0);
+        assert!(report.economics.decision_overhead_cost > 0.0);
+        assert!(report
+            .decision_trace
+            .iter()
+            .all(|decision| !decision.explanation.is_empty()));
+        for mechanism in [
+            OptimizationMechanism::JoyRide,
+            OptimizationMechanism::SingleFlight,
+            OptimizationMechanism::WriteBuffering,
+            OptimizationMechanism::CasDeduplication,
+        ] {
+            assert!(report
+                .decision_trace
+                .iter()
+                .any(|decision| decision.mechanism == mechanism));
+        }
+    }
+}
+
+#[test]
+fn test_72_commission8_direct_execution_bypasses_write_buffering() {
+    use galxai::{ExecutionStrategy, SimulationEngine, SyntheticCostModel, WorkloadPattern};
+
+    let direct = SimulationEngine::run_experiment(
+        "direct",
+        ExecutionStrategy::DirectExecution,
+        WorkloadPattern::HighlyRepetitive,
+        8109,
+        60,
+        &SyntheticCostModel::balanced(),
+        Default::default(),
+        Default::default(),
+        None,
+    );
+    let full = SimulationEngine::run_experiment(
+        "full",
+        ExecutionStrategy::FullGalx,
+        WorkloadPattern::HighlyRepetitive,
+        8109,
+        60,
+        &SyntheticCostModel::balanced(),
+        Default::default(),
+        Default::default(),
+        None,
+    );
+
+    assert_eq!(direct.operations.operations_deferred, 0);
+    assert!(full.operations.operations_deferred > 0);
+    assert!(direct.operations.database_writes > 0);
+}
+
+#[test]
+fn test_73_commission8_transition_experiment_reports_drift_and_adaptation() {
+    use galxai::{
+        ExecutionStrategy, SimulationEngine, SyntheticCostModel, TransitionKind,
+        TransitionScenario, WorkloadPattern,
+    };
+
+    let scenario = TransitionScenario {
+        kind: TransitionKind::RepetitiveToUniform,
+        phase1_workload: WorkloadPattern::HighlyRepetitive,
+        phase1_requests: 60,
+        phase2_workload: WorkloadPattern::UniformRandom,
+        phase2_requests: 60,
+        transition_window_requests: 0,
+        seed: 8110,
+    };
+    let report = SimulationEngine::run_transition_comparative_experiment(
+        &scenario,
+        &SyntheticCostModel::balanced(),
+    );
+    assert_eq!(report.transition, Some(TransitionKind::RepetitiveToUniform));
+    assert_eq!(report.reports.len(), 6);
+    let hysteresis = report
+        .reports
+        .iter()
+        .find(|r| r.strategy == ExecutionStrategy::PredictiveHysteresis)
+        .unwrap();
+    assert!(hysteresis.workload_classification.is_some());
+    assert!(report.transition_metrics.is_some());
+}
+
+#[test]
+fn test_74_commission9_ablation_is_deterministic_and_accounts_cost_dimensions() {
+    use galxai::{
+        ExecutionStrategy, MechanismAttributionConfig, SimulationEngine, WorkloadPattern,
+    };
+
+    let config = MechanismAttributionConfig {
+        scenario_label: "test attribution".into(),
+        workload: WorkloadPattern::HighlyRepetitive,
+        seed: 9009,
+        request_count: 30,
+        ..Default::default()
+    };
+    let first = SimulationEngine::run_mechanism_attribution(config.clone());
+    let second = SimulationEngine::run_mechanism_attribution(config);
+    assert_eq!(first.reports.len(), 15);
+    assert_eq!(
+        serde_json::to_vec(&first).unwrap(),
+        serde_json::to_vec(&second).unwrap(),
+        "same seed and full configuration must reproduce the attribution JSON"
+    );
+    assert!(first.contributions.iter().all(|item| item.total_cost > 0.0));
+    assert_eq!(first.interactions.len(), 8);
+
+    for report in &first.reports {
+        assert_eq!(report.request_count, 30);
+        assert_eq!(report.seed, 9009);
+        assert!(
+            (report.cost_breakdown.total() - report.economics.total_synthetic_cost).abs() < 0.001,
+            "per-resource cost breakdown must sum to the report total"
+        );
+    }
+
+    let broccoli = first
+        .reports
+        .iter()
+        .find(|report| report.strategy == ExecutionStrategy::BroccoliDbOnly)
+        .unwrap();
+    let cas = first
+        .reports
+        .iter()
+        .find(|report| report.strategy == ExecutionStrategy::CasOnly)
+        .unwrap();
+    assert_eq!(broccoli.operations.hashing_operations, 0);
+    assert!(broccoli.operations.buffer_flushes > 0);
+    assert!(cas.operations.hashing_operations > 0);
+    assert_eq!(cas.operations.buffer_flushes, 0);
+}
+
+#[test]
+fn test_75_commission9_buffered_writes_count_commits_and_memory_time() {
+    use galxai::{
+        ExecutionStrategy, FaultInjectionConfig, ResourceLimits, SimulationEngine,
+        SyntheticCostModel, WorkloadPattern,
+    };
+
+    let mut limits = ResourceLimits::default();
+    limits.max_memory_bytes = 1024 * 1024;
+    let report = SimulationEngine::run_experiment(
+        "Commission 9 constrained buffering",
+        ExecutionStrategy::BroccoliDbOnly,
+        WorkloadPattern::HighlyRepetitive,
+        9010,
+        50,
+        &SyntheticCostModel::balanced(),
+        limits,
+        FaultInjectionConfig::default(),
+        None,
+    );
+    assert!(report.operations.coalesced_writes > 0);
+    assert!(report.operations.database_writes > report.operations.buffer_flushes);
+    assert_eq!(
+        report.operations.database_commit_operations,
+        report.operations.buffer_flushes
+    );
+    assert!(report.resources.memory_time_byte_ticks > 0);
+    assert!(report.operations.max_durability_exposure_ticks > 0);
+}
+
+#[test]
+fn test_76_commission9_provider_break_even_reconstruction_is_traceable() {
+    use galxai::{ExecutionStrategy, SimulationEngine, WorkloadPattern};
+
+    let report =
+        SimulationEngine::run_provider_break_even_reconciliation(WorkloadPattern::Mixed, 9011, 20);
+    assert_eq!(report.profiles.len(), 4);
+    assert_eq!(report.provider_cost_multipliers[0], 0.0);
+    assert!(report.provider_cost_multipliers.contains(&0.08));
+    assert_eq!(report.profiles[0].request_count, 20);
+    assert_eq!(report.profiles[1].request_count, 40);
+    assert_eq!(report.profiles[2].request_count, 20);
+    assert_eq!(report.profiles[3].request_count, 20);
+    for profile in &report.profiles {
+        assert_eq!(profile.points.len(), report.provider_cost_multipliers.len());
+        for point in &profile.points {
+            assert!(point
+                .reports
+                .iter()
+                .all(|run| run.seed == 9011 && run.request_count == profile.request_count));
+        }
+    }
+    assert_eq!(
+        report.profiles[0]
+            .break_even_by_strategy
+            .iter()
+            .find(|(strategy, _)| *strategy == ExecutionStrategy::FullGalx)
+            .unwrap()
+            .1,
+        Some(0.0)
+    );
+}
+
+#[test]
+fn test_77_commission10_composition_matrix_is_reproducible_and_charges_decisions() {
+    use galxai::{SimulationEngine, SyntheticCostModel};
+
+    let first =
+        SimulationEngine::run_composition_study_matrix(10_010, 40, &SyntheticCostModel::balanced());
+    let second =
+        SimulationEngine::run_composition_study_matrix(10_010, 40, &SyntheticCostModel::balanced());
+    assert_eq!(first.experiments.len(), 10);
+    assert!(
+        serde_json::to_vec(&first).unwrap() == serde_json::to_vec(&second).unwrap(),
+        "same seed and configuration must reproduce composition decisions and costs"
+    );
+
+    for experiment in &first.experiments {
+        assert_eq!(experiment.request_count, 40);
+        let adaptive = experiment
+            .policy_runs
+            .iter()
+            .find(|run| run.policy == galxai::CompositionPolicy::AdaptiveComposition)
+            .unwrap();
+        assert_eq!(adaptive.decisions.len(), 2);
+        assert!(adaptive.decision_cost > 0.0);
+        assert!(
+            (adaptive.decision_cost
+                - adaptive
+                    .decisions
+                    .iter()
+                    .map(|decision| decision.decision_cost)
+                    .sum::<f64>())
+            .abs()
+                < 0.001
+        );
+        assert!(adaptive.decisions.iter().all(|decision| {
+            decision.request_start_index < decision.request_end_index
+                && decision.explanation.len() > 10
+        }));
+    }
+}
+
+#[test]
+fn test_78_commission10_transition_reports_full_run_and_exposes_adaptation_metrics() {
+    use galxai::{
+        CompositionPolicy, ExecutionStrategy, SimulationEngine, SyntheticCostModel, TransitionKind,
+        TransitionScenario, WorkloadPattern,
+    };
+
+    let scenario = TransitionScenario {
+        kind: TransitionKind::RepetitiveToUniform,
+        phase1_workload: WorkloadPattern::HighlyRepetitive,
+        phase1_requests: 40,
+        phase2_workload: WorkloadPattern::UniformRandom,
+        phase2_requests: 40,
+        transition_window_requests: 0,
+        seed: 10_011,
+    };
+    let report = SimulationEngine::run_composition_transition_experiment(
+        &scenario,
+        &SyntheticCostModel::balanced(),
+        20,
+    );
+    assert_eq!(report.request_count, 80);
+    assert_eq!(report.transition, Some(TransitionKind::RepetitiveToUniform));
+    assert!(report.fixed_reports.iter().any(|run| {
+        run.strategy == ExecutionStrategy::JoyRideCas && run.request_count == report.request_count
+    }));
+    let adaptive = report
+        .policy_runs
+        .iter()
+        .find(|run| run.policy == CompositionPolicy::AdaptiveComposition)
+        .unwrap();
+    let metrics = adaptive.transition_metrics.as_ref().unwrap();
+    assert!(adaptive.decision_cost > 0.0);
+    assert!(metrics.detection_delay_requests <= report.request_count);
+    assert!(metrics.adaptation_delay_requests <= report.request_count);
+    assert_eq!(adaptive.segment_reports.len(), 4);
+
+    let cold_to_hot = TransitionScenario {
+        kind: TransitionKind::ColdToHotKeys,
+        phase1_workload: WorkloadPattern::UniformRandom,
+        phase1_requests: 40,
+        phase2_workload: WorkloadPattern::ConcurrentHotKeys,
+        phase2_requests: 40,
+        transition_window_requests: 0,
+        seed: 10_013,
+    };
+    let (requests, _, transition_index) =
+        galxai::TransitionWorkloadGenerator::generate(&cold_to_hot);
+    assert!(requests[..transition_index]
+        .windows(2)
+        .all(|pair| pair[1].arrival_tick.saturating_sub(pair[0].arrival_tick) >= 70));
+    let hot_phase = &requests[transition_index..];
+    assert!(hot_phase[..12].iter().all(|request| {
+        request.arrival_tick == hot_phase[0].arrival_tick
+            && request.execution_identity == hot_phase[0].execution_identity
+    }));
+}
+
+#[test]
+fn test_79_commission10_tenant_scoping_uses_partitioned_budgets_and_records_fallbacks() {
+    use galxai::{
+        CompositionPolicy, ExecutionStrategy, SimulationEngine, SyntheticCostModel, WorkloadPattern,
+    };
+
+    let report =
+        SimulationEngine::run_tenant_composition_study(10_012, 80, &SyntheticCostModel::balanced());
+    let repeated =
+        SimulationEngine::run_tenant_composition_study(10_012, 80, &SyntheticCostModel::balanced());
+    assert!(serde_json::to_vec(&report).unwrap() == serde_json::to_vec(&repeated).unwrap());
+    assert_eq!(report.tenant_count, 2);
+    assert!(report.resource_budget_per_tenant > 0);
+    assert_eq!(report.per_tenant_runs.len(), 2);
+    assert_eq!(
+        report.shared_mechanism_run.policy,
+        CompositionPolicy::SharedTenantAdmission
+    );
+    assert!(report
+        .shared_mechanism_run
+        .segment_reports
+        .iter()
+        .all(|segment| segment.strategy == ExecutionStrategy::TenantScopedComposition));
+    assert_eq!(report.shared_mechanism_admissions.len(), 2);
+    assert!(report.shared_mechanism_admissions.iter().any(|admission| {
+        admission.workload_profile == WorkloadPattern::HighChurn
+            && admission.selected_strategy == ExecutionStrategy::DirectExecution
+    }));
+    assert!(report.shared_mechanism_admissions.iter().any(|admission| {
+        admission.workload_profile == WorkloadPattern::HighlyRepetitive
+            && admission.selected_strategy == ExecutionStrategy::JoyRideSingleFlightBroccoliDb
+    }));
+    assert!(report.per_tenant_runs.iter().all(|(_, run)| {
+        run.policy == CompositionPolicy::TenantScopedComposition
+            && !run.decisions.is_empty()
+            && run.decisions.iter().all(|decision| {
+                !decision.explanation.is_empty() && decision.selected_mechanisms.len() <= 4
+            })
+    }));
+    assert!(report.cross_tenant_isolation_note.contains("not simulated"));
+}
+
+#[test]
+fn test_80_commission10_broccolidb_and_cas_correctness_suite_passes() {
+    use galxai::SimulationEngine;
+
+    let report = SimulationEngine::run_mechanism_correctness_suite();
+    assert!(report.synthetic_only);
+    assert!(report.all_checks_passed);
+    assert!(report.broccoli_db.read_through_pending_write);
+    assert!(report.broccoli_db.write_coalescing_preserves_latest);
+    assert!(report.broccoli_db.flush_ordering_preserves_sequence);
+    assert!(report.broccoli_db.crash_replay_restores_latest);
+    assert!(report.broccoli_db.duplicate_flush_prevented);
+    assert!(report.broccoli_db.failed_flush_is_atomic);
+    assert!(report.cas.retrieval_round_trip);
+    assert!(report.cas.integrity_mismatch_detected);
+    assert!(report.cas.tenant_isolation_preserved);
+    assert!(report.cas.orphan_retrievable_before_gc);
+    assert!(report.cas.gc_removed_orphan);
+    assert!(report.cas.failed_gc_is_atomic);
+    assert_eq!(report.cas.reference_interleaving_count, 5);
+    assert!(report
+        .limitations
+        .iter()
+        .any(|note| note.contains("not a production persistence integration")));
+}
+
+#[test]
+fn test_81_commission11_causal_trace_matches_request_and_provider_avoidance_accounting() {
+    use galxai::{
+        ExecutionStrategy, FaultInjectionConfig, ResourceLimits, SimulationEngine,
+        SyntheticCostModel, WorkloadPattern,
+    };
+
+    let report = SimulationEngine::run_experiment(
+        "commission11_trace_regression",
+        ExecutionStrategy::FullGalx,
+        WorkloadPattern::HighlyRepetitive,
+        11_001,
+        80,
+        &SyntheticCostModel::balanced(),
+        ResourceLimits::default(),
+        FaultInjectionConfig::default(),
+        None,
+    );
+    let accepted = report
+        .causal_trace
+        .iter()
+        .filter(|event| event.operation == galxai::CausalOperation::RequestAccepted)
+        .count();
+    let avoided = report
+        .causal_trace
+        .iter()
+        .filter(|event| event.operation == galxai::CausalOperation::ProviderAvoided)
+        .count() as u64;
+    assert_eq!(accepted, report.request_count);
+    assert_eq!(avoided, report.operations.gross_operations_avoided);
+    assert!(report
+        .causal_trace
+        .iter()
+        .any(|event| event.operation == galxai::CausalOperation::CacheHit));
+    assert!(report
+        .causal_trace
+        .iter()
+        .any(|event| event.operation == galxai::CausalOperation::WriteFlush));
+    assert!(report
+        .causal_trace
+        .iter()
+        .filter(|event| event.operation == galxai::CausalOperation::ProviderAvoided)
+        .all(|event| !event.explanation.is_empty()));
+}
+
+#[test]
+fn test_82_commission11_billing_models_distinguish_logical_savings_from_bill_reductions() {
+    use galxai::{
+        bill_report, BillingModel, ExecutionStrategy, FaultInjectionConfig, ResourceLimits,
+        SimulationEngine, SyntheticCostModel, SyntheticInfrastructureProfile, WorkloadPattern,
+    };
+
+    let direct = SimulationEngine::run_experiment(
+        "commission11_direct",
+        ExecutionStrategy::DirectExecution,
+        WorkloadPattern::HighlyRepetitive,
+        11_002,
+        80,
+        &SyntheticCostModel::balanced(),
+        ResourceLimits::default(),
+        FaultInjectionConfig::default(),
+        None,
+    );
+    let galx = SimulationEngine::run_experiment(
+        "commission11_full",
+        ExecutionStrategy::FullGalx,
+        WorkloadPattern::HighlyRepetitive,
+        11_002,
+        80,
+        &SyntheticCostModel::balanced(),
+        ResourceLimits::default(),
+        FaultInjectionConfig::default(),
+        None,
+    );
+    assert!(galx.operations.provider_invocations < direct.operations.provider_invocations);
+
+    let mut request_profile = SyntheticInfrastructureProfile::default();
+    request_profile.billing_model = BillingModel::RequestBased;
+    let request_direct = bill_report(&direct, &request_profile);
+    let request_galx = bill_report(&galx, &request_profile);
+    assert!(request_galx.provider_cost < request_direct.provider_cost);
+
+    let mut provisioned_profile = SyntheticInfrastructureProfile::default();
+    provisioned_profile.billing_model = BillingModel::Provisioned;
+    provisioned_profile.allow_provisioned_downsize = false;
+    let provisioned_direct = bill_report(&direct, &provisioned_profile);
+    let provisioned_galx = bill_report(&galx, &provisioned_profile);
+    assert_eq!(
+        provisioned_galx.database_capacity_cost,
+        provisioned_direct.database_capacity_cost
+    );
+    assert!(request_profile.validate().is_ok());
+}
+
+#[test]
+fn test_83_commission11_population_and_hypothetical_spend_bounds_are_explicit() {
+    use galxai::{
+        materialize_population, BillingModel, SimulationEngine, SyntheticWorkloadPopulation,
+    };
+
+    let population = SyntheticWorkloadPopulation {
+        name: "reproducible_phase_mix".into(),
+        key_reuse: 0.75,
+        transition_fraction: 0.25,
+        payload_multiplier: 2.0,
+        ..Default::default()
+    };
+    assert_eq!(
+        materialize_population(&population, 40, 11_003),
+        materialize_population(&population, 40, 11_003)
+    );
+
+    let report = SimulationEngine::run_commission11_study(11_004, 100);
+    assert_eq!(report.benchmarks.len(), 7);
+    assert!(report
+        .benchmarks
+        .iter()
+        .all(|benchmark| benchmark.static_best_strategy != "adaptive"));
+    assert!(!report.benchmarks[1].overlap_attribution.is_empty());
+    assert!(report.benchmarks[1]
+        .overlap_attribution
+        .iter()
+        .all(|event| {
+            event.operation == galxai::CausalOperation::MechanismOverlap
+                && event.treatment == galxai::OperationTreatment::Overlap
+                && event.quantity == 1
+        }));
+    assert_eq!(report.sensitivity.len(), 6 * 3 * 3 * 3 * 2 * 3);
+    let envelope = report.economic_envelope;
+    assert_eq!(envelope.total_hypothetical_spend, 100_000.0);
+    assert_eq!(envelope.database_spend, 50_000.0);
+    assert_eq!(envelope.other_spend, 50_000.0);
+    assert_eq!(envelope.maximum_galx_addressable_database_spend, 22_500.0);
+    assert_eq!(envelope.unresolved_database_waste_low, 4_000.0);
+    assert_eq!(envelope.unresolved_database_waste_high, 7_500.0);
+    assert!(envelope.gross_database_savings <= 22_500.0);
+    assert!(report
+        .sensitivity
+        .iter()
+        .any(|point| point.billing_model == BillingModel::RequestBased));
+    assert!(report
+        .sensitivity
+        .iter()
+        .any(|point| point.billing_model == BillingModel::Provisioned));
+    assert!(report
+        .sensitivity
+        .iter()
+        .any(|point| point.database_spend_share == 0.25));
+    assert!(report
+        .sensitivity
+        .iter()
+        .any(|point| point.allow_provisioned_downsize));
+    assert!(report
+        .sensitivity
+        .iter()
+        .any(|point| !point.allow_provisioned_downsize));
+    assert!(report
+        .caveats
+        .iter()
+        .any(|caveat| caveat.contains("not a forecast")));
+}
+
+#[test]
+fn test_84_commission12_provider_queue_is_bounded_deterministic_and_retries_are_charged() {
+    use galxai::{simulate_provider_execution, ProviderExecutionProfile, ProviderRequest};
+
+    let mut profile = ProviderExecutionProfile {
+        max_concurrency: 2,
+        max_requests_per_minute: 600,
+        median_service_latency_ms: 400,
+        latency_jitter_ms: 0,
+        provider_timeout_ms: 1_000,
+        client_queue_timeout_ms: 3_000,
+        tokens_per_second: 1_000,
+        throttle_probability: 0.0,
+        partial_failure_probability: 0.0,
+        max_retries: 1,
+        retry_backoff_ms: 50,
+    };
+    let requests: Vec<_> = (0..8)
+        .map(|index| ProviderRequest {
+            request_id: format!("req_{index}"),
+            tenant_pseudonym: format!("tenant_{}", index % 2),
+            arrival_ms: 0,
+            input_tokens: 10,
+            output_tokens: 20,
+        })
+        .collect();
+    let (bounded, trace) = simulate_provider_execution(&requests, &profile, 2.0, 10.0, 12_004);
+    let (repeat, repeat_trace) =
+        simulate_provider_execution(&requests, &profile, 2.0, 10.0, 12_004);
+    assert_eq!(bounded, repeat);
+    assert_eq!(trace, repeat_trace);
+    assert_eq!(bounded.attempts_started, 8);
+    assert_eq!(bounded.successful_requests, 8);
+    assert!(bounded.peak_in_flight <= profile.max_concurrency);
+    assert!(bounded.queue_wait_total_ms > 0);
+    assert_eq!(bounded.requests_by_tenant_pseudonym.len(), 2);
+    assert!(bounded.latency_p99_ms >= bounded.latency_p50_ms);
+
+    profile.throttle_probability = 1.0;
+    profile.max_requests_per_minute = 6_000;
+    let (retried, _) = simulate_provider_execution(&requests[..2], &profile, 2.0, 10.0, 12_005);
+    assert_eq!(retried.attempts_started, 4);
+    assert_eq!(retried.retries, 2);
+    assert_eq!(retried.throttles, 4);
+    assert_eq!(retried.failed_requests, 2);
+    assert!(retried.retry_cost_usd > 0.0);
+    assert!(retried.provider_cost_usd >= retried.retry_cost_usd);
+}
+
+#[test]
+fn test_85_commission12_selects_the_small_candidate_and_preserves_direct_bypass() {
+    use galxai::{run_commission12_study, Commission12Profile};
+
+    let profile = Commission12Profile::default();
+    assert!(profile.validate().is_ok());
+    let report = run_commission12_study(12_006, 24);
+    assert!(report.synthetic_only);
+    assert_eq!(report.scenarios.len(), 9);
+    assert!(!report.provider_execution_trace.is_empty());
+    assert!(report.thresholds.established_before_results);
+    assert!(report
+        .scenarios
+        .iter()
+        .all(|scenario| scenario.runs.len() == 6));
+    assert!(report
+        .scenarios
+        .iter()
+        .all(|scenario| !scenario.selected_configuration.starts_with("E_")));
+    for workload in ["cold_unique", "high_churn"] {
+        let scenario = report
+            .scenarios
+            .iter()
+            .find(|scenario| scenario.name == workload)
+            .unwrap();
+        assert!(scenario.direct_remains_best);
+        let selective = scenario
+            .runs
+            .iter()
+            .find(|run| run.configuration.starts_with("F_"))
+            .unwrap();
+        assert_eq!(selective.direct_bypass_requests, 24);
+    }
+    assert_eq!(report.hypothetical_spend_envelope.total_usd, 100_000.0);
+    assert_eq!(
+        report
+            .hypothetical_spend_envelope
+            .maximum_hypothesized_database_coverage_usd,
+        22_500.0
+    );
+    assert_eq!(
+        report.hypothetical_spend_envelope.unresolved_waste_low_usd,
+        4_000.0
+    );
+    assert_eq!(
+        report.hypothetical_spend_envelope.unresolved_waste_high_usd,
+        7_500.0
+    );
+    assert_eq!(
+        report
+            .hypothetical_spend_envelope
+            .realized_savings_claimed_usd,
+        0.0
+    );
+    let json = serde_json::to_string(&report.representative_replay_schema).unwrap();
+    assert!(!json.contains("prompt"));
+    assert!(!json.contains("Synthetic task"));
+}
+
+#[test]
+fn test_86_commission12_normalized_replay_fails_closed_on_unknown_freshness() {
+    use galxai::{run_commission12_study_with_replay, Commission12Profile, NormalizedReplayRecord};
+
+    let first = NormalizedReplayRecord {
+        request_id: "replay_a".into(),
+        tenant_pseudonym: "tenant_hash_1".into(),
+        identity_digest: "identity_hash_1".into(),
+        arrival_ms: 10,
+        input_tokens: 100,
+        output_tokens: 20,
+        payload_bytes: 400,
+        cache_safe: true,
+        side_effecting: false,
+        freshness_class: "unknown".into(),
+        workload_label: "consented_example".into(),
+    };
+    let records = vec![
+        first.clone(),
+        NormalizedReplayRecord {
+            request_id: "replay_b".into(),
+            arrival_ms: 11,
+            ..first
+        },
+    ];
+    let report = run_commission12_study_with_replay(
+        12_007,
+        10,
+        Commission12Profile::default(),
+        records.clone(),
+    )
+    .unwrap();
+    let replay = report
+        .scenarios
+        .iter()
+        .find(|scenario| scenario.name == "normalized_replay")
+        .unwrap();
+    let joyride = replay
+        .runs
+        .iter()
+        .find(|run| run.configuration.starts_with("B_"))
+        .unwrap();
+    assert_eq!(joyride.cache_safe_reuse_count, 0);
+    assert_eq!(joyride.unsafe_reuse_rejections, 2);
+
+    let duplicate_id = vec![records[0].clone(), records[0].clone()];
+    assert!(run_commission12_study_with_replay(
+        12_008,
+        10,
+        Commission12Profile::default(),
+        duplicate_id
+    )
+    .is_err());
+}
+
+#[test]
+fn test_87_commission13_conserves_capacity_and_separates_realized_value() {
+    use galxai::{default_capacity_study_config, run_commission13_study_with_config};
+
+    let mut config = default_capacity_study_config();
+    config.profiles.truncate(1);
+    config.increasing_demand_rps = vec![1.0, 4.0];
+    let report = run_commission13_study_with_config(13_001, 12, config).unwrap();
+
+    assert!(report.synthetic_only);
+    assert_eq!(report.economic_envelope.realized_savings_usd, 0.0);
+    assert!(report.economic_envelope.capacity_value_is_separate);
+    assert_eq!(report.constant_demand.len(), 6);
+    assert_eq!(report.saturation_curves.len(), 60);
+    assert!(report
+        .constant_demand
+        .iter()
+        .all(|comparison| comparison.runs.len() == 6));
+    assert!(report
+        .constant_demand
+        .iter()
+        .flat_map(|comparison| &comparison.runs)
+        .all(|run| {
+            run.resources.iter().all(|resource| {
+                let accounted = resource.useful_work_consumption
+                    + resource.redundant_work_consumption
+                    + resource.galx_overhead_consumption
+                    + resource.unused_headroom;
+                (resource.provisioned_capacity - accounted).abs() < 1e-6
+                    && resource.unused_headroom >= 0.0
+                    && resource.accounting_identity_error < 1e-6
+            })
+        }));
+    assert!(report
+        .saturation_curves
+        .iter()
+        .all(|point| point.offered_target_rps > 0.0));
+    assert!(!report.provider_execution_trace.is_empty());
+}

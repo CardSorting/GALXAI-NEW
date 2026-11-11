@@ -11,6 +11,14 @@ pub mod providers;
 pub mod storage;
 
 pub use self::api::*;
+pub use core::simulation::*;
+pub use domain::causal_trace::*;
+pub use domain::commission12::*;
+pub use domain::composition::*;
+pub use domain::mechanism_attribution::*;
+pub use domain::predictive::*;
+pub use domain::production_infrastructure::*;
+pub use domain::simulation::*;
 
 use std::sync::Arc;
 
@@ -50,4 +58,3 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
         single_flight,
     )
 }
-

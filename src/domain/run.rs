@@ -250,4 +250,3 @@ pub struct ResultManifest {
     pub terminal_status: RunStatus,
     pub created_at: DateTime<Utc>,
 }
-

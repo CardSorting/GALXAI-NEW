@@ -67,10 +67,9 @@ fn map_error(err: FabricError) -> Response {
         | FabricError::PoolNotFound(_)
         | FabricError::RunNotFound(_)
         | FabricError::ArtifactNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
-        FabricError::UnsupportedCapability { .. } => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "unsupported_capability",
-        ),
+        FabricError::UnsupportedCapability { .. } => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_capability")
+        }
         FabricError::NoAvailableCapacity { .. } => {
             (StatusCode::SERVICE_UNAVAILABLE, "no_available_capacity")
         }
@@ -123,10 +122,7 @@ async fn register_shard_handler(
     }
 }
 
-async fn list_shards_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-) -> Response {
+async fn list_shards_handler(State(fabric): State<HeavensFabric>, headers: HeaderMap) -> Response {
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
@@ -163,10 +159,7 @@ async fn register_pool_handler(
     }
 }
 
-async fn list_pools_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-) -> Response {
+async fn list_pools_handler(State(fabric): State<HeavensFabric>, headers: HeaderMap) -> Response {
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
@@ -176,10 +169,7 @@ async fn list_pools_handler(
     (StatusCode::OK, Json(pools)).into_response()
 }
 
-async fn list_runs_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-) -> Response {
+async fn list_runs_handler(State(fabric): State<HeavensFabric>, headers: HeaderMap) -> Response {
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
@@ -345,7 +335,10 @@ async fn invalidate_cache_handler(
     };
 
     let target = JoyRideInvalidateTarget {
-        scope: req.as_ref().and_then(|r| r.scope_id.as_ref()).map(JoyRideCacheScope::task),
+        scope: req
+            .as_ref()
+            .and_then(|r| r.scope_id.as_ref())
+            .map(JoyRideCacheScope::task),
         cache_kind: req.as_ref().and_then(|r| r.cache_kind),
         owner_task_id: Some(tenant_id),
         workspace_fingerprint: None,
@@ -373,7 +366,9 @@ async fn explain_cache_key_handler(
         Err(e) => return map_error(e),
     };
 
-    let explanation = fabric.joyride.explain_for_tenant(&key, None, Some(&tenant_id));
+    let explanation = fabric
+        .joyride
+        .explain_for_tenant(&key, None, Some(&tenant_id));
     (StatusCode::OK, Json(explanation)).into_response()
 }
 
@@ -591,6 +586,3 @@ async fn head_cas_blob_handler(
         StatusCode::NOT_FOUND.into_response()
     }
 }
-
-
-

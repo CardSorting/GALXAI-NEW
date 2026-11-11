@@ -125,7 +125,9 @@ impl AesGcmVault {
         let nonce_bytes = hex::decode(&envelope.nonce_hex)
             .map_err(|e| CryptoError::InvalidInput(format!("invalid nonce hex: {e}")))?;
         if nonce_bytes.len() != 12 {
-            return Err(CryptoError::InvalidInput("invalid nonce length".to_string()));
+            return Err(CryptoError::InvalidInput(
+                "invalid nonce length".to_string(),
+            ));
         }
         let nonce = Nonce::from_slice(&nonce_bytes);
 
@@ -176,4 +178,3 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     }
     diff == 0
 }
-

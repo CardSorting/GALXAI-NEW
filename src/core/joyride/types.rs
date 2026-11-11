@@ -351,4 +351,3 @@ pub struct JoyRideExplainResult {
     pub fingerprint: Option<String>,
     pub access_count: Option<u64>,
 }
-

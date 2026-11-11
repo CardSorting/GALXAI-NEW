@@ -1,6 +1,9 @@
 // [LAYER: UI]
-use std::collections::{BTreeSet, HashMap};
+#[path = "ui/simulation_cli.rs"]
+mod simulation_cli;
+
 use chrono::Utc;
+use std::collections::{BTreeSet, HashMap};
 
 use galxai::build_default_fabric;
 use galxai::domain::{
@@ -10,6 +13,15 @@ use galxai::domain::{
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() > 1 && (args[1] == "simulate" || args[1] == "sim") {
+        return simulation_cli::run_simulation_cli(&args[2..]);
+    }
+
+    run_default_demo().await
+}
+
+async fn run_default_demo() -> Result<(), Box<dyn std::error::Error>> {
     let fabric = build_default_fabric("heav3ns-platform-encryption-root-secret-v1");
 
     // 1. Register tenant & shards with fresh capability evidence
@@ -137,4 +149,3 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
-

@@ -51,9 +51,7 @@ impl ArchitecturalLayer {
             (Core, Ui) => Err(
                 "Core layer cannot import from UI — use events, ports, or callbacks.".to_string(),
             ),
-            (Infrastructure, Ui) => {
-                Err("Infrastructure layer cannot import from UI.".to_string())
-            }
+            (Infrastructure, Ui) => Err("Infrastructure layer cannot import from UI.".to_string()),
             _ => Ok(()),
         }
     }
@@ -232,7 +230,9 @@ pub fn validate_joy_zoning(file_path: &str, content: &str) -> JoyZoningValidatio
         // 2. Validate unidirectional layering constraints
         for (line_no, imported_layer, seg) in extract_crate_imported_layers(content) {
             if let Err(msg) = effective_layer.can_import(imported_layer) {
-                errors.push(format!("{file_name}:{line_no}: {msg} (imported crate::{seg})"));
+                errors.push(format!(
+                    "{file_name}:{line_no}: {msg} (imported crate::{seg})"
+                ));
             }
         }
 
@@ -308,28 +308,35 @@ pub fn validate_joy_zoning(file_path: &str, content: &str) -> JoyZoningValidatio
 
 ///Suggests the best-fitting architectural layer based on code content patterns.
 pub fn suggest_layer_for_content(content: &str) -> Option<(ArchitecturalLayer, &'static str)> {
-    if content.contains("axum::") || content.contains("StatusCode") || content.contains("Router::new")
+    if content.contains("axum::")
+        || content.contains("StatusCode")
+        || content.contains("Router::new")
     {
         return Some((
             ArchitecturalLayer::Ui,
             "Contains HTTP/Axum routing or status presentation patterns — belongs in the UI layer.",
         ));
     }
-    if content.contains("SharedState<") && (content.contains("Ledger") || content.contains("ObjectStore"))
+    if content.contains("SharedState<")
+        && (content.contains("Ledger") || content.contains("ObjectStore"))
     {
         return Some((
             ArchitecturalLayer::Infrastructure,
             "Contains storage, ledger, or external adapter persistence patterns.",
         ));
     }
-    if content.contains("JoyRide") || content.contains("Spider") || content.contains("FederationRouter")
+    if content.contains("JoyRide")
+        || content.contains("Spider")
+        || content.contains("FederationRouter")
     {
         return Some((
             ArchitecturalLayer::Core,
             "Contains orchestration, federation routing, or execution cache patterns.",
         ));
     }
-    if content.contains("Specification") || content.contains("DomainEvent") || content.contains("Aggregate")
+    if content.contains("Specification")
+        || content.contains("DomainEvent")
+        || content.contains("Aggregate")
     {
         return Some((
             ArchitecturalLayer::Domain,
@@ -361,5 +368,3 @@ pub fn extract_layer_tag(content: &str) -> Option<ArchitecturalLayer> {
 pub fn infer_layer_from_path(file_path: &str) -> ArchitecturalLayer {
     get_path_layer(file_path)
 }
-
-

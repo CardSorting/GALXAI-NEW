@@ -6,9 +6,10 @@
 
 pub mod crypto;
 pub mod joy_zoning;
+pub mod prng;
 pub mod sync;
 
 pub use self::crypto::*;
 pub use self::joy_zoning::*;
+pub use self::prng::*;
 pub use self::sync::*;
-
