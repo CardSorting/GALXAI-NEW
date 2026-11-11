@@ -1845,6 +1845,8 @@ fn test_18_documentation_knowledgebase_wiki_adrs_postmortems_playbooks_integrity
         "src/core/joyride/keys.rs",
         "src/core/joyride/summaries.rs",
         "src/core/joyride/types.rs",
+        "src/core/joyride/engine.rs",
+        "src/core/joyride/compression.rs",
         "src/plumbing/mod.rs",
         "src/plumbing/crypto.rs",
         "src/plumbing/joy_zoning.rs",
@@ -1926,6 +1928,1256 @@ fn test_18_documentation_knowledgebase_wiki_adrs_postmortems_playbooks_integrity
         "429 #99"
     );
 }
+
+// 19. JoyRide Execution Cache Engine: Budget pressure, priority-ranked LRU eviction,
+// secret rejection, and invalidation semantics.
+#[test]
+fn test_19_joyride_engine_budget_pressure_lru_and_invalidation() {
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideEngine,
+        JoyRideInvalidateTarget, JoyRideSafetyClassification, JoyRideSetMetadata,
+        JoyRideValidationFingerprint,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let mut budget = JoyRideBudgetConfig::default();
+    budget.max_total_bytes = 1000; // Small budget for testing eviction
+    budget.max_entry_bytes = 400;
+
+    let engine = JoyRideEngine::new(budget);
+
+    // 1. Admission Control: Reject sensitive secrets
+    let secret_meta = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("task_secret"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 10_000,
+        estimated_bytes: None,
+        fingerprint: "fp_secret".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    let res = engine.set(
+        "joyride:hot:secret",
+        serde_json::json!({ "api_key": "sk-1234567890abcdef123456" }),
+        secret_meta.clone(),
+    );
+    assert!(!res.accepted);
+    assert_eq!(res.reason, "rejected_secrets");
+
+    // 2. Admission Control: Reject Unsafe classification
+    let mut unsafe_meta = secret_meta.clone();
+    unsafe_meta.safety_classification = JoyRideSafetyClassification::Unsafe;
+    let res_unsafe = engine.set(
+        "joyride:hot:unsafe",
+        serde_json::json!({ "safe_key": "value" }),
+        unsafe_meta,
+    );
+    assert!(!res_unsafe.accepted);
+    assert_eq!(res_unsafe.reason, "rejected_unsafe");
+
+    // 3. Admission Control: Reject Oversized entry
+    let mut oversize_meta = secret_meta.clone();
+    oversize_meta.estimated_bytes = Some(500); // exceeds max_entry_bytes = 400
+    let res_oversize = engine.set(
+        "joyride:hot:oversize",
+        serde_json::json!({ "data": "small" }),
+        oversize_meta,
+    );
+    assert!(!res_oversize.accepted);
+    assert_eq!(res_oversize.reason, "rejected_oversize");
+
+    // 4. Memory pressure priority LRU eviction:
+    // Insert HotExecution (rank 0, evicted first) and WorkspaceIndex (rank 4, evicted last)
+    let cleaned_up = Arc::new(AtomicBool::new(false));
+    let cleaned_up_clone = cleaned_up.clone();
+
+    let hot_meta = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("task_hot"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(300),
+        fingerprint: "fp_hot".to_string(),
+        workspace_fingerprint: "ws_1".to_string(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: Some(Arc::new(move |_| {
+            cleaned_up_clone.store(true, Ordering::SeqCst);
+        })),
+        admission_reason: "hot_test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("joyride:hot:1", serde_json::json!({ "k": 1 }), hot_meta).accepted);
+
+    let ws_meta = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::WorkspaceIndex,
+        scope: JoyRideCacheScope::workspace("ws_1"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(350),
+        fingerprint: "fp_ws".to_string(),
+        workspace_fingerprint: "ws_1".to_string(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "ws_test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("joyride:ws:1", serde_json::json!({ "k": 2 }), ws_meta).accepted);
+
+    // Now insert a third entry that triggers memory budget pressure (> 1000 total)
+    let verify_meta = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::Verification,
+        scope: JoyRideCacheScope::verification("v_1"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(400),
+        fingerprint: "fp_v".to_string(),
+        workspace_fingerprint: "ws_1".to_string(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "verify_test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("joyride:verify:1", serde_json::json!({ "k": 3 }), verify_meta).accepted);
+
+    // HotExecution (rank 0) should have been evicted to make room, triggering cleanup handler!
+    assert!(cleaned_up.load(Ordering::SeqCst));
+    assert!(engine.get("joyride:hot:1", None).is_none());
+    // WorkspaceIndex (rank 4) and Verification (rank 3) remain!
+    assert!(engine.get("joyride:ws:1", None).is_some());
+    assert!(engine.get("joyride:verify:1", None).is_some());
+
+    // 5. 11-point fingerprint validation (workspace fingerprint drift marks stale)
+    let mut vf_mismatch = JoyRideValidationFingerprint::default();
+    vf_mismatch.workspace_fingerprint = Some("ws_different_hash".to_string());
+    assert!(engine.get("joyride:ws:1", Some(&vf_mismatch)).is_none());
+
+    // 6. Explicit Invalidation by Target
+    let invalidated = engine.invalidate(JoyRideInvalidateTarget {
+        cache_kind: Some(JoyRideCacheKind::WorkspaceIndex),
+        ..Default::default()
+    });
+    assert_eq!(invalidated, 1);
+    assert!(engine.get("joyride:ws:1", None).is_none());
+
+    // 7. Verify stats & explainability
+    let stats = engine.stats();
+    assert!(stats.hit_count > 0);
+    assert!(stats.eviction_count > 0);
+    assert!(stats.rejected_unsafe_entry_count >= 2);
+
+    let explanation = engine.explain("joyride:verify:1", None);
+    assert!(explanation.exists);
+    assert_eq!(explanation.validity, galxai::core::joyride::JoyRideValidity::Valid);
+}
+
+// 20. Reusable Execution: Avoids repeated provider invocation, eliminates network round trips,
+// and records economic attribution (avoided ops, saved tokens, avoided costs, saved bytes).
+#[test]
+fn test_20_execution_reuse_avoids_provider_call_and_attributes_savings() {
+    let fabric = build_default_fabric("test-secret-reuse");
+    setup_tenant_a(&fabric);
+
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_A",
+            "shard_reuse_1",
+            ProviderKind::OpenAI,
+            "sk-openai-reuse",
+            2,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning, Capability::Streaming])],
+            HashMap::new(),
+        )
+        .unwrap();
+
+    fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_reuse".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "ReusePool".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_reuse_1".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 5,
+        })
+        .unwrap();
+
+    let initial_request = RunSubmissionRequest {
+        model: "gpt-4o".to_string(),
+        provider: Some(ProviderKind::OpenAI),
+        pool_id: None,
+        required_capabilities: vec![Capability::Reasoning],
+        input: vec![ChatMessage {
+            role: "user".to_string(),
+            content: "What is the capital of France?".to_string(),
+        }],
+        stream: true,
+    };
+
+    // First submission: Cache MISS. Must route, queue, and execute through provider.
+    let sub1 = fabric
+        .submit_run("tenant_A", None, initial_request.clone())
+        .unwrap();
+    assert_eq!(sub1.run_status, RunStatus::Dispatched);
+
+    // Worker executes run 1
+    let executed = fabric.process_next_queue_item().unwrap().unwrap();
+    assert_eq!(executed.status, RunStatus::Succeeded);
+
+    // Initial metrics: 1 operation executed, 0 avoided
+    let m1 = fabric.efficiency_metrics();
+    assert_eq!(m1.operations_executed, 1);
+    assert_eq!(m1.operations_avoided, 0);
+    assert!(m1.tokens_consumed > 0);
+    assert!(m1.bytes_transferred_external > 0);
+
+    // Second submission with IDENTICAL query: In-Process JoyRide Cache HIT!
+    // Must return Succeeded immediately without hitting queue or external provider.
+    let sub2 = fabric
+        .submit_run("tenant_A", None, initial_request.clone())
+        .unwrap();
+    assert_eq!(sub2.run_status, RunStatus::Succeeded);
+    assert_ne!(sub1.run_id, sub2.run_id); // Different run_id (reusable work, not duplicate idem key!)
+
+    // Queue must be EMPTY because run 2 was satisfied completely in-process!
+    assert_eq!(fabric.queue.len(), 0);
+
+    // Retrieve result for run 2: Result is valid and contains identical answer!
+    let res2 = fabric.retrieve_result("tenant_A", &sub2.run_id).unwrap();
+    assert!(res2.output_text.contains("[OpenAI:gpt-4o]"));
+
+    // Check Infrastructure Efficiency Metrics:
+    // Operations avoided = 1, tokens saved > 0, bytes served from memory > 0, costs avoided > 0!
+    let m2 = fabric.efficiency_metrics();
+    assert_eq!(m2.operations_executed, 1);
+    assert_eq!(m2.operations_avoided, 1);
+    assert!(m2.tokens_saved > 0);
+    assert!(m2.bytes_served_from_memory > 0);
+    assert!(m2.estimated_cost_cents_avoided > 0.0);
+    assert!(m2.measured_latency_avoided_ms >= 250);
+
+    // Tenant Isolation Invariant: tenant_B submitting the exact same query MUST NOT hit tenant_A's cache!
+    // Register shard & pool for tenant_B
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_B",
+            "shard_reuse_b",
+            ProviderKind::OpenAI,
+            "sk-openai-b",
+            2,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning])],
+            HashMap::new(),
+        )
+        .unwrap();
+    fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_reuse_b".to_string(),
+            tenant_id: "tenant_B".to_string(),
+            name: "ReusePoolB".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_reuse_b".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 5,
+        })
+        .unwrap();
+
+    let sub_b = fabric
+        .submit_run("tenant_B", None, initial_request.clone())
+        .unwrap();
+    // tenant_B experiences a cache MISS and is dispatched to queue!
+    assert_eq!(sub_b.run_status, RunStatus::Dispatched);
+    assert_eq!(fabric.queue.len(), 1);
+}
+
+// 21. TokenCompressionService & JoyRide Cache HTTP Management Gateway API
+#[tokio::test]
+async fn test_21_token_compression_and_cache_management_http_api() {
+    use galxai::core::joyride::TokenCompressionService;
+
+    // 1. Test TokenCompressionService
+    let raw_messages = vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: "You are a helpful assistant.   \n\n\n\n   Please respond succinctly.  ".to_string(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: "Write a short summary.   \r\n\r\n\r\n   Ensure no trailing spaces.  ".to_string(),
+        },
+    ];
+
+    let (optimized, metrics) = TokenCompressionService::optimize_chat_messages(&raw_messages);
+    assert!(metrics.bytes_saved > 0);
+    assert!(metrics.compression_ratio < 1.0);
+    assert!(!optimized[0].content.contains("   "));
+    assert!(!optimized[0].content.contains("\n\n\n"));
+
+    // Output summarization windowing (65% head, 35% tail)
+    let long_output = "A".repeat(1000);
+    let summary = TokenCompressionService::summarize_output(&long_output, 100);
+    assert!(summary.truncated);
+    assert!(summary.summary_bytes < summary.original_bytes);
+    assert!(summary.text.contains("[JoyRide summary truncated"));
+
+    // 2. Test HTTP Gateway Cache Management Endpoints
+    let fabric = build_default_fabric("test-secret-api-cache");
+    setup_tenant_a(&fabric);
+    let app = build_router(fabric);
+
+    // GET /v1/cache/stats
+    let req = Request::builder()
+        .method("GET")
+        .uri("/v1/cache/stats")
+        .header("authorization", "Bearer token_tenant_A")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let stats_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert!(stats_json.get("cache").is_some());
+    assert!(stats_json.get("efficiency").is_some());
+
+    // POST /v1/compress
+    let compress_req = Request::builder()
+        .method("POST")
+        .uri("/v1/compress")
+        .header("authorization", "Bearer token_tenant_A")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&raw_messages).unwrap()))
+        .unwrap();
+    let compress_resp = app.clone().oneshot(compress_req).await.unwrap();
+    assert_eq!(compress_resp.status(), StatusCode::OK);
+    let c_body = compress_resp.into_body().collect().await.unwrap().to_bytes();
+    let c_json: serde_json::Value = serde_json::from_slice(&c_body).unwrap();
+    assert!(c_json.get("optimized_messages").is_some());
+    assert!(c_json.get("metrics").is_some());
+
+    // POST /v1/cache/invalidate
+    let inv_req = Request::builder()
+        .method("POST")
+        .uri("/v1/cache/invalidate")
+        .header("authorization", "Bearer token_tenant_A")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"cache_kind":"hotExecution"}"#))
+        .unwrap();
+    let inv_resp = app.clone().oneshot(inv_req).await.unwrap();
+    assert_eq!(inv_resp.status(), StatusCode::OK);
+    let inv_body = inv_resp.into_body().collect().await.unwrap().to_bytes();
+    let inv_json: serde_json::Value = serde_json::from_slice(&inv_body).unwrap();
+    assert!(inv_json.get("invalidated_count").is_some());
+
+    // GET /v1/cache/explain/non_existent_key
+    let exp_req = Request::builder()
+        .method("GET")
+        .uri("/v1/cache/explain/joyride:hot:unknown")
+        .header("authorization", "Bearer token_tenant_A")
+        .body(Body::empty())
+        .unwrap();
+    let exp_resp = app.oneshot(exp_req).await.unwrap();
+    assert_eq!(exp_resp.status(), StatusCode::OK);
+    let exp_body = exp_resp.into_body().collect().await.unwrap().to_bytes();
+    let exp_json: serde_json::Value = serde_json::from_slice(&exp_body).unwrap();
+    assert_eq!(exp_json["exists"], false);
+    assert_eq!(exp_json["validity"], "missing");
+}
+
+// 22. Canonical Versioned Identity & Semantic Collision Resistance
+#[test]
+fn test_22_canonical_versioned_identity_and_semantic_collision_resistance() {
+    use galxai::core::joyride::ExecutionIdentityV1;
+
+    let req_base = RunSubmissionRequest {
+        model: "gpt-4o".to_string(),
+        provider: Some(ProviderKind::OpenAI),
+        pool_id: None,
+        required_capabilities: vec![Capability::Reasoning, Capability::Streaming],
+        input: vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Calculate 42".to_string(),
+        }],
+        stream: true,
+    };
+
+    let id1 = ExecutionIdentityV1::from_submission("tenant_A", &req_base);
+    let key1 = id1.compute_cache_key();
+
+    // 1. Invariance to capability order and model casing/spacing
+    let mut req_permuted = req_base.clone();
+    req_permuted.model = "  GPT-4O ".to_string();
+    req_permuted.required_capabilities = vec![Capability::Streaming, Capability::Reasoning];
+    let id2 = ExecutionIdentityV1::from_submission("tenant_A", &req_permuted);
+    let key2 = id2.compute_cache_key();
+    assert_eq!(key1, key2);
+
+    // 2. Collision resistance: Different capabilities
+    let mut req_diff_caps = req_base.clone();
+    req_diff_caps.required_capabilities = vec![Capability::Reasoning];
+    let key_diff_caps = ExecutionIdentityV1::from_submission("tenant_A", &req_diff_caps).compute_cache_key();
+    assert_ne!(key1.key, key_diff_caps.key);
+
+    // 3. Collision resistance: Different provider
+    let mut req_diff_prov = req_base.clone();
+    req_diff_prov.provider = Some(ProviderKind::Anthropic);
+    let key_diff_prov = ExecutionIdentityV1::from_submission("tenant_A", &req_diff_prov).compute_cache_key();
+    assert_ne!(key1.key, key_diff_prov.key);
+
+    // 4. Stream transparency: Transport stream flag does not mutate semantic execution identity
+    let mut req_diff_stream = req_base.clone();
+    req_diff_stream.stream = false;
+    let key_diff_stream = ExecutionIdentityV1::from_submission("tenant_A", &req_diff_stream).compute_cache_key();
+    assert_eq!(key1.key, key_diff_stream.key);
+
+    // 5. Collision resistance: Different tenant
+    let key_diff_tenant = ExecutionIdentityV1::from_submission("tenant_B", &req_base).compute_cache_key();
+    assert_ne!(key1.key, key_diff_tenant.key);
+    assert!(key1.key.contains("tenant_A"));
+    assert!(key_diff_tenant.key.contains("tenant_B"));
+}
+
+// 23. Semantic-Preserving Compression: Code blocks and indentation preserved
+#[test]
+fn test_23_compression_preserves_code_blocks_and_markdown_indentation() {
+    use galxai::core::joyride::TokenCompressionService;
+
+    let code_input = "Please review this Python function:   \n\n\n```python\ndef fib(n):\n    if n <= 1:\n        return n\n    return fib(n - 1) + fib(n - 2)\n```\n\n\n   Ensure it handles edge cases.  ";
+    let messages = vec![ChatMessage {
+        role: "user".to_string(),
+        content: code_input.to_string(),
+    }];
+
+    let (optimized, metrics) = TokenCompressionService::optimize_chat_messages(&messages);
+    assert_eq!(metrics.code_blocks_preserved, 1);
+    assert!(metrics.is_lossless);
+    assert!(metrics.bytes_saved > 0);
+
+    // Verify indentation inside the code fence was NOT destroyed
+    let opt_text = &optimized[0].content;
+    assert!(opt_text.contains("    if n <= 1:"));
+    assert!(opt_text.contains("        return n"));
+    assert!(opt_text.contains("    return fib(n - 1) + fib(n - 2)"));
+
+    // Verify outside the fence, excess blank lines were collapsed
+    assert!(!opt_text.contains("\n\n\n"));
+}
+
+// 24. Concurrency & Pre-Execution Cache Interception: Coalesces identical runs
+#[test]
+fn test_24_single_flight_coalesces_concurrent_identical_requests() {
+    let fabric = build_default_fabric("test-secret-sf");
+    setup_tenant_a(&fabric);
+
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_A",
+            "shard_sf_1",
+            ProviderKind::OpenAI,
+            "sk-openai-sf",
+            4,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning, Capability::Streaming])],
+            HashMap::new(),
+        )
+        .unwrap();
+
+    fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_sf".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "SingleFlightPool".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_sf_1".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 5,
+        })
+        .unwrap();
+
+    let request = RunSubmissionRequest {
+        model: "gpt-4o".to_string(),
+        provider: Some(ProviderKind::OpenAI),
+        pool_id: None,
+        required_capabilities: vec![Capability::Reasoning],
+        input: vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Concurrent inference test query".to_string(),
+        }],
+        stream: true,
+    };
+
+    // Submit Run 1 and Run 2 into queue before processing
+    let sub1 = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+    let sub2 = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+    assert_eq!(fabric.queue.len(), 2);
+
+    // Process Run 1: Worker executes paid provider inference and populates cache
+    let res1 = fabric.process_next_queue_item().unwrap().unwrap();
+    assert_eq!(res1.status, RunStatus::Succeeded);
+
+    // Process Run 2: Pre-execution queue-time cache interception satisfies Run 2 without provider call!
+    let res2 = fabric.process_next_queue_item().unwrap().unwrap();
+    assert_eq!(res2.status, RunStatus::Succeeded);
+
+    // Metrics verification: Exactly 1 external operation executed, 1 operation avoided through reuse!
+    let m = fabric.efficiency_metrics();
+    assert_eq!(m.operations_executed, 1);
+    assert_eq!(m.operations_avoided, 1);
+    assert!(m.tokens_saved > 0);
+
+    // Verify both runs have independent, valid result manifests in R2
+    let manifest1 = fabric.r2.load_manifest("tenant_A", &sub1.run_id).unwrap();
+    let manifest2 = fabric.r2.load_manifest("tenant_A", &sub2.run_id).unwrap();
+    assert_eq!(manifest1.terminal_status, RunStatus::Succeeded);
+    assert_eq!(manifest2.terminal_status, RunStatus::Succeeded);
+    assert_ne!(manifest1.run_id, manifest2.run_id);
+}
+
+// 25. Strict Tenant Cache Isolation & HTTP Explain Security
+#[tokio::test]
+async fn test_25_strict_tenant_cache_isolation_and_explain_security() {
+    use galxai::core::joyride::{
+        JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability, JoyRideSafetyClassification,
+        JoyRideSetMetadata,
+    };
+
+    let fabric = build_default_fabric("test-secret-iso");
+    setup_tenant_a(&fabric);
+    let app = build_router(fabric.clone());
+
+    // Tenant A sets an entry
+    let meta = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("tenant_A"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(100),
+        fingerprint: "fp_iso_1".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "iso_test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    fabric.joyride.set("joyride:exec:tenant_A:secret_key", serde_json::json!({"secret": "data"}), meta);
+
+    // Tenant A can retrieve it
+    assert!(fabric.joyride.get_for_tenant("tenant_A", "joyride:exec:tenant_A:secret_key", None).is_some());
+
+    // Tenant B attempting to retrieve Tenant A's entry is strictly DENIED
+    assert!(fabric.joyride.get_for_tenant("tenant_B", "joyride:exec:tenant_A:secret_key", None).is_none());
+    let stats = fabric.joyride.stats();
+    assert_eq!(stats.cross_tenant_access_denied_count, 1);
+
+    // Tenant B calls /v1/cache/explain for Tenant A's key via HTTP
+    let exp_req = Request::builder()
+        .method("GET")
+        .uri("/v1/cache/explain/joyride:exec:tenant_A:secret_key")
+        .header("authorization", "Bearer token_tenant_B")
+        .body(Body::empty())
+        .unwrap();
+    let exp_resp = app.oneshot(exp_req).await.unwrap();
+    assert_eq!(exp_resp.status(), StatusCode::OK);
+    let body_bytes = exp_resp.into_body().collect().await.unwrap().to_bytes();
+    let exp_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    // Must fail-closed: exists = false, validity = missing, no metadata leaked!
+    assert_eq!(exp_json["exists"], false);
+    assert_eq!(exp_json["validity"], "missing");
+}
+
+// 26. Per-Tier Budget Pressure Eviction and Active TTL Sweep
+#[test]
+fn test_26_per_tier_budget_enforcement_and_active_ttl_sweep() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability,
+        JoyRideEngine, JoyRideSafetyClassification, JoyRideSetMetadata,
+    };
+
+    // Budget with 500 bytes for HotExecution, 10_000 max total
+    let mut budget = JoyRideBudgetConfig::default();
+    budget.per_kind_budget_bytes.insert(JoyRideCacheKind::HotExecution, 500);
+    budget.max_total_bytes = 10_000;
+    let engine = JoyRideEngine::new(budget);
+
+    let cleaned_up = Arc::new(AtomicBool::new(false));
+    let cleaned_up_clone = cleaned_up.clone();
+
+    let meta1 = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("t1"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(300),
+        fingerprint: "fp1".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: Some(Arc::new(move |_| {
+            cleaned_up_clone.store(true, Ordering::SeqCst);
+        })),
+        admission_reason: "t1".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("hot:1", serde_json::json!({"n": 1}), meta1.clone()).accepted);
+
+    // Second HotExecution entry (300 bytes) -> 300 + 300 = 600 > kind_budget(500)
+    // Even though total (600) is far below max_total_bytes (10_000), per-tier budget MUST evict hot:1!
+    let mut meta2 = meta1.clone();
+    meta2.fingerprint = "fp2".to_string();
+    meta2.cleanup_handler = None;
+    assert!(engine.set("hot:2", serde_json::json!({"n": 2}), meta2).accepted);
+
+    // hot:1 must be evicted by per-tier pressure, triggering cleanup handler!
+    assert!(cleaned_up.load(Ordering::SeqCst));
+    assert!(engine.get("hot:1", None).is_none());
+    assert!(engine.get("hot:2", None).is_some());
+
+    // Active TTL sweep test: insert entry with 1ms TTL
+    let mut meta_ttl = meta1.clone();
+    meta_ttl.ttl_ms = 1;
+    meta_ttl.fingerprint = "fp_ttl".to_string();
+    meta_ttl.cleanup_handler = None;
+    assert!(engine.set("hot:ttl", serde_json::json!({"n": 3}), meta_ttl).accepted);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let swept = engine.sweep_expired();
+    assert!(swept >= 1);
+    assert!(engine.get("hot:ttl", None).is_none());
+    assert!(engine.stats().expired_sweep_count >= 1);
+}
+
+// 27. Content-Addressable Storage (CAS) Deduplication & Integrity Verification
+#[test]
+fn test_27_content_addressable_storage_deduplication_and_integrity_verification() {
+    let fabric = build_default_fabric("test-secret-cas");
+
+    let payload = b"Hello, Content Addressable Storage in GALX Fabric!".to_vec();
+
+    // 1. Put CAS blob
+    let (key1, hash1) = fabric.r2.put_cas_blob("tenant_A", payload.clone());
+    assert!(key1.contains("tenants/tenant_A/cas/"));
+
+    // 2. Put duplicate CAS blob -> deduplication, same key
+    let (key2, hash2) = fabric.r2.put_cas_blob("tenant_A", payload.clone());
+    assert_eq!(key1, key2);
+    assert_eq!(hash1, hash2);
+
+    // 3. Retrieve and verify cryptographic integrity
+    let retrieved = fabric.r2.get_cas_blob("tenant_A", &hash1).unwrap();
+    assert_eq!(retrieved, payload);
+
+    // 4. Integrity verification failure: corrupt the stored bytes
+    fabric.r2.put_bytes(&key1, b"Tampered malicious payload".to_vec());
+    let tamper_result = fabric.r2.get_cas_blob("tenant_A", &hash1);
+    assert!(tamper_result.is_err());
+    match tamper_result {
+        Err(FabricError::BadRequest(msg)) => {
+            assert!(msg.contains("CAS integrity verification failed"));
+        }
+        other => panic!("expected CAS integrity verification error, got {:?}", other),
+    }
+}
+
+// 28. Side-Effecting Tool Calls Bypass Execution Reuse
+#[test]
+fn test_28_side_effecting_tool_calls_bypass_reuse() {
+    use galxai::core::joyride::ExecutionIdentityV1;
+
+    let pure_result = NormalizedResult {
+        run_id: "run_p".to_string(),
+        tenant_id: "tenant_A".to_string(),
+        provider: ProviderKind::OpenAI,
+        model: "gpt-4o".to_string(),
+        shard_id: "s1".to_string(),
+        output_text: "Pure computation answer".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord::default(),
+        completed_at: Utc::now(),
+    };
+    // Pure computation is safe to reuse
+    assert!(ExecutionIdentityV1::is_result_safe_for_reuse(&pure_result));
+
+    // Execution with tool calls (side effects, external state mutations) must FAIL CLOSED
+    let mut mutating_result = pure_result.clone();
+    mutating_result.tool_calls.push(serde_json::json!({
+        "tool": "modify_database_record",
+        "parameters": { "id": 42 }
+    }));
+    assert!(!ExecutionIdentityV1::is_result_safe_for_reuse(&mutating_result));
+
+    // Empty output is not safe for reuse
+    let mut empty_result = pure_result.clone();
+    empty_result.output_text = "   ".to_string();
+    assert!(!ExecutionIdentityV1::is_result_safe_for_reuse(&empty_result));
+}
+
+// 29. Cache Benchmarking & Disposable Infrastructure Resilience
+#[test]
+fn test_29_cache_benchmarks_and_resilience_under_adversarial_pressure() {
+    use std::time::Instant;
+
+    let fabric = build_default_fabric("test-secret-bench");
+    setup_tenant_a(&fabric);
+
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_A",
+            "shard_bench_1",
+            ProviderKind::OpenAI,
+            "sk-openai-bench",
+            2,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning])],
+            HashMap::new(),
+        )
+        .unwrap();
+
+    fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_bench".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "BenchPool".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_bench_1".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 5,
+        })
+        .unwrap();
+
+    let request = RunSubmissionRequest {
+        model: "gpt-4o".to_string(),
+        provider: Some(ProviderKind::OpenAI),
+        pool_id: None,
+        required_capabilities: vec![Capability::Reasoning],
+        input: vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Benchmark query for cache hit latency".to_string(),
+        }],
+        stream: false,
+    };
+
+    // Cold miss submission + worker execution
+    let sub = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+    assert_eq!(sub.run_status, RunStatus::Dispatched);
+    let _ = fabric.process_next_queue_item().unwrap().unwrap();
+
+    // Warm cache hits benchmark: 100 consecutive submissions
+    let start = Instant::now();
+    let iterations = 100;
+    for _ in 0..iterations {
+        let hit = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+        assert_eq!(hit.run_status, RunStatus::Succeeded);
+    }
+    let total_duration = start.elapsed();
+    let avg_latency_us = total_duration.as_micros() / iterations;
+    assert!(avg_latency_us < 2000, "Cache hit avg latency was {avg_latency_us}us");
+
+    // Disposable Cache Resilience: losing cache entirely never destabilizes system
+    fabric.joyride.clear();
+    assert_eq!(fabric.joyride.stats().entry_count, 0);
+
+    // Submission after cache wipe transparently routes and executes without failure!
+    let recovery_sub = fabric.submit_run("tenant_A", None, request.clone()).unwrap();
+    assert_eq!(recovery_sub.run_status, RunStatus::Dispatched);
+    let recovered_run = fabric.process_next_queue_item().unwrap().unwrap();
+    assert_eq!(recovered_run.status, RunStatus::Succeeded);
+}
+
+// 30. Concurrent Single-Flight Coordination & Zero Duplicate Leader Invariant
+#[test]
+fn test_30_concurrent_single_flight_coordination_and_zero_duplicate_leader() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    use std::time::Duration;
+    use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+
+    let coordinator = Arc::new(SingleFlightCoordinator::new());
+    let thread_count = 10;
+    let barrier = Arc::new(Barrier::new(thread_count));
+    let leader_count = Arc::new(AtomicUsize::new(0));
+    let waiter_success_count = Arc::new(AtomicUsize::new(0));
+
+    let sample_result = NormalizedResult {
+        run_id: "leader_run".to_string(),
+        tenant_id: "tenant_A".to_string(),
+        provider: ProviderKind::OpenAI,
+        model: "gpt-4o".to_string(),
+        shard_id: "shard_1".to_string(),
+        output_text: "Single-flight coalesced response".to_string(),
+        tool_calls: vec![],
+        usage: UsageRecord::default(),
+        completed_at: Utc::now(),
+    };
+
+    let mut handles = Vec::new();
+    for i in 0..thread_count {
+        let coord = coordinator.clone();
+        let b = barrier.clone();
+        let leaders = leader_count.clone();
+        let waiters = waiter_success_count.clone();
+        let res = sample_result.clone();
+
+        handles.push(thread::spawn(move || {
+            b.wait(); // Release all threads at the exact same instant
+            match coord.enter_or_wait("tenant_A", "identical_key_42", &format!("run_{i}"), Duration::from_secs(5)) {
+                FlightJoinResult::Leader(mut guard) => {
+                    leaders.fetch_add(1, Ordering::SeqCst);
+                    // Simulate provider execution delay while holding flight open
+                    thread::sleep(Duration::from_millis(50));
+                    coord.complete("tenant_A", "identical_key_42", &res);
+                    guard.mark_completed();
+                }
+                FlightJoinResult::WaitSuccess(coalesced) => {
+                    assert_eq!(coalesced.output_text, "Single-flight coalesced response");
+                    waiters.fetch_add(1, Ordering::SeqCst);
+                }
+                FlightJoinResult::BypassOrFailed(err) => {
+                    panic!("Unexpected bypass or failure for thread {i}: {:?}", err);
+                }
+            }
+        }));
+    }
+
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    // Atomic leader invariant: EXACTLY 1 thread became leader, all other 9 threads coalesced
+    assert_eq!(leader_count.load(Ordering::SeqCst), 1);
+    assert_eq!(waiter_success_count.load(Ordering::SeqCst), thread_count - 1);
+    assert_eq!(coordinator.active_flights_count(), 0);
+}
+
+// 31. Single-Flight Provider Timeout Failure Propagation (No Blind Retry)
+#[test]
+fn test_31_single_flight_timeout_failure_marks_unknown_without_blind_retry() {
+    use std::time::Duration;
+    use galxai::core::joyride::{FlightJoinResult, SingleFlightCoordinator};
+
+    // 1. Direct SingleFlightCoordinator failure propagation verification
+    let coord = SingleFlightCoordinator::new();
+    let join_leader = coord.enter_or_wait("tenant_A", "key_timeout", "run_1", Duration::from_secs(5));
+    let mut leader_guard = match join_leader {
+        FlightJoinResult::Leader(g) => g,
+        _ => panic!("Expected leader"),
+    };
+
+    let coord_clone = coord.clone();
+    let waiter_handle = std::thread::spawn(move || {
+        coord_clone.enter_or_wait("tenant_A", "key_timeout", "run_2", Duration::from_secs(5))
+    });
+
+    std::thread::sleep(Duration::from_millis(20));
+
+    // Leader encounters timeout failure and notifies waiters
+    coord.fail(
+        "tenant_A",
+        "key_timeout",
+        FabricError::ProviderError {
+            provider: ProviderKind::OpenAI,
+            message: "Upstream gateway timed out".to_string(),
+            rate_limited: false,
+            timeout: true,
+        },
+    );
+    leader_guard.mark_completed();
+
+    let waiter_res = waiter_handle.join().unwrap();
+    match waiter_res {
+        FlightJoinResult::BypassOrFailed(Some(FabricError::ProviderError { timeout, .. })) => {
+            assert!(timeout, "Expected timeout failure propagated to waiter");
+        }
+        other => panic!("Expected BypassOrFailed with ProviderError timeout, got {:?}", std::mem::discriminant(&other)),
+    }
+
+    // 2. End-to-end fabric execution authority: provider timeout marks UNKNOWN and releases lease
+    let fabric = build_default_fabric("test-secret-sf-fail");
+    setup_tenant_a(&fabric);
+
+    fabric
+        .shard_registry
+        .register_shard(
+            "tenant_A",
+            "shard_fail_1",
+            ProviderKind::OpenAI,
+            "sk-openai-fail",
+            2,
+            vec![make_evidence("gpt-4o", &[Capability::Reasoning])],
+            HashMap::new(),
+        )
+        .unwrap();
+
+    let pool_coord = fabric
+        .router
+        .register_pool(WorkloadPool {
+            pool_id: "pool_fail".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "FailPool".to_string(),
+            required_capabilities: [Capability::Reasoning].into_iter().collect(),
+            supported_models: ["gpt-4o".to_string()].into_iter().collect(),
+            shard_ids: vec!["shard_fail_1".to_string()],
+            policy: SelectionPolicy::LeastLoaded,
+            max_pool_concurrency: 5,
+        })
+        .unwrap();
+
+    let req = RunSubmissionRequest {
+        model: "gpt-4o".to_string(),
+        provider: Some(ProviderKind::OpenAI),
+        pool_id: None,
+        required_capabilities: vec![Capability::Reasoning],
+        input: vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Timeout query".to_string(),
+        }],
+        stream: false,
+    };
+
+    let sub1 = fabric.submit_run("tenant_A", None, req).unwrap();
+    fabric.providers.set_fault_for_api_key(
+        "sk-openai-fail",
+        SimulatedFault::Timeout {
+            message: "Upstream gateway timed out".to_string(),
+        },
+    );
+
+    // Leader executes queued run 1 which encounters timeout
+    let res1 = fabric.process_next_queue_item();
+    assert!(res1.is_err());
+
+    // Verify run 1 transitioned to Unknown and lease was released
+    let r1 = fabric.ledger.get_run_for_tenant("tenant_A", &sub1.run_id).unwrap();
+    assert_eq!(r1.status, RunStatus::Unknown);
+    assert_eq!(pool_coord.active_lease_count(), 0);
+}
+
+// 32. Per-Task Memory Budget Enforcement & Stale-First Eviction Priority
+#[test]
+fn test_32_per_task_memory_budget_enforcement_and_stale_first_eviction() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability,
+        JoyRideEngine, JoyRideInvalidationReason, JoyRideSafetyClassification, JoyRideSetMetadata,
+    };
+
+    // Configure budget: 1000 bytes max per task, 300 max artifact, 2000 max total bytes
+    let mut budget = JoyRideBudgetConfig::default();
+    budget.max_per_task_bytes = 1000;
+    budget.max_artifact_bytes = 300;
+    budget.max_total_bytes = 2_000;
+    let engine = JoyRideEngine::new(budget);
+
+    // 1. Oversized scratch artifact rejection (> max_artifact_bytes)
+    let meta_oversized_artifact = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::ScratchArtifact,
+        scope: JoyRideCacheScope::scratch("sc_1"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(400), // > 300
+        fingerprint: "fp_sc_over".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "artifact_test".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    let res = engine.set("sc:over", serde_json::json!({}), meta_oversized_artifact.clone());
+    assert!(!res.accepted);
+    assert_eq!(res.reason, "rejected_oversized_artifact");
+
+    // 2. Per-task budget enforcement:
+    // Insert 600 bytes for tenant_A
+    let cleaned_a1 = Arc::new(AtomicBool::new(false));
+    let cleaned_a1_clone = cleaned_a1.clone();
+    let meta_a1 = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::TaskLocal,
+        scope: JoyRideCacheScope::task("tA"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(600),
+        fingerprint: "fp_a1".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: Some(Arc::new(move |_| {
+            cleaned_a1_clone.store(true, Ordering::SeqCst);
+        })),
+        admission_reason: "a1".to_string(),
+        safety_classification: JoyRideSafetyClassification::TaskLocal,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("task:a1", serde_json::json!({}), meta_a1).accepted);
+
+    // Insert 600 bytes for tenant_B (succeeds independently)
+    let meta_b1 = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::TaskLocal,
+        scope: JoyRideCacheScope::task("tB"),
+        owner_task_id: "tenant_B".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(600),
+        fingerprint: "fp_b1".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "b1".to_string(),
+        safety_classification: JoyRideSafetyClassification::TaskLocal,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("task:b1", serde_json::json!({}), meta_b1).accepted);
+
+    // Insert another 600 bytes for tenant_A -> 600 + 600 = 1200 > max_per_task_bytes (1000)
+    // Must evict task:a1 to make room, while task:b1 remains untouched!
+    let mut meta_a2 = meta_oversized_artifact;
+    meta_a2.cache_kind = JoyRideCacheKind::TaskLocal;
+    meta_a2.estimated_bytes = Some(600);
+    meta_a2.fingerprint = "fp_a2".to_string();
+    meta_a2.owner_task_id = "tenant_A".to_string();
+    assert!(engine.set("task:a2", serde_json::json!({}), meta_a2).accepted);
+
+    assert!(cleaned_a1.load(Ordering::SeqCst), "task:a1 must be evicted under tenant_A task pressure");
+    assert!(engine.get("task:a1", None).is_none());
+    assert!(engine.get("task:a2", None).is_some());
+    assert!(engine.get("task:b1", None).is_some(), "tenant_B entries must remain untouched");
+
+    // 3. Stale-first eviction priority:
+    // WorkspaceIndex (eviction rank 4) marked stale vs HotExecution (rank 0, valid)
+    let meta_ws = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::WorkspaceIndex,
+        scope: JoyRideCacheScope::workspace("ws"),
+        owner_task_id: "tenant_C".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(600),
+        fingerprint: "fp_ws".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "ws".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("ws:stale", serde_json::json!({}), meta_ws).accepted);
+    engine.mark_stale("ws:stale", JoyRideInvalidationReason::ManualStaleMark);
+
+    let meta_hot = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("tC"),
+        owner_task_id: "tenant_C".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(600),
+        fingerprint: "fp_hot".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "hot".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("hot:valid", serde_json::json!({}), meta_hot).accepted);
+
+    // Stale WorkspaceIndex must be evicted first under memory pressure
+    assert!(engine.get("ws:stale", None).is_none());
+    assert!(engine.get("hot:valid", None).is_some());
+}
+
+// 33. Key Replacement Invokes Cleanup Handler & Updates Accounting
+#[test]
+fn test_33_key_replacement_invokes_cleanup_handler_and_updates_accounting() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use galxai::core::joyride::{
+        JoyRideBudgetConfig, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability,
+        JoyRideEngine, JoyRideSafetyClassification, JoyRideSetMetadata,
+    };
+
+    let engine = JoyRideEngine::new(JoyRideBudgetConfig::default());
+    let cleaned_old = Arc::new(AtomicBool::new(false));
+    let cleaned_old_clone = cleaned_old.clone();
+
+    let meta_v1 = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("t1"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(150),
+        fingerprint: "fp_v1".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: Some(Arc::new(move |_| {
+            cleaned_old_clone.store(true, Ordering::SeqCst);
+        })),
+        admission_reason: "v1".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("key_replace_test", serde_json::json!({"ver": 1}), meta_v1).accepted);
+    assert!(!cleaned_old.load(Ordering::SeqCst));
+
+    // Replace the existing key with version 2
+    let meta_v2 = JoyRideSetMetadata {
+        cache_kind: JoyRideCacheKind::HotExecution,
+        scope: JoyRideCacheScope::task("t1"),
+        owner_task_id: "tenant_A".to_string(),
+        ttl_ms: 60_000,
+        estimated_bytes: Some(250),
+        fingerprint: "fp_v2".to_string(),
+        workspace_fingerprint: String::new(),
+        approval_boundary_id: String::new(),
+        durability: JoyRideDurability::MemoryOnly,
+        invalidation_reasons: vec![],
+        cleanup_handler: None,
+        admission_reason: "v2".to_string(),
+        safety_classification: JoyRideSafetyClassification::Workspace,
+        generation: 1,
+        dependency_fingerprint: None,
+        lockfile_fingerprint: None,
+        git_head: None,
+        environment_fingerprint: None,
+        runtime_version: None,
+        tool_version: None,
+        relevant_file_hashes: None,
+    };
+    assert!(engine.set("key_replace_test", serde_json::json!({"ver": 2}), meta_v2).accepted);
+
+    // Old entry's cleanup handler MUST have been called!
+    assert!(cleaned_old.load(Ordering::SeqCst), "Replacing an existing key must invoke old entry's cleanup handler");
+
+    // Value must be updated to version 2
+    let val = engine.get("key_replace_test", None).unwrap();
+    assert_eq!(val["ver"], 2);
+
+    // Entry count should still be 1 (replaced, not duplicated)
+    assert_eq!(engine.stats().entry_count, 1);
+}
+
 
 
 

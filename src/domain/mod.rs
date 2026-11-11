@@ -18,9 +18,10 @@ pub use identity::{validate_identifier, PoolId, RunId, ShardId, TenantId};
 pub use interfaces::*;
 pub use pool::{Lease, SelectionPolicy, WorkloadPool};
 pub use run::{
-    AttributionRecord, ChatMessage, ExecutionRun, NormalizedResult, OutboxDispatchEntry,
-    PoolRegistrationRequest, ResultManifest, RunEvent, RunStatus, RunSubmissionRequest,
-    RunSubmissionResponse, ShardRegistrationRequest, UsageRecord,
+    AttributionRecord, ChatMessage, ExecutionRun, InfrastructureEfficiencyMetrics,
+    NormalizedResult, OutboxDispatchEntry, PoolRegistrationRequest, ResultManifest,
+    RunEvent, RunStatus, RunSubmissionRequest, RunSubmissionResponse,
+    ShardRegistrationRequest, UsageRecord,
 };
 pub use shard::{
     Capability, EncryptedCredential, FailureRecord, ModelEvidence, ProviderKind, Shard,

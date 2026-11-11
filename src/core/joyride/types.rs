@@ -311,6 +311,8 @@ pub struct JoyRideCacheStats {
     pub spill_count: u64,
     pub cache_validation_failure_count: u64,
     pub duplicate_artifact_deduplication_count: u64,
+    pub cross_tenant_access_denied_count: u64,
+    pub expired_sweep_count: u64,
     pub entry_count: usize,
 }
 

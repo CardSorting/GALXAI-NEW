@@ -8,9 +8,12 @@ use axum::{
 };
 use serde_json::json;
 
+use crate::core::joyride::{
+    JoyRideCacheKind, JoyRideCacheScope, JoyRideInvalidateTarget, TokenCompressionService,
+};
 use crate::domain::{
-    FabricError, PoolRegistrationRequest, RunSubmissionRequest, ShardRegistrationRequest,
-    WorkloadPool,
+    ChatMessage, FabricError, PoolRegistrationRequest, RunSubmissionRequest,
+    ShardRegistrationRequest, WorkloadPool,
 };
 use crate::execution::HeavensFabric;
 
@@ -30,6 +33,10 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .route("/v1/runs/:run_id/result", get(get_run_result_handler))
         .route("/v1/runs/:run_id/manifest", get(get_run_manifest_handler))
         .route("/v1/usage", get(get_tenant_usage_handler))
+        .route("/v1/cache/stats", get(get_cache_stats_handler))
+        .route("/v1/cache/invalidate", post(invalidate_cache_handler))
+        .route("/v1/cache/explain/:key", get(explain_cache_key_handler))
+        .route("/v1/compress", post(compress_payload_handler))
         .with_state(fabric)
 }
 
@@ -292,4 +299,101 @@ async fn get_tenant_usage_handler(
     let usage = fabric.ledger.list_attributions_for_tenant(&tenant_id);
     (StatusCode::OK, Json(usage)).into_response()
 }
+
+async fn get_cache_stats_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+) -> Response {
+    let _tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let stats = fabric.joyride_stats();
+    let efficiency = fabric.efficiency_metrics();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "cache": stats,
+            "efficiency": efficiency,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct InvalidateRequest {
+    cache_kind: Option<JoyRideCacheKind>,
+    scope_id: Option<String>,
+}
+
+async fn invalidate_cache_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Json(req): Json<Option<InvalidateRequest>>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let target = JoyRideInvalidateTarget {
+        scope: req.as_ref().and_then(|r| r.scope_id.as_ref()).map(JoyRideCacheScope::task),
+        cache_kind: req.as_ref().and_then(|r| r.cache_kind),
+        owner_task_id: Some(tenant_id),
+        workspace_fingerprint: None,
+        approval_boundary_id: None,
+        reason: None,
+    };
+
+    let count = fabric.joyride.invalidate(target);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "invalidated_count": count,
+        })),
+    )
+        .into_response()
+}
+
+async fn explain_cache_key_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let explanation = fabric.joyride.explain_for_tenant(&key, None, Some(&tenant_id));
+    (StatusCode::OK, Json(explanation)).into_response()
+}
+
+async fn compress_payload_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Json(messages): Json<Vec<ChatMessage>>,
+) -> Response {
+    let _tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let (optimized, metrics) = TokenCompressionService::optimize_chat_messages(&messages);
+    {
+        let mut em = fabric.efficiency_metrics.write();
+        em.bytes_reduced_compression += metrics.bytes_saved as u64;
+        em.tokens_estimated_saved += metrics.tokens_saved as u64;
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "optimized_messages": optimized,
+            "metrics": metrics,
+        })),
+    )
+        .into_response()
+}
+
 

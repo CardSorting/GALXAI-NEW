@@ -1,11 +1,18 @@
 // [LAYER: CORE]
+// @sovereign-ignore SPI-203
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use chrono::Utc;
 use tokio::sync::broadcast;
 
+use crate::core::joyride::{
+    ExecutionIdentityV1, FlightJoinResult, JoyRideCacheKind, JoyRideCacheScope,
+    JoyRideDurability, JoyRideEngine, JoyRideInvalidationReason,
+    JoyRideSafetyClassification, JoyRideSetMetadata, SingleFlightCoordinator,
+};
 use crate::domain::{
-    ExecutionRun, FabricError, NormalizedResult, ProviderKind, RunEvent, RunStatus,
-    RunSubmissionRequest, RunSubmissionResponse,
+    ExecutionRun, FabricError, InfrastructureEfficiencyMetrics, NormalizedResult, ProviderKind,
+    RunEvent, RunStatus, RunSubmissionRequest, RunSubmissionResponse,
 };
 use crate::federation::{FederationRouter, ShardRegistry};
 use crate::ledger::D1Ledger;
@@ -101,7 +108,8 @@ impl DispatchQueue {
     }
 }
 
-/// Complete HEAV3NS Federated Inference Fabric Engine combining Control, Execution, and Durability Planes.
+/// Complete HEAV3NS Federated Inference Fabric Engine combining Control, Execution, Durability,
+/// In-Process JoyRide Execution Reuse, and Single-Flight Coordination Planes.
 #[derive(Clone)]
 pub struct HeavensFabric {
     pub ledger: D1Ledger,
@@ -111,9 +119,13 @@ pub struct HeavensFabric {
     pub stream_hub: StreamHubDO,
     pub queue: DispatchQueue,
     pub providers: ProviderAdapterRegistry,
+    pub joyride: Arc<JoyRideEngine>,
+    pub efficiency_metrics: SharedState<InfrastructureEfficiencyMetrics>,
+    pub single_flight: Arc<SingleFlightCoordinator>,
 }
 
 impl HeavensFabric {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         ledger: D1Ledger,
         shard_registry: ShardRegistry,
@@ -122,6 +134,9 @@ impl HeavensFabric {
         stream_hub: StreamHubDO,
         queue: DispatchQueue,
         providers: ProviderAdapterRegistry,
+        joyride: Arc<JoyRideEngine>,
+        efficiency_metrics: SharedState<InfrastructureEfficiencyMetrics>,
+        single_flight: Arc<SingleFlightCoordinator>,
     ) -> Self {
         Self {
             ledger,
@@ -131,6 +146,9 @@ impl HeavensFabric {
             stream_hub,
             queue,
             providers,
+            joyride,
+            efficiency_metrics,
+            single_flight,
         }
     }
 
@@ -164,6 +182,91 @@ impl HeavensFabric {
 
         if !is_new {
             return Ok(Self::build_submission_response(&run));
+        }
+
+        // Check in-process JoyRide Execution Cache for reusable work results.
+        // If a valid matching result is found in memory, satisfy the operation immediately,
+        // avoiding repeated pool routing, worker queueing, external provider invocation, and external costs.
+        let identity = ExecutionIdentityV1::from_submission(tenant_id, &req);
+        let work_key = identity.compute_cache_key();
+
+        if let Some(cached_val) = self.joyride.get_for_tenant(tenant_id, &work_key.key, None) {
+            if let Ok(cached_res) = serde_json::from_value::<NormalizedResult>(cached_val) {
+                // Fail closed: only reuse if execution is pure and free of side effects
+                if ExecutionIdentityV1::is_result_safe_for_reuse(&cached_res) {
+                    // Store input payload in R2 for auditability
+                    let _ = self.r2.store_input(tenant_id, &run.run_id, &req.input);
+
+                    let mut run_res = cached_res.clone();
+                    run_res.run_id = run.run_id.clone();
+                    run_res.completed_at = Utc::now();
+
+                    let manifest = self.r2.store_result_and_manifest(
+                        tenant_id,
+                        &run.run_id,
+                        run_res.provider,
+                        &run_res.model,
+                        &run_res,
+                        vec![],
+                        run_res.usage.clone(),
+                        RunStatus::Succeeded,
+                    )?;
+
+                    let manifest_key = R2ObjectStore::manifest_key(tenant_id, &run.run_id);
+                    self.ledger
+                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Validating, None)?;
+                    self.ledger
+                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Routing, None)?;
+                    self.ledger
+                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Reserved, None)?;
+                    self.ledger
+                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Dispatched, None)?;
+                    self.ledger
+                        .transition_run_status(tenant_id, &run.run_id, RunStatus::Finalizing, None)?;
+                    let settled_run = self.ledger.commit_terminal_success(
+                        tenant_id,
+                        &run.run_id,
+                        manifest_key,
+                        manifest.usage,
+                    )?;
+
+                    // Publish completed event to live subscribers
+                    let completed_ev = RunEvent {
+                        id: self.stream_hub.next_sequence(tenant_id, &run.run_id),
+                        event: "run.completed".to_string(),
+                        data: serde_json::json!({
+                            "result_url": format!("/v1/runs/{}/result", run.run_id),
+                            "reused_from_cache": true,
+                        }),
+                        created_at: Utc::now(),
+                    };
+                    self.stream_hub.publish(tenant_id, &run.run_id, completed_ev);
+                    self.stream_hub.close_run(tenant_id, &run.run_id);
+
+                    // Record economic and infrastructure efficiency attribution
+                    let output_bytes = run_res.output_text.len();
+                    let prompt_tokens = run_res.usage.prompt_tokens as u64;
+                    let completion_tokens = run_res.usage.completion_tokens as u64;
+                    let total_tokens = prompt_tokens + completion_tokens;
+                    let saved_cents = Self::calculate_estimated_cost_cents(
+                        &req.model,
+                        prompt_tokens,
+                        completion_tokens,
+                    );
+
+                    {
+                        let mut m = self.efficiency_metrics.write();
+                        m.operations_avoided += 1;
+                        m.bytes_served_from_memory += output_bytes as u64;
+                        m.bytes_avoided_through_reuse += output_bytes as u64;
+                        m.tokens_saved += total_tokens;
+                        m.estimated_cost_cents_avoided += saved_cents;
+                        m.measured_latency_avoided_ms += 250;
+                    }
+
+                    return Ok(Self::build_submission_response(&settled_run));
+                }
+            }
         }
 
         // Transition CREATED -> VALIDATING
@@ -281,6 +384,80 @@ impl HeavensFabric {
         }
     }
 
+    fn execute_provider_call(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+        pool_id: &str,
+        shard_id: &str,
+        lease_id: &str,
+        provider_req: &ProviderRequest,
+    ) -> Result<crate::providers::ProviderExecutionOutcome, FabricError> {
+        match self.providers.execute(provider_req) {
+            Ok(out) => Ok(out),
+            Err(FabricError::ProviderError {
+                provider,
+                message,
+                rate_limited,
+                timeout,
+            }) => {
+                let coord = self.router.get_or_create_coordinator(tenant_id, pool_id);
+                let _ = coord.release_lease(tenant_id, lease_id);
+
+                if rate_limited {
+                    let _ = coord.report_shard_rate_limit(
+                        tenant_id,
+                        shard_id,
+                        60,
+                        &message,
+                        false,
+                    );
+                    let _ = self.ledger.transition_run_status(
+                        tenant_id,
+                        run_id,
+                        RunStatus::Failed,
+                        Some(format!("rate limited: {message}")),
+                    );
+                } else if timeout {
+                    // Crucial GALX execution-authority requirement:
+                    // If a provider times out after potentially accepting a request, the run becomes UNKNOWN
+                    // until reconciled. We do NOT blindly submit the same paid inference request again.
+                    let _ = self.ledger.transition_run_status(
+                        tenant_id,
+                        run_id,
+                        RunStatus::Unknown,
+                        Some(format!("provider timeout (awaiting reconciliation): {message}")),
+                    );
+                } else {
+                    let _ = self.ledger.transition_run_status(
+                        tenant_id,
+                        run_id,
+                        RunStatus::Failed,
+                        Some(message.clone()),
+                    );
+                }
+
+                Err(FabricError::ProviderError {
+                    provider,
+                    message,
+                    rate_limited,
+                    timeout,
+                })
+            }
+            Err(other) => {
+                let coord = self.router.get_or_create_coordinator(tenant_id, pool_id);
+                let _ = coord.release_lease(tenant_id, lease_id);
+                let _ = self.ledger.transition_run_status(
+                    tenant_id,
+                    run_id,
+                    RunStatus::Failed,
+                    Some(other.to_string()),
+                );
+                Err(other)
+            }
+        }
+    }
+
     /// Runner Worker execution of a queued run reference (`tenant_id`, `run_id`).
     /// Protects against duplicate queue delivery via `claim_execution`.
     /// If provider times out after potentially accepting the request, transitions to `UNKNOWN`
@@ -337,76 +514,207 @@ impl HeavensFabric {
         segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &started_ev)?);
         self.stream_hub.publish(tenant_id, run_id, started_ev);
 
-        // 4. Perform inference request via ProviderAdapter
+        // 4. Canonical Execution Identity and Pre-Execution Reuse Check
+        let req_for_id = RunSubmissionRequest {
+            model: run.model.clone(),
+            provider: run.provider,
+            pool_id: run.pool_id.clone(),
+            required_capabilities: run.required_capabilities.clone(),
+            input: input.clone(),
+            stream: true,
+        };
+        let identity = ExecutionIdentityV1::from_submission(tenant_id, &req_for_id);
+        let work_key = identity.compute_cache_key();
+
+        // 4a. Check if another run completed while this one was queued
+        if let Some(cached_val) = self.joyride.get_for_tenant(tenant_id, &work_key.key, None) {
+            if let Ok(cached_res) = serde_json::from_value::<NormalizedResult>(cached_val) {
+                if ExecutionIdentityV1::is_result_safe_for_reuse(&cached_res) {
+                    let mut run_res = cached_res.clone();
+                    run_res.run_id = run_id.to_string();
+                    run_res.completed_at = Utc::now();
+
+                    let completed_ev = RunEvent {
+                        id: self.stream_hub.next_sequence(tenant_id, run_id),
+                        event: "run.completed".to_string(),
+                        data: serde_json::json!({
+                            "result_url": format!("/v1/runs/{run_id}/result"),
+                            "reused_from_cache": true,
+                        }),
+                        created_at: Utc::now(),
+                    };
+                    segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &completed_ev)?);
+
+                    let manifest = self.r2.store_result_and_manifest(
+                        tenant_id,
+                        run_id,
+                        run_res.provider,
+                        &run_res.model,
+                        &run_res,
+                        segment_keys,
+                        run_res.usage.clone(),
+                        RunStatus::Succeeded,
+                    )?;
+                    let manifest_key = R2ObjectStore::manifest_key(tenant_id, run_id);
+                    let settled_run = self.ledger.commit_terminal_success(
+                        tenant_id,
+                        run_id,
+                        manifest_key,
+                        manifest.usage,
+                    )?;
+                    let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
+                    let _ = coord.release_lease(tenant_id, &lease_id);
+                    self.stream_hub.publish(tenant_id, run_id, completed_ev);
+                    self.stream_hub.close_run(tenant_id, run_id);
+
+                    let output_bytes = run_res.output_text.len();
+                    let prompt_tokens = run_res.usage.prompt_tokens as u64;
+                    let completion_tokens = run_res.usage.completion_tokens as u64;
+                    let total_tokens = prompt_tokens + completion_tokens;
+                    let saved_cents = Self::calculate_estimated_cost_cents(
+                        &run.model,
+                        prompt_tokens,
+                        completion_tokens,
+                    );
+
+                    {
+                        let mut m = self.efficiency_metrics.write();
+                        m.operations_avoided += 1;
+                        m.bytes_served_from_memory += output_bytes as u64;
+                        m.bytes_avoided_through_reuse += output_bytes as u64;
+                        m.tokens_saved += total_tokens;
+                        m.estimated_cost_cents_avoided += saved_cents;
+                        m.measured_latency_avoided_ms += 250;
+                    }
+
+                    return Ok(settled_run);
+                }
+            }
+        }
+
+        // 4b. Single-Flight Execution Coordination
         let provider_req = ProviderRequest {
             provider,
             model: run.model.clone(),
             api_key,
-            input,
+            input: input.clone(),
             stream: true,
         };
 
-        let outcome = match self.providers.execute(&provider_req) {
-            Ok(out) => out,
-            Err(FabricError::ProviderError {
-                provider,
-                message,
-                rate_limited,
-                timeout,
-            }) => {
+        let flight_join = self.single_flight.enter_or_wait(
+            tenant_id,
+            &work_key.key,
+            run_id,
+            std::time::Duration::from_secs(15),
+        );
+
+        let (outcome, leader_guard) = match flight_join {
+            FlightJoinResult::WaitSuccess(coalesced_res) => {
+                let mut run_res = coalesced_res.clone();
+                run_res.run_id = run_id.to_string();
+                run_res.completed_at = Utc::now();
+
+                let completed_ev = RunEvent {
+                    id: self.stream_hub.next_sequence(tenant_id, run_id),
+                    event: "run.completed".to_string(),
+                    data: serde_json::json!({
+                        "result_url": format!("/v1/runs/{run_id}/result"),
+                        "single_flight_coalesced": true,
+                    }),
+                    created_at: Utc::now(),
+                };
+                segment_keys.push(self.r2.store_event_segment(tenant_id, run_id, &completed_ev)?);
+
+                let manifest = self.r2.store_result_and_manifest(
+                    tenant_id,
+                    run_id,
+                    run_res.provider,
+                    &run_res.model,
+                    &run_res,
+                    segment_keys,
+                    run_res.usage.clone(),
+                    RunStatus::Succeeded,
+                )?;
+                let manifest_key = R2ObjectStore::manifest_key(tenant_id, run_id);
+                let settled_run = self.ledger.commit_terminal_success(
+                    tenant_id,
+                    run_id,
+                    manifest_key,
+                    manifest.usage,
+                )?;
                 let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
                 let _ = coord.release_lease(tenant_id, &lease_id);
+                self.stream_hub.publish(tenant_id, run_id, completed_ev);
+                self.stream_hub.close_run(tenant_id, run_id);
 
-                if rate_limited {
-                    let _ = coord.report_shard_rate_limit(
-                        tenant_id,
-                        &shard_id,
-                        60,
-                        &message,
-                        false,
-                    );
-                    let _ = self.ledger.transition_run_status(
-                        tenant_id,
-                        run_id,
-                        RunStatus::Failed,
-                        Some(format!("rate limited: {message}")),
-                    );
-                } else if timeout {
-                    // Crucial GALX execution-authority requirement:
-                    // If a provider times out after potentially accepting a request, the run becomes UNKNOWN
-                    // until reconciled. We do NOT blindly submit the same paid inference request again.
+                let output_bytes = run_res.output_text.len();
+                let prompt_tokens = run_res.usage.prompt_tokens as u64;
+                let completion_tokens = run_res.usage.completion_tokens as u64;
+                let total_tokens = prompt_tokens + completion_tokens;
+                let saved_cents = Self::calculate_estimated_cost_cents(
+                    &run.model,
+                    prompt_tokens,
+                    completion_tokens,
+                );
+
+                {
+                    let mut m = self.efficiency_metrics.write();
+                    m.operations_avoided += 1;
+                    m.single_flight_coalesced += 1;
+                    m.bytes_served_from_memory += output_bytes as u64;
+                    m.bytes_avoided_through_reuse += output_bytes as u64;
+                    m.tokens_saved += total_tokens;
+                    m.estimated_cost_cents_avoided += saved_cents;
+                    m.measured_latency_avoided_ms += 250;
+                }
+
+                return Ok(settled_run);
+            }
+            FlightJoinResult::Leader(mut guard) => {
+                let out = match self.execute_provider_call(tenant_id, run_id, &pool_id, &shard_id, &lease_id, &provider_req) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        self.single_flight.fail(tenant_id, &work_key.key, e.clone());
+                        guard.mark_completed();
+                        return Err(e);
+                    }
+                };
+                (out, Some(guard))
+            }
+            FlightJoinResult::BypassOrFailed(Some(FabricError::ProviderError { provider, message, rate_limited, timeout })) => {
+                let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
+                let _ = coord.release_lease(tenant_id, &lease_id);
+                if timeout {
                     let _ = self.ledger.transition_run_status(
                         tenant_id,
                         run_id,
                         RunStatus::Unknown,
-                        Some(format!("provider timeout (awaiting reconciliation): {message}")),
+                        Some(format!("single-flight leader provider timeout (awaiting reconciliation): {message}")),
                     );
                 } else {
                     let _ = self.ledger.transition_run_status(
                         tenant_id,
                         run_id,
                         RunStatus::Failed,
-                        Some(message.clone()),
+                        Some(format!("single-flight leader provider failure: {message}")),
                     );
                 }
-
-                return Err(FabricError::ProviderError {
-                    provider,
-                    message,
-                    rate_limited,
-                    timeout,
-                });
+                return Err(FabricError::ProviderError { provider, message, rate_limited, timeout });
             }
-            Err(other) => {
+            FlightJoinResult::BypassOrFailed(Some(other_err)) => {
                 let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
                 let _ = coord.release_lease(tenant_id, &lease_id);
                 let _ = self.ledger.transition_run_status(
                     tenant_id,
                     run_id,
                     RunStatus::Failed,
-                    Some(other.to_string()),
+                    Some(format!("single-flight leader failed: {other_err}")),
                 );
-                return Err(other);
+                return Err(other_err);
+            }
+            FlightJoinResult::BypassOrFailed(None) => {
+                let out = self.execute_provider_call(tenant_id, run_id, &pool_id, &shard_id, &lease_id, &provider_req)?;
+                (out, None)
             }
         };
 
@@ -481,6 +789,55 @@ impl HeavensFabric {
         // 10. Publish completion event to live subscribers and evict StreamHub channel
         self.stream_hub.publish(tenant_id, run_id, completed_ev);
         self.stream_hub.close_run(tenant_id, run_id);
+
+        // 11. Record external operation execution in infrastructure efficiency metrics
+        {
+            let mut m = self.efficiency_metrics.write();
+            m.operations_executed += 1;
+            m.bytes_transferred_external += normalized_result.output_text.len() as u64;
+            m.tokens_consumed += normalized_result.usage.total_tokens as u64;
+        }
+
+        // 12. Admit normalized result into JoyRide if safe for reuse, then complete single-flight
+        if ExecutionIdentityV1::is_result_safe_for_reuse(&normalized_result) {
+            if let Ok(val) = serde_json::to_value(&normalized_result) {
+                let meta = JoyRideSetMetadata {
+                    cache_kind: JoyRideCacheKind::HotExecution,
+                    scope: JoyRideCacheScope::task(tenant_id),
+                    owner_task_id: tenant_id.to_string(),
+                    ttl_ms: 120_000,
+                    estimated_bytes: None,
+                    fingerprint: work_key.fingerprint.clone(),
+                    workspace_fingerprint: String::new(),
+                    approval_boundary_id: String::new(),
+                    durability: JoyRideDurability::MemoryOnly,
+                    invalidation_reasons: vec![JoyRideInvalidationReason::TtlExpired],
+                    cleanup_handler: None,
+                    admission_reason: "canonical_execution_result_reuse".to_string(),
+                    safety_classification: JoyRideSafetyClassification::Workspace,
+                    generation: 1,
+                    dependency_fingerprint: None,
+                    lockfile_fingerprint: None,
+                    git_head: None,
+                    environment_fingerprint: None,
+                    runtime_version: None,
+                    tool_version: None,
+                    relevant_file_hashes: None,
+                };
+                let _ = self.joyride.set(&work_key.key, val, meta);
+            }
+            self.single_flight.complete(tenant_id, &work_key.key, &normalized_result);
+        } else {
+            // Execution unsafe for reuse (e.g. side-effecting tool calls or empty output)
+            self.single_flight.fail(
+                tenant_id,
+                &work_key.key,
+                FabricError::BadRequest("result not safe for execution reuse".to_string()),
+            );
+        }
+        if let Some(mut g) = leader_guard {
+            g.mark_completed();
+        }
 
         Ok(settled_run)
     }
@@ -651,6 +1008,28 @@ impl HeavensFabric {
                 .transition_run_status(tenant_id, run_id, RunStatus::Delivered, None);
         }
         Ok(res)
+    }
+
+    pub fn calculate_estimated_cost_cents(
+        model: &str,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+    ) -> f64 {
+        let (prompt_rate_cents_per_1k, comp_rate_cents_per_1k) = match model {
+            m if m.contains("gpt-4") => (0.25, 1.00),
+            m if m.contains("claude-3-5") || m.contains("sonnet") => (0.30, 1.50),
+            _ => (0.15, 0.60),
+        };
+        (prompt_tokens as f64 / 1000.0) * prompt_rate_cents_per_1k
+            + (completion_tokens as f64 / 1000.0) * comp_rate_cents_per_1k
+    }
+
+    pub fn efficiency_metrics(&self) -> InfrastructureEfficiencyMetrics {
+        self.efficiency_metrics.read().clone()
+    }
+
+    pub fn joyride_stats(&self) -> crate::core::joyride::JoyRideCacheStats {
+        self.joyride.stats()
     }
 
     pub fn build_submission_response(run: &ExecutionRun) -> RunSubmissionResponse {

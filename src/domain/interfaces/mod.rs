@@ -41,12 +41,14 @@ pub trait ID1Ledger {
     fn list_runs_for_tenant(&self, tenant_id: &str) -> Vec<ExecutionRun>;
 }
 
-/// Formal contract for R2 immutable object storage, event segments, and ResultManifest durability.
+/// Formal contract for R2 immutable object storage, event segments, CAS deduplication, and ResultManifest durability.
 pub trait IR2ObjectStore {
     fn put_bytes(&self, key: &str, data: Vec<u8>);
     fn put_if_absent(&self, key: &str, data: Vec<u8>) -> bool;
     fn get_bytes(&self, key: &str) -> Result<Vec<u8>, FabricError>;
     fn load_manifest(&self, tenant_id: &str, run_id: &str) -> Result<ResultManifest, FabricError>;
+    fn put_cas_blob(&self, tenant_id: &str, data: Vec<u8>) -> (String, String);
+    fn get_cas_blob(&self, tenant_id: &str, expected_hash: &str) -> Result<Vec<u8>, FabricError>;
 }
 
 /// Formal contract for inference provider requests.

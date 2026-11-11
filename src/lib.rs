@@ -12,10 +12,15 @@ pub mod storage;
 
 pub use self::api::*;
 
+use std::sync::Arc;
+
+use core::joyride::{JoyRideEngine, SingleFlightCoordinator};
 use crypto::CredentialVault;
+use domain::InfrastructureEfficiencyMetrics;
 use execution::{DispatchQueue, HeavensFabric, StreamHubDO};
 use federation::{FederationRouter, ShardRegistry};
 use ledger::D1Ledger;
+use plumbing::sync::SharedState;
 use providers::ProviderAdapterRegistry;
 use storage::R2ObjectStore;
 
@@ -28,6 +33,9 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
     let stream_hub = StreamHubDO::new();
     let queue = DispatchQueue::new();
     let providers = ProviderAdapterRegistry::new();
+    let joyride = Arc::new(JoyRideEngine::default());
+    let efficiency_metrics = SharedState::new(InfrastructureEfficiencyMetrics::default());
+    let single_flight = Arc::new(SingleFlightCoordinator::new());
 
     HeavensFabric::new(
         ledger,
@@ -37,6 +45,9 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
         stream_hub,
         queue,
         providers,
+        joyride,
+        efficiency_metrics,
+        single_flight,
     )
 }
 

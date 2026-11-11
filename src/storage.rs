@@ -38,6 +38,32 @@ impl R2ObjectStore {
         format!("tenants/{tenant_id}/runs/{run_id}/manifest.json")
     }
 
+    pub fn cas_key(tenant_id: &str, hash_hex: &str) -> String {
+        format!("tenants/{tenant_id}/cas/{hash_hex}")
+    }
+
+    /// Stores a blob under its cryptographic SHA-256 digest in the tenant CAS namespace.
+    /// Provides atomic publication and deduplication via put_if_absent.
+    pub fn put_cas_blob(&self, tenant_id: &str, data: Vec<u8>) -> (String, String) {
+        let hash = sha256_hex(&data);
+        let key = Self::cas_key(tenant_id, &hash);
+        self.put_if_absent(&key, data);
+        (key, hash)
+    }
+
+    /// Retrieves a blob by its content hash and verifies cryptographic integrity on read.
+    pub fn get_cas_blob(&self, tenant_id: &str, expected_hash: &str) -> Result<Vec<u8>, FabricError> {
+        let key = Self::cas_key(tenant_id, expected_hash);
+        let bytes = self.get_bytes(&key)?;
+        let actual_hash = sha256_hex(&bytes);
+        if actual_hash != expected_hash {
+            return Err(FabricError::BadRequest(format!(
+                "CAS integrity verification failed: expected {expected_hash}, got {actual_hash}"
+            )));
+        }
+        Ok(bytes)
+    }
+
     pub fn put_bytes(&self, key: &str, data: Vec<u8>) {
         let mut guard = self.objects.write();
         guard.insert(key.to_string(), data);
@@ -227,6 +253,14 @@ impl IR2ObjectStore for R2ObjectStore {
 
     fn load_manifest(&self, tenant_id: &str, run_id: &str) -> Result<ResultManifest, FabricError> {
         R2ObjectStore::load_manifest(self, tenant_id, run_id)
+    }
+
+    fn put_cas_blob(&self, tenant_id: &str, data: Vec<u8>) -> (String, String) {
+        R2ObjectStore::put_cas_blob(self, tenant_id, data)
+    }
+
+    fn get_cas_blob(&self, tenant_id: &str, expected_hash: &str) -> Result<Vec<u8>, FabricError> {
+        R2ObjectStore::get_cas_blob(self, tenant_id, expected_hash)
     }
 }
 
