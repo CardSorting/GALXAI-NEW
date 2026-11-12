@@ -15,12 +15,13 @@ use crate::domain::{
     RunEvent, RunStatus, RunSubmissionRequest, RunSubmissionResponse,
 };
 use crate::federation::{FederationRouter, ShardRegistry};
+use crate::infrastructure::{CloudflareQueueClient, RedisBus};
 use crate::ledger::D1Ledger;
 use crate::plumbing::sync::SharedState;
 use crate::providers::{ProviderAdapterRegistry, ProviderRequest, ProviderStreamChunk};
 use crate::storage::R2ObjectStore;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct QueueMessage {
     pub tenant_id: String,
     pub run_id: String,
@@ -35,11 +36,36 @@ type SequenceMap = HashMap<RunChannelKey, u64>;
 pub struct StreamHubDO {
     channels: SharedState<ChannelMap>,
     sequences: SharedState<SequenceMap>,
+    redis: Option<Arc<RedisBus>>,
+    cf_publish_url: Option<String>,
+    cf_publish_tx: Arc<
+        std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, String, RunEvent)>>>,
+    >,
 }
 
 impl StreamHubDO {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_redis(redis: Arc<RedisBus>) -> Self {
+        Self {
+            channels: SharedState::default(),
+            sequences: SharedState::default(),
+            redis: Some(redis),
+            cf_publish_url: None,
+            cf_publish_tx: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    pub fn with_cloudflare_publish_url(url: impl Into<String>) -> Self {
+        Self {
+            channels: SharedState::default(),
+            sequences: SharedState::default(),
+            redis: None,
+            cf_publish_url: Some(url.into().trim_end_matches('/').to_string()),
+            cf_publish_tx: Arc::new(std::sync::Mutex::new(None)),
+        }
     }
 
     pub fn next_sequence(&self, tenant_id: &str, run_id: &str) -> u64 {
@@ -51,7 +77,7 @@ impl StreamHubDO {
         *entry
     }
 
-    pub fn publish(&self, tenant_id: &str, run_id: &str, event: RunEvent) {
+    pub fn publish_local(&self, tenant_id: &str, run_id: &str, event: RunEvent) {
         let mut guard = self.channels.write();
         let tx = guard
             .entry((tenant_id.to_string(), run_id.to_string()))
@@ -60,6 +86,81 @@ impl StreamHubDO {
                 tx
             });
         let _ = tx.send(event);
+    }
+
+    pub fn publish(&self, tenant_id: &str, run_id: &str, event: RunEvent) {
+        self.publish_local(tenant_id, run_id, event.clone());
+        if let Some(ref base_url) = self.cf_publish_url {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let mut guard = match self.cf_publish_tx.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if guard.is_none() {
+                    let (tx, mut rx) =
+                        tokio::sync::mpsc::unbounded_channel::<(String, String, RunEvent)>();
+                    let base = base_url.clone();
+                    let client = reqwest::Client::new();
+                    let secret = std::env::var("GALXAI_INTERNAL_SECRET")
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    handle.spawn(async move {
+                        while let Some((tid, rid, ev)) = rx.recv().await {
+                            let target = format!("{base}/{tid}/{rid}/publish");
+                            let mut req = client
+                                .post(&target)
+                                .json(&serde_json::json!({ "event": ev.event, "data": ev.data }));
+                            if let Some(ref sec) = secret {
+                                req = req.header("x-galxai-internal-secret", sec);
+                            }
+                            let _ = req.send().await;
+                        }
+                    });
+                    *guard = Some(tx);
+                }
+                if let Some(ref tx) = *guard {
+                    let _ = tx.send((tenant_id.to_string(), run_id.to_string(), event.clone()));
+                }
+            }
+        }
+        if let Some(ref redis) = self.redis {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let redis = Arc::clone(redis);
+                let channel = format!("galxai:stream:{tenant_id}:{run_id}");
+                if let Ok(payload) = serde_json::to_vec(&event) {
+                    handle.spawn(async move {
+                        let _ = redis.publish(&channel, &payload).await;
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn spawn_redis_subscriber(&self) -> Option<tokio::task::JoinHandle<()>> {
+        let redis = self.redis.as_ref()?.clone();
+        let hub = self.clone();
+        Some(tokio::spawn(async move {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, Vec<u8>)>();
+            let redis_reader = Arc::clone(&redis);
+            tokio::spawn(async move {
+                loop {
+                    let _ = redis_reader
+                        .psubscribe_loop("galxai:stream:*", tx.clone())
+                        .await;
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            });
+            while let Some((channel, payload)) = rx.recv().await {
+                if let Some(rest) = channel.strip_prefix("galxai:stream:") {
+                    if let Some((tenant_id, run_id)) = rest.split_once(':') {
+                        if let Ok(event) = serde_json::from_slice::<RunEvent>(&payload) {
+                            hub.publish_local(tenant_id, run_id, event);
+                        }
+                    }
+                }
+            }
+        }))
     }
 
     pub fn subscribe(&self, tenant_id: &str, run_id: &str) -> broadcast::Receiver<RunEvent> {
@@ -84,6 +185,9 @@ impl StreamHubDO {
 #[derive(Clone, Default)]
 pub struct DispatchQueue {
     items: SharedState<VecDeque<QueueMessage>>,
+    notify: Arc<tokio::sync::Notify>,
+    redis: Option<Arc<RedisBus>>,
+    cloudflare: Option<Arc<CloudflareQueueClient>>,
 }
 
 impl DispatchQueue {
@@ -91,12 +195,126 @@ impl DispatchQueue {
         Self::default()
     }
 
+    pub fn with_redis(redis: Arc<RedisBus>) -> Self {
+        Self {
+            items: SharedState::default(),
+            notify: Arc::new(tokio::sync::Notify::new()),
+            redis: Some(redis),
+            cloudflare: None,
+        }
+    }
+
+    pub fn with_cloudflare(cloudflare: Arc<CloudflareQueueClient>) -> Self {
+        Self {
+            items: SharedState::default(),
+            notify: Arc::new(tokio::sync::Notify::new()),
+            redis: None,
+            cloudflare: Some(cloudflare),
+        }
+    }
+
+    pub fn has_redis(&self) -> bool {
+        self.redis.is_some()
+    }
+
+    pub fn has_cloudflare(&self) -> bool {
+        self.cloudflare.is_some()
+    }
+
+    pub fn is_distributed(&self) -> bool {
+        self.redis.is_some() || self.cloudflare.is_some()
+    }
+
     pub fn enqueue(&self, msg: QueueMessage) {
+        if let Some(ref cf) = self.cloudflare {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                if let Ok(payload) = serde_json::to_value(&msg) {
+                    let cf = Arc::clone(cf);
+                    let notify = Arc::clone(&self.notify);
+                    handle.spawn(async move {
+                        let _ = cf.push_message(&payload).await;
+                        notify.notify_one();
+                    });
+                    return;
+                }
+            }
+        }
+        if let Some(ref redis) = self.redis {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                if let Ok(payload) = serde_json::to_vec(&msg) {
+                    let redis = Arc::clone(redis);
+                    let notify = Arc::clone(&self.notify);
+                    handle.spawn(async move {
+                        let _ = redis.rpush("galxai:dispatch_queue", &payload).await;
+                        notify.notify_one();
+                    });
+                    return;
+                }
+            }
+        }
         self.items.write().push_back(msg);
+        self.notify.notify_one();
+    }
+
+    pub async fn enqueue_async(&self, msg: QueueMessage) {
+        if let Some(ref cf) = self.cloudflare {
+            if let Ok(payload) = serde_json::to_value(&msg) {
+                if cf.push_message(&payload).await.is_ok() {
+                    self.notify.notify_one();
+                    return;
+                }
+            }
+        }
+        if let Some(ref redis) = self.redis {
+            if let Ok(payload) = serde_json::to_vec(&msg) {
+                if redis.rpush("galxai:dispatch_queue", &payload).await.is_ok() {
+                    self.notify.notify_one();
+                    return;
+                }
+            }
+        }
+        self.items.write().push_back(msg);
+        self.notify.notify_one();
     }
 
     pub fn dequeue(&self) -> Option<QueueMessage> {
         self.items.write().pop_front()
+    }
+
+    pub async fn dequeue_async(&self) -> Option<QueueMessage> {
+        self.dequeue_with_lease_async().await.map(|(m, _)| m)
+    }
+
+    pub async fn dequeue_with_lease_async(&self) -> Option<(QueueMessage, Option<String>)> {
+        if let Some(ref cf) = self.cloudflare {
+            if let Ok(mut msgs) = cf.pull_messages(1, 60_000).await {
+                if let Some(pulled) = msgs.pop() {
+                    if let Ok(msg) = serde_json::from_value::<QueueMessage>(pulled.body) {
+                        return Some((msg, Some(pulled.lease_id)));
+                    }
+                }
+            }
+            return None;
+        }
+        if let Some(ref redis) = self.redis {
+            if let Ok(Some(bytes)) = redis.lpop("galxai:dispatch_queue").await {
+                if let Ok(msg) = serde_json::from_slice::<QueueMessage>(&bytes) {
+                    return Some((msg, None));
+                }
+            }
+            return None;
+        }
+        self.dequeue().map(|m| (m, None))
+    }
+
+    pub async fn ack_async(&self, lease_id: Option<String>) {
+        if let (Some(ref cf), Some(lease)) = (&self.cloudflare, lease_id) {
+            let _ = cf.ack_messages(&[lease]).await;
+        }
+    }
+
+    pub async fn notified(&self) {
+        self.notify.notified().await;
     }
 
     pub fn len(&self) -> usize {
@@ -470,35 +688,34 @@ impl HeavensFabric {
         }
     }
 
-    fn execute_provider_call(
+    pub(crate) fn handle_provider_call_error(
         &self,
         tenant_id: &str,
         run_id: &str,
         pool_id: &str,
         shard_id: &str,
         lease_id: &str,
-        provider_req: &ProviderRequest,
-    ) -> Result<crate::providers::ProviderExecutionOutcome, FabricError> {
-        match self.providers.execute(provider_req) {
-            Ok(out) => Ok(out),
-            Err(FabricError::ProviderError {
-                provider,
+        err: FabricError,
+    ) -> FabricError {
+        let coord = self.router.get_or_create_coordinator(tenant_id, pool_id);
+        let _ = coord.release_lease(tenant_id, lease_id);
+
+        match &err {
+            FabricError::ProviderError {
                 message,
                 rate_limited,
                 timeout,
-            }) => {
-                let coord = self.router.get_or_create_coordinator(tenant_id, pool_id);
-                let _ = coord.release_lease(tenant_id, lease_id);
-
-                if rate_limited {
-                    let _ = coord.report_shard_rate_limit(tenant_id, shard_id, 60, &message, false);
+                ..
+            } => {
+                if *rate_limited {
+                    let _ = coord.report_shard_rate_limit(tenant_id, shard_id, 60, message, false);
                     let _ = self.ledger.transition_run_status(
                         tenant_id,
                         run_id,
                         RunStatus::Failed,
                         Some(format!("rate limited: {message}")),
                     );
-                } else if timeout {
+                } else if *timeout {
                     // Crucial GALX execution-authority requirement:
                     // If a provider times out after potentially accepting a request, the run becomes UNKNOWN
                     // until reconciled. We do NOT blindly submit the same paid inference request again.
@@ -518,26 +735,31 @@ impl HeavensFabric {
                         Some(message.clone()),
                     );
                 }
-
-                Err(FabricError::ProviderError {
-                    provider,
-                    message,
-                    rate_limited,
-                    timeout,
-                })
             }
-            Err(other) => {
-                let coord = self.router.get_or_create_coordinator(tenant_id, pool_id);
-                let _ = coord.release_lease(tenant_id, lease_id);
+            other => {
                 let _ = self.ledger.transition_run_status(
                     tenant_id,
                     run_id,
                     RunStatus::Failed,
                     Some(other.to_string()),
                 );
-                Err(other)
             }
         }
+        err
+    }
+
+    fn execute_provider_call(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+        pool_id: &str,
+        shard_id: &str,
+        lease_id: &str,
+        provider_req: &ProviderRequest,
+    ) -> Result<crate::providers::ProviderExecutionOutcome, FabricError> {
+        self.providers.execute(provider_req).map_err(|err| {
+            self.handle_provider_call_error(tenant_id, run_id, pool_id, shard_id, lease_id, err)
+        })
     }
 
     /// Runner Worker execution of a queued run reference (`tenant_id`, `run_id`).
@@ -1270,6 +1492,21 @@ impl HeavensFabric {
     ) -> Result<NormalizedResult, FabricError> {
         let run = self.ledger.get_run_for_tenant(tenant_id, run_id)?;
         let res = self.r2.load_result(tenant_id, run_id)?;
+        if run.status == RunStatus::Succeeded {
+            let _ =
+                self.ledger
+                    .transition_run_status(tenant_id, run_id, RunStatus::Delivered, None);
+        }
+        Ok(res)
+    }
+
+    pub async fn retrieve_result_async(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+    ) -> Result<NormalizedResult, FabricError> {
+        let run = self.ledger.get_run_for_tenant(tenant_id, run_id)?;
+        let res = self.r2.load_result_async(tenant_id, run_id).await?;
         if run.status == RunStatus::Succeeded {
             let _ =
                 self.ledger

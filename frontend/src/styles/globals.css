@@ -135,6 +135,48 @@ body,
   background: color-mix(in oklch, var(--muted-foreground) 45%, transparent);
 }
 
+@keyframes galxai-aurora-drift {
+  0% {
+    transform: translate3d(-4%, -2%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(-2%, 4%, 0) scale(0.98);
+  }
+}
+
+@keyframes galxai-float {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes galxai-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.animate-galxai-aurora {
+  animation: galxai-aurora-drift 14s ease-in-out infinite alternate;
+}
+
+.animate-galxai-float {
+  animation: galxai-float 5s ease-in-out infinite alternate;
+}
+
+.animate-galxai-shimmer {
+  animation: galxai-shimmer 1.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

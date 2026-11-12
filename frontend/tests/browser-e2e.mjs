@@ -183,8 +183,20 @@ async function run() {
     const page = await context.newPage();
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
+    // 0. Formal Home Landing Page (/) & Footer -> navigate to App Studio (/studio)
+    await page.goto("http://127.0.0.1:4173/", { waitUntil: "networkidle" });
+    await page
+      .getByRole("heading", {
+        name: "Describe what you imagine. Watch software come alive.",
+      })
+      .waitFor();
+    const footer = page.getByRole("contentinfo", { name: "Site footer" });
+    await footer.getByRole("navigation", { name: "Fabric & Infra" }).waitFor();
+    await footer.getByRole("button", { name: "Back to top" }).click();
+    await page.getByRole("banner").getByRole("link", { name: "Open Studio" }).click();
+    assert.ok(page.url().endsWith("/studio"), `Expected /studio URL, got ${page.url()}`);
+
     // 1. Desktop HomeView + File.text() + binary image upload flow
-    await page.goto("http://127.0.0.1:4173", { waitUntil: "networkidle" });
     await page.getByRole("heading", { name: "What do you want to build?" }).waitFor();
 
     const fileInput = page.locator('input[type="file"]');
@@ -208,6 +220,7 @@ async function run() {
     await page.getByRole("button", { name: "Submit prompt" }).click();
 
     await page.getByRole("button", { name: "History" }).waitFor();
+    assert.match(page.url(), /\/workspace\/app_/);
     const iframe = page.frameLocator('iframe[title*="Live Preview"]');
     await iframe.getByText("Sprint Board").waitFor({ timeout: 10000 });
 
@@ -262,6 +275,16 @@ async function run() {
     await page.getByRole("button", { name: "Trace" }).click();
     await page.getByText("shard_axum_live", { exact: true }).waitFor({ timeout: 10000 });
     await page.getByText("run.settled").first().waitFor();
+
+    // 8. Direct route & 404 fallback verification
+    await page.goto("http://127.0.0.1:4173/does-not-exist", { waitUntil: "networkidle" });
+    await page.getByRole("heading", { name: "Page not found" }).waitFor();
+    await page.getByRole("link", { name: "Back to Home" }).click();
+    await page
+      .getByRole("heading", {
+        name: "Describe what you imagine. Watch software come alive.",
+      })
+      .waitFor();
 
     assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join("; ")}`);
     console.log("Browser E2E passed: desktop, mobile < md, File.text()+image, Visual Edit, dialogs, Code Wrap, and live SSE.");

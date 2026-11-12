@@ -14,6 +14,7 @@ This portal is the authoritative entry point for architecture, APIs, operations,
 | Understand system behavior | [Knowledgebase](knowledgebase/README.md) |
 | Compare Direct, JoyRide, single-flight, Full, and selective policies | [Execution strategy reference](knowledgebase/06-execution-strategies-and-candidate-study.md) · [Wiki explanation](wiki/Workload-Aware-Execution-Strategy.md) · [ADR-0007](adr/ADR-0007-selective-execution-with-direct-bypass.md) |
 | Recover an operational failure | [Operations](OPERATIONS.md) · [Playbooks](playbooks/README.md) |
+| Deploy on Cloudflare-native services | [Cloudflare-Native Architecture](CLOUDFLARE_NATIVE_ARCHITECTURE.md) |
 | Review a major decision or incident | [ADRs](adr/README.md) · [Post-mortems](post-mortems/README.md) |
 | Review modeled findings | [Commission reports](README.md#research-and-commission-records) and the `docs/COMMISSION-*` reports |
 

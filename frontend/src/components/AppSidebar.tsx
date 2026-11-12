@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Database,
+  Home,
   Layers,
   Moon,
   Plus,
@@ -37,6 +38,7 @@ interface AppSidebarProps {
 }
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Plus }[] = [
+  { id: "landing", label: "Home", icon: Home },
   { id: "home", label: "New App", icon: Plus },
   { id: "workspace", label: "App Builder", icon: AppWindow },
   { id: "shards", label: "Shards & Pools", icon: Server },
@@ -97,7 +99,7 @@ export function AppSidebar({
             <button
               type="button"
               onClick={() => {
-                onNavigate("home");
+                onNavigate("landing");
                 if (isMobile) onCloseMobile();
               }}
               className="flex items-center gap-2 text-left rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

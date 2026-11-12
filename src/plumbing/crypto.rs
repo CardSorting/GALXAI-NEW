@@ -24,9 +24,9 @@ pub enum CryptoError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncryptedEnvelope {
     pub revision: u32,
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     pub nonce_hex: String,
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     pub ciphertext_hex: String,
 }
 

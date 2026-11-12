@@ -1,8 +1,14 @@
 // [LAYER: UI]
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useToast } from "@/components/ui/Toast";
 import { deriveAppName, generateAppFromPrompt } from "@/lib/app-builder";
 import { GalxaiClient } from "@/lib/galxai-client";
+import {
+  parseLegacyHashToPath,
+  pathToSection,
+  sectionToPath,
+} from "@/lib/routes";
 import type {
   AppSettings,
   BuilderApp,
@@ -83,26 +89,15 @@ function loadInitialActiveAppId(): string | null {
   }
 }
 
-export function parseHashRoute(): { section: NavSection; appId: string | null } {
-  const hash = window.location.hash.replace(/^#\/?/, "");
-  if (!hash || hash === "home") return { section: "home", appId: null };
-  if (hash === "shards") return { section: "shards", appId: null };
-  if (hash === "ledger") return { section: "ledger", appId: null };
-  if (hash === "settings") return { section: "settings", appId: null };
-  if (hash.startsWith("workspace")) {
-    const parts = hash.split("/");
-    return { section: "workspace", appId: parts[1] || null };
-  }
-  return { section: "home", appId: null };
-}
-
 export function useGalxaiWorkspace() {
   const { toast } = useToast();
-  const initialRoute = useMemo(() => parseHashRoute(), []);
+  const location = useLocation();
+  const navigate = useNavigate();
 
   const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
-  const [activeSection, setActiveSection] = useState<NavSection>(
-    initialRoute.section,
+  const activeSection = useMemo(
+    () => pathToSection(location.pathname),
+    [location.pathname],
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -131,7 +126,14 @@ export function useGalxaiWorkspace() {
   const [casBlobs, setCasBlobs] = useState<CasBlob[]>([]);
   const [apps, setApps] = useState<BuilderApp[]>(loadInitialApps);
   const [activeAppId, setActiveAppId] = useState<string | null>(
-    () => initialRoute.appId ?? loadInitialActiveAppId(),
+    loadInitialActiveAppId,
+  );
+
+  const setActiveSection = useCallback(
+    (section: NavSection) => {
+      navigate(sectionToPath(section, activeAppId));
+    },
+    [navigate, activeAppId],
   );
 
   const client = useMemo(() => new GalxaiClient(settings), [settings]);
@@ -165,26 +167,11 @@ export function useGalxaiWorkspace() {
   }, [sidebarCollapsed]);
 
   useEffect(() => {
-    const targetHash =
-      activeSection === "workspace" && activeAppId
-        ? `#workspace/${activeAppId}`
-        : `#${activeSection}`;
-    if (!window.location.hash) {
-      window.history.replaceState(null, "", targetHash);
-    } else if (window.location.hash !== targetHash) {
-      window.history.pushState(null, "", targetHash);
+    const legacy = parseLegacyHashToPath(location.hash);
+    if (legacy) {
+      navigate(legacy, { replace: true });
     }
-  }, [activeSection, activeAppId]);
-
-  useEffect(() => {
-    const onHashChange = () => {
-      const next = parseHashRoute();
-      setActiveSection(next.section);
-      if (next.appId) setActiveAppId(next.appId);
-    };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
+  }, [location.hash, navigate]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -510,7 +497,7 @@ export function useGalxaiWorkspace() {
 
     setApps((prev) => [newApp, ...prev]);
     setActiveAppId(appId);
-    setActiveSection("workspace");
+    navigate(sectionToPath("workspace", appId));
 
     await runBuilderTurn({
       appId,

@@ -60,7 +60,7 @@ const requiredFiles = [
 
 function walk(dir, files = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory() && [".git", "target", "vendor", "node_modules", ".joy-state"].includes(entry.name)) continue;
+    if (entry.isDirectory() && [".git", "target", "vendor", "node_modules", ".joy-state", "HEAV3NS-MICRO"].includes(entry.name)) continue;
     const absolute = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(absolute, files);
     else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) files.push(absolute);
@@ -70,7 +70,7 @@ function walk(dir, files = []) {
 
 function walkTaggedConfigFiles(dir, files = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory() && [".git", "target", "vendor", "node_modules", ".joy-state", ".dietcode"].includes(entry.name)) continue;
+    if (entry.isDirectory() && [".git", "target", "vendor", "node_modules", ".joy-state", ".dietcode", "HEAV3NS-MICRO"].includes(entry.name)) continue;
     const absolute = path.join(dir, entry.name);
     if (entry.isDirectory()) walkTaggedConfigFiles(absolute, files);
     else if (entry.isFile() && /\.(?:sh|ya?ml|toml)$/i.test(entry.name)) files.push(absolute);
@@ -89,7 +89,7 @@ function expectedLayer(rel) {
 }
 
 function expectedConfigLayer(rel) {
-  if (rel === "Cargo.toml" || rel.startsWith(".github/workflows/")) return "INFRASTRUCTURE";
+  if (rel === "Cargo.toml" || rel.startsWith(".github/workflows/") || rel.startsWith("docker/") || rel.startsWith("cloudflare/")) return "INFRASTRUCTURE";
   if (rel.startsWith(".github/") || rel.startsWith("bin/")) return "UI";
   return undefined;
 }

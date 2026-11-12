@@ -14,6 +14,7 @@ Use this map when changing implementation, configuration, behavior, or operation
 | `src/ledger.rs`, outbox or claims | [API and delivery reference](knowledgebase/04-api-reference-and-delivery-modes.md), ADR-0002, ADR-0005, PM-002, PB-004 |
 | `src/storage.rs`, manifests, event segments | [API and delivery reference](knowledgebase/04-api-reference-and-delivery-modes.md), ADR-0004, security reference |
 | `src/providers.rs` or provider error handling | [API reference](knowledgebase/04-api-reference-and-delivery-modes.md), provider playbooks, [Security Best Practices](SECURITY_BEST_PRACTICES.md) |
+| `src/infrastructure/**`, `cloudflare/**` | [Cloudflare-Native Architecture](CLOUDFLARE_NATIVE_ARCHITECTURE.md), [API reference](knowledgebase/04-api-reference-and-delivery-modes.md) |
 | `src/api.rs`, `src/main.rs`, `src/ui/**` | [API reference](knowledgebase/04-api-reference-and-delivery-modes.md), [Getting Started](GETTING_STARTED.md), README examples |
 | `src/plumbing/**`, Joyzoning rules, headers | [Constitution](CONSTITUTION.md), [Codebase Standards](CODEBASE_STANDARDS.md), ADR-0006, [joy-check playbook](playbooks/PB-005-joy-zoning-audit-and-joyride-cache-operations.md) |
 | `tests/**` or acceptance criteria | [Maintainer Guide](MAINTAINER.md), affected behavior page, corresponding post-mortem or playbook |

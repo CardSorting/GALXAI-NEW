@@ -1,6 +1,10 @@
 // [LAYER: INFRASTRUCTURE]
 use chrono::Utc;
 use std::collections::HashMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use uuid::Uuid;
 
 use crate::crypto::sha256_hex;
 use crate::domain::interfaces::IR2ObjectStore;
@@ -8,18 +12,172 @@ use crate::domain::types::{
     ChatMessage, FabricError, NormalizedResult, ProviderKind, ResultManifest, RunEvent, RunStatus,
     UsageRecord,
 };
+use crate::infrastructure::CloudflareR2Client;
 use crate::plumbing::sync::SharedState;
 
 /// R2 Object Store abstraction representing Cloudflare R2 with strong read-after-write
 /// consistency and conditional write semantics (`put_if_absent`).
+/// When opened with a `root_dir`, all writes and deletes are atomically persisted to disk.
 #[derive(Clone, Default)]
 pub struct R2ObjectStore {
     objects: SharedState<HashMap<String, Vec<u8>>>,
+    root_dir: Option<PathBuf>,
+    cf_r2: Option<Arc<CloudflareR2Client>>,
+    cf_write_tx:
+        Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<u8>)>>>>,
 }
 
 impl R2ObjectStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn open(root_dir: impl Into<PathBuf>) -> Result<Self, FabricError> {
+        let dir = root_dir.into();
+        fs::create_dir_all(&dir)
+            .map_err(|e| FabricError::BadRequest(format!("failed to create R2 directory: {e}")))?;
+        let mut loaded = HashMap::new();
+        Self::load_dir_recursive(&dir, &dir, &mut loaded)?;
+        Ok(Self {
+            objects: SharedState::new(loaded),
+            root_dir: Some(dir),
+            cf_r2: None,
+            cf_write_tx: Arc::new(std::sync::Mutex::new(None)),
+        })
+    }
+
+    pub fn with_cloudflare(
+        root_dir: Option<PathBuf>,
+        cf_r2: Arc<CloudflareR2Client>,
+    ) -> Result<Self, FabricError> {
+        let mut store = match root_dir {
+            Some(dir) => Self::open(dir)?,
+            None => Self::new(),
+        };
+        store.cf_r2 = Some(cf_r2);
+        Ok(store)
+    }
+
+    pub fn has_cloudflare(&self) -> bool {
+        self.cf_r2.is_some()
+    }
+
+    fn load_dir_recursive(
+        base: &Path,
+        current: &Path,
+        out: &mut HashMap<String, Vec<u8>>,
+    ) -> Result<(), FabricError> {
+        let entries = fs::read_dir(current)
+            .map_err(|e| FabricError::BadRequest(format!("failed to read R2 directory: {e}")))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| FabricError::BadRequest(e.to_string()))?;
+            let path = entry.path();
+            if path.is_dir() {
+                Self::load_dir_recursive(base, &path, out)?;
+            } else if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.contains(".tmp.") {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                }
+                if let Ok(rel) = path.strip_prefix(base) {
+                    let key = rel
+                        .components()
+                        .filter_map(|c| match c {
+                            Component::Normal(os) => os.to_str(),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !key.is_empty() {
+                        if let Ok(bytes) = fs::read(&path) {
+                            out.insert(key, bytes);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn safe_object_path(root: &Path, key: &str) -> Option<PathBuf> {
+        let rel = Path::new(key);
+        if rel.is_absolute() {
+            return None;
+        }
+        let mut out = root.to_path_buf();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(part) => out.push(part),
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    fn enqueue_cloudflare_put(&self, key: &str, data: &[u8]) {
+        let Some(ref cf) = self.cf_r2 else {
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut guard = match self.cf_write_tx.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.is_none() {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, Vec<u8>)>();
+            let cf_client = Arc::clone(cf);
+            handle.spawn(async move {
+                while let Some((k, body)) = rx.recv().await {
+                    let ctype = if k.ends_with(".json") {
+                        "application/json"
+                    } else {
+                        "application/octet-stream"
+                    };
+                    let _ = cf_client.put_object(&k, body, ctype).await;
+                }
+            });
+            *guard = Some(tx);
+        }
+        if let Some(ref tx) = *guard {
+            let _ = tx.send((key.to_string(), data.to_vec()));
+        }
+    }
+
+    fn persist_object(&self, key: &str, data: &[u8]) {
+        self.enqueue_cloudflare_put(key, data);
+        let Some(ref root) = self.root_dir else {
+            return;
+        };
+        let Some(target) = Self::safe_object_path(root, key) else {
+            return;
+        };
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp_name = format!(
+            "{}.tmp.{}",
+            target.file_name().and_then(|n| n.to_str()).unwrap_or("obj"),
+            Uuid::new_v4().simple()
+        );
+        let tmp_path = target.with_file_name(tmp_name);
+        if fs::write(&tmp_path, data).is_ok() {
+            let _ = fs::rename(&tmp_path, &target);
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+        }
+    }
+
+    fn remove_persisted_object(&self, key: &str) {
+        let Some(ref root) = self.root_dir else {
+            return;
+        };
+        if let Some(target) = Self::safe_object_path(root, key) {
+            let _ = fs::remove_file(target);
+        }
     }
 
     pub fn input_key(tenant_id: &str, run_id: &str) -> String {
@@ -126,7 +284,11 @@ impl R2ObjectStore {
         }
         let key = Self::cas_key(tenant_id, hash_hex);
         let mut guard = self.objects.write();
-        Ok(guard.remove(&key).is_some())
+        let removed = guard.remove(&key).is_some();
+        if removed {
+            self.remove_persisted_object(&key);
+        }
+        Ok(removed)
     }
 
     /// Garbage collection: scans and deletes unreferenced CAS blobs for the given tenant.
@@ -148,6 +310,7 @@ impl R2ObjectStore {
                 let key = Self::cas_key(tenant_id, &hash);
                 let mut guard = self.objects.write();
                 if guard.remove(&key).is_some() {
+                    self.remove_persisted_object(&key);
                     deleted.push(hash);
                 }
             }
@@ -157,6 +320,7 @@ impl R2ObjectStore {
 
     pub fn put_bytes(&self, key: &str, data: Vec<u8>) {
         let mut guard = self.objects.write();
+        self.persist_object(key, &data);
         guard.insert(key.to_string(), data);
     }
 
@@ -166,17 +330,39 @@ impl R2ObjectStore {
         if guard.contains_key(key) {
             false
         } else {
+            self.persist_object(key, &data);
             guard.insert(key.to_string(), data);
             true
         }
     }
 
     pub fn get_bytes(&self, key: &str) -> Result<Vec<u8>, FabricError> {
-        let guard = self.objects.read();
-        guard
-            .get(key)
-            .cloned()
-            .ok_or_else(|| FabricError::ArtifactNotFound(key.to_string()))
+        if let Some(bytes) = self.objects.read().get(key).cloned() {
+            return Ok(bytes);
+        }
+        if let Some(ref root) = self.root_dir {
+            if let Some(path) = Self::safe_object_path(root, key) {
+                if let Ok(bytes) = fs::read(&path) {
+                    self.objects.write().insert(key.to_string(), bytes.clone());
+                    return Ok(bytes);
+                }
+            }
+        }
+        Err(FabricError::ArtifactNotFound(key.to_string()))
+    }
+
+    /// Async read-through: checks memory, then local disk, then remote Cloudflare R2.
+    pub async fn get_bytes_async(&self, key: &str) -> Result<Vec<u8>, FabricError> {
+        if let Ok(bytes) = self.get_bytes(key) {
+            return Ok(bytes);
+        }
+        if let Some(ref cf) = self.cf_r2 {
+            if let Some(bytes) = cf.get_object(key).await? {
+                self.objects.write().insert(key.to_string(), bytes.clone());
+                return Ok(bytes);
+            }
+        }
+        Err(FabricError::ArtifactNotFound(key.to_string()))
     }
 
     pub fn store_input(
@@ -205,6 +391,16 @@ impl R2ObjectStore {
         serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))
     }
 
+    pub async fn load_input_async(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+    ) -> Result<Vec<ChatMessage>, FabricError> {
+        let key = Self::input_key(tenant_id, run_id);
+        let bytes = self.get_bytes_async(&key).await?;
+        serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))
+    }
+
     pub fn store_event_segment(
         &self,
         tenant_id: &str,
@@ -225,6 +421,26 @@ impl R2ObjectStore {
         after_id: Option<u64>,
     ) -> Result<Vec<RunEvent>, FabricError> {
         let prefix = format!("tenants/{tenant_id}/runs/{run_id}/events/");
+        if let Some(ref root) = self.root_dir {
+            if let Some(events_dir) = Self::safe_object_path(root, &prefix) {
+                if let Ok(entries) = fs::read_dir(events_dir) {
+                    let mut write_guard = self.objects.write();
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_file() {
+                            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                                let key = format!("{prefix}{name}");
+                                if !write_guard.contains_key(&key) {
+                                    if let Ok(bytes) = fs::read(&path) {
+                                        write_guard.insert(key, bytes);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let guard = self.objects.read();
         let mut keys: Vec<String> = guard
             .keys()
@@ -321,6 +537,42 @@ impl R2ObjectStore {
     ) -> Result<ResultManifest, FabricError> {
         let key = Self::manifest_key(tenant_id, run_id);
         let bytes = self.get_bytes(&key)?;
+        let manifest: ResultManifest =
+            serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
+        if manifest.tenant_id != tenant_id {
+            return Err(FabricError::CrossTenantAccess {
+                expected: tenant_id.to_string(),
+                actual: manifest.tenant_id,
+            });
+        }
+        Ok(manifest)
+    }
+
+    pub async fn load_result_async(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+    ) -> Result<NormalizedResult, FabricError> {
+        let key = Self::result_key(tenant_id, run_id);
+        let bytes = self.get_bytes_async(&key).await?;
+        let res: NormalizedResult =
+            serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
+        if res.tenant_id != tenant_id {
+            return Err(FabricError::CrossTenantAccess {
+                expected: tenant_id.to_string(),
+                actual: res.tenant_id,
+            });
+        }
+        Ok(res)
+    }
+
+    pub async fn load_manifest_async(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+    ) -> Result<ResultManifest, FabricError> {
+        let key = Self::manifest_key(tenant_id, run_id);
+        let bytes = self.get_bytes_async(&key).await?;
         let manifest: ResultManifest =
             serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
         if manifest.tenant_id != tenant_id {

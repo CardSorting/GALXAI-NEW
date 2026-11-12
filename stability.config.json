@@ -35,7 +35,8 @@
         "src/providers.rs",
         "src/storage.rs",
         "Cargo.toml",
-        "configs"
+        "configs",
+        "cloudflare"
       ]
     },
     "plumbing": {
@@ -85,6 +86,7 @@
     ".git",
     "node_modules",
     "vendor",
-    "Cargo.lock"
+    "Cargo.lock",
+    "HEAV3NS-MICRO"
   ]
 }

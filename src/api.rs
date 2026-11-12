@@ -1,12 +1,18 @@
 // [LAYER: UI]
+use async_stream::stream;
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     routing::{get, post},
     Json, Router,
 };
 use serde_json::json;
+use std::convert::Infallible;
+use std::time::Duration;
 
 use crate::core::joyride::{
     JoyRideCacheKind, JoyRideCacheScope, JoyRideInvalidateTarget, TokenCompressionService,
@@ -16,9 +22,13 @@ use crate::domain::{
     ShardRegistrationRequest, WorkloadPool,
 };
 use crate::execution::HeavensFabric;
+use crate::plumbing::crypto::constant_time_eq;
 
 pub fn build_router(fabric: HeavensFabric) -> Router {
     Router::new()
+        .route("/healthz", get(healthz_handler))
+        .route("/readyz", get(readyz_handler))
+        .route("/internal/execute", post(internal_execute_handler))
         .route(
             "/v1/shards",
             post(register_shard_handler).get(list_shards_handler),
@@ -170,6 +180,9 @@ async fn list_pools_handler(State(fabric): State<HeavensFabric>, headers: Header
 }
 
 async fn list_runs_handler(State(fabric): State<HeavensFabric>, headers: HeaderMap) -> Response {
+    if fabric.queue.has_redis() {
+        fabric.ledger.sync_from_disk();
+    }
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
@@ -205,6 +218,9 @@ async fn get_run_status_handler(
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
+    if fabric.queue.has_redis() {
+        fabric.ledger.sync_from_disk();
+    }
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
@@ -216,13 +232,85 @@ async fn get_run_status_handler(
     }
 }
 
+async fn healthz_handler() -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ok",
+            "service": "galxai",
+            "runtime": "heav3ns-micro"
+        })),
+    )
+        .into_response()
+}
+
+async fn readyz_handler(State(fabric): State<HeavensFabric>) -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ready",
+            "runtime": "heav3ns-micro",
+            "queue_depth": fabric.queue.len(),
+            "cloudflare_d1": fabric.ledger.has_cloudflare(),
+            "cloudflare_queue": fabric.queue.has_cloudflare(),
+            "cloudflare_r2": fabric.r2.has_cloudflare()
+        })),
+    )
+        .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct InternalExecutePayload {
+    tenant_id: String,
+    run_id: String,
+    #[serde(default)]
+    attempt_id: Option<String>,
+}
+
+async fn internal_execute_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Json(payload): Json<InternalExecutePayload>,
+) -> Response {
+    if let Ok(expected) = std::env::var("GALXAI_INTERNAL_SECRET") {
+        if !expected.trim().is_empty() {
+            let provided = headers
+                .get("x-galxai-internal-secret")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if !constant_time_eq(expected.as_bytes(), provided.as_bytes()) {
+                return map_error(FabricError::Unauthorized);
+            }
+        }
+    }
+    match fabric
+        .execute_queued_run_with_attempt_async(
+            &payload.tenant_id,
+            &payload.run_id,
+            payload.attempt_id.as_deref(),
+        )
+        .await
+    {
+        Ok(run) => (StatusCode::OK, Json(run)).into_response(),
+        Err(e) => map_error(e),
+    }
+}
+
 async fn get_run_events_handler(
     State(fabric): State<HeavensFabric>,
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
+    if fabric.queue.has_redis() {
+        fabric.ledger.sync_from_disk();
+    }
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let run = match fabric.ledger.get_run_for_tenant(&tenant_id, &run_id) {
+        Ok(r) => r,
         Err(e) => return map_error(e),
     };
 
@@ -231,25 +319,102 @@ async fn get_run_events_handler(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
 
-    match fabric.replay_events(&tenant_id, &run_id, last_event_id) {
-        Ok(events) => {
-            let mut sse_body = String::new();
-            for ev in events {
-                let data_str = serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".to_string());
-                sse_body.push_str(&format!(
-                    "id: {}\nevent: {}\ndata: {}\n\n",
-                    ev.id, ev.event, data_str
-                ));
-            }
-            (
-                StatusCode::OK,
-                [("content-type", "text/event-stream")],
-                sse_body,
+    // Subscribe before replaying so no live event is lost across the boundary.
+    let mut rx = fabric.stream_hub.subscribe(&tenant_id, &run_id);
+    let replayed = match fabric.replay_events(&tenant_id, &run_id, last_event_id) {
+        Ok(evs) => evs,
+        Err(e) => return map_error(e),
+    };
+
+    let is_terminal_now = run.status.is_terminal()
+        || replayed.iter().any(|ev| {
+            matches!(
+                ev.event.as_str(),
+                "run.completed" | "run.failed" | "run.unknown"
             )
-                .into_response()
+        });
+
+    let sse_stream = stream! {
+        let mut high_water = last_event_id.unwrap_or(0);
+        for ev in replayed {
+            if ev.id > high_water {
+                high_water = ev.id;
+            }
+            let data_str = serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".to_string());
+            yield Ok::<Event, Infallible>(
+                Event::default()
+                    .id(ev.id.to_string())
+                    .event(ev.event)
+                    .data(data_str),
+            );
         }
-        Err(e) => map_error(e),
-    }
+
+        if is_terminal_now {
+            return;
+        }
+
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if ev.id <= high_water {
+                        continue;
+                    }
+                    high_water = ev.id;
+                    let terminal = matches!(
+                        ev.event.as_str(),
+                        "run.completed" | "run.failed" | "run.unknown"
+                    );
+                    let data_str = serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".to_string());
+                    yield Ok::<Event, Infallible>(
+                        Event::default()
+                            .id(ev.id.to_string())
+                            .event(ev.event)
+                            .data(data_str),
+                    );
+                    if terminal {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if let Ok(catchup) = fabric.replay_events(&tenant_id, &run_id, Some(high_water)) {
+                        let mut saw_terminal = false;
+                        for ev in catchup {
+                            if ev.id > high_water {
+                                high_water = ev.id;
+                                if matches!(
+                                    ev.event.as_str(),
+                                    "run.completed" | "run.failed" | "run.unknown"
+                                ) {
+                                    saw_terminal = true;
+                                }
+                                let data_str = serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".to_string());
+                                yield Ok::<Event, Infallible>(
+                                    Event::default()
+                                        .id(ev.id.to_string())
+                                        .event(ev.event)
+                                        .data(data_str),
+                                );
+                            }
+                        }
+                        if saw_terminal {
+                            break;
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    break;
+                }
+            }
+        }
+    };
+
+    Sse::new(sse_stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response()
 }
 
 async fn get_run_result_handler(
@@ -257,12 +422,15 @@ async fn get_run_result_handler(
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
+    if fabric.queue.has_redis() {
+        fabric.ledger.sync_from_disk();
+    }
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
     };
 
-    match fabric.retrieve_result(&tenant_id, &run_id) {
+    match fabric.retrieve_result_async(&tenant_id, &run_id).await {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
         Err(e) => map_error(e),
     }
@@ -278,7 +446,7 @@ async fn get_run_manifest_handler(
         Err(e) => return map_error(e),
     };
 
-    match fabric.r2.load_manifest(&tenant_id, &run_id) {
+    match fabric.r2.load_manifest_async(&tenant_id, &run_id).await {
         Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
         Err(e) => map_error(e),
     }

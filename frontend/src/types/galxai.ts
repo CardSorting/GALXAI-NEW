@@ -276,7 +276,13 @@ export interface RunSessionItem {
   created_at: string;
 }
 
-export type NavSection = "home" | "workspace" | "shards" | "ledger" | "settings";
+export type NavSection =
+  | "landing"
+  | "home"
+  | "workspace"
+  | "shards"
+  | "ledger"
+  | "settings";
 
 export type ConnectionMode = "auto" | "live" | "simulation";
 

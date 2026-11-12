@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AppWindow,
   Database,
+  Home,
   Moon,
   Plus,
   RefreshCw,
@@ -58,6 +59,14 @@ export function CommandPalette({
 
   const items = useMemo<CommandItem[]>(() => {
     const navItems: CommandItem[] = [
+      {
+        id: "nav-landing",
+        group: "Navigation",
+        label: "Home",
+        hint: "GALXAI Landing Page",
+        icon: Home,
+        onSelect: () => onNavigate("landing"),
+      },
       {
         id: "nav-home",
         group: "Navigation",

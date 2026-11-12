@@ -1,0 +1,74 @@
+# [LAYER: INFRASTRUCTURE]
+name = "galxai-edge-fabric"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[vars]
+GALXAI_RUNTIME = "heav3ns-micro"
+CF_AI_GATEWAY_ID = "galxai-gateway"
+
+# Bind Cloudflare Workers AI & AI Gateway
+[ai]
+binding = "AI"
+
+# Cloudflare D1: Authoritative Control-Plane Ledger & Transactional Outbox
+[[d1_databases]]
+binding = "DB"
+database_name = "galxai-ledger"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Cloudflare R2: Immutable Inputs, Event Segments, CAS, and Result Manifests
+[[r2_buckets]]
+binding = "ARTIFACTS"
+bucket_name = "galxai-r2"
+
+# Cloudflare KV: Edge Tenant Token Verification Cache
+[[kv_namespaces]]
+binding = "TOKEN_CACHE"
+id = "00000000000000000000000000000000"
+
+# Cloudflare Queues: Run Dispatch + Dead-Letter Queue (no external broker)
+[[queues.producers]]
+binding = "DISPATCH_QUEUE"
+queue = "galxai-dispatch-queue"
+
+[[queues.consumers]]
+queue = "galxai-dispatch-queue"
+max_batch_size = 10
+max_batch_timeout = 1
+max_retries = 3
+dead_letter_queue = "galxai-dispatch-dlq"
+
+# Cloudflare Durable Objects: Live SSE/WebSocket Stream Hub, Single-Flight, & Container
+[[durable_objects.bindings]]
+name = "STREAM_HUB"
+class_name = "StreamHubDO"
+
+[[durable_objects.bindings]]
+name = "SINGLE_FLIGHT"
+class_name = "SingleFlightDO"
+
+[[durable_objects.bindings]]
+name = "GALXAI_CONTAINER"
+class_name = "GalxaiContainer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["StreamHubDO", "SingleFlightDO", "GalxaiContainer"]
+
+# Cloudflare Containers: Runs Rust `galxai serve` + `HEAV3NS-MICRO` `bwrap`-sandboxed AgentEngine
+[[containers]]
+class_name = "GalxaiContainer"
+image = "../docker/Dockerfile"
+max_instances = 16
+instance_type = "standard-1"
+
+# Cloudflare Cron Trigger: Outbox Sweeper & Stale Run Reconciliation
+[triggers]
+crons = ["*/1 * * * *"]
+

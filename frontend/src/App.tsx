@@ -1,7 +1,19 @@
 // [LAYER: UI]
+import { useEffect } from "react";
 import { Menu, Search } from "lucide-react";
+import {
+  BrowserRouter,
+  Link,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
 import { AppSidebar } from "@/components/AppSidebar";
 import { HomeView } from "@/components/HomeView";
+import { LandingView } from "@/components/LandingView";
 import { LedgerCacheView } from "@/components/LedgerCacheView";
 import { SettingsView } from "@/components/SettingsView";
 import { ShardsPoolsView } from "@/components/ShardsPoolsView";
@@ -14,155 +26,253 @@ import {
   DEFAULT_SETTINGS,
   useGalxaiWorkspace,
 } from "@/hooks/useGalxaiWorkspace";
+import { APP_ROUTES, sectionToPath } from "@/lib/routes";
 import type {
   PoolRegistrationRequest,
   ShardRegistrationRequest,
 } from "@/types/galxai";
 
+function WorkspaceRoute({
+  ws,
+  onSelectApp,
+}: {
+  ws: ReturnType<typeof useGalxaiWorkspace>;
+  onSelectApp: (id: string) => void;
+}) {
+  const { appId } = useParams<{ appId?: string }>();
+
+  useEffect(() => {
+    if (appId && appId !== ws.activeAppId) {
+      ws.setActiveAppId(appId);
+    }
+  }, [appId, ws]);
+
+  if (!appId && ws.activeAppId) {
+    return (
+      <Navigate
+        to={sectionToPath("workspace", ws.activeAppId)}
+        replace
+      />
+    );
+  }
+
+  const resolvedApp =
+    ws.apps.find((a) => a.id === (appId ?? ws.activeAppId)) ?? null;
+
+  return (
+    <WorkspaceView
+      app={resolvedApp}
+      apps={ws.apps}
+      pools={ws.pools}
+      onIterate={ws.handleIterateApp}
+      onUpdateRouting={ws.handleUpdateRouting}
+      onSelectVersion={ws.handleSelectVersion}
+      onToggleBookmarkVersion={ws.handleToggleBookmarkVersion}
+      onUpdateFile={ws.handleUpdateFile}
+      onUpdateKnowledge={ws.handleUpdateKnowledge}
+      onPublishApp={ws.handlePublishApp}
+      onUnpublishApp={ws.handleUnpublishApp}
+      onRenameApp={ws.handleRenameApp}
+      onDuplicateApp={ws.handleDuplicateApp}
+      onDeleteApp={(id) => ws.setPendingDeleteAppId(id)}
+      onSelectApp={onSelectApp}
+      onGoHome={() => ws.setActiveSection("home")}
+    />
+  );
+}
+
+function NotFoundRoute() {
+  return (
+    <div className="flex h-full items-center justify-center p-6">
+      <div className="max-w-md rounded-2xl border border-border bg-card p-6 text-center space-y-4">
+        <div className="font-mono text-xs font-semibold text-primary">404</div>
+        <h1 className="text-lg font-semibold tracking-tight">Page not found</h1>
+        <p className="text-xs text-muted-foreground">
+          The requested GALXAI route does not exist. Return to the landing page
+          or launch the App Studio.
+        </p>
+        <div className="flex items-center justify-center gap-2 pt-1">
+          <Link
+            to={APP_ROUTES.landing}
+            className="inline-flex h-8 items-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted/60 transition-colors"
+          >
+            Back to Home
+          </Link>
+          <Link
+            to={APP_ROUTES.studio}
+            className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity"
+          >
+            Open App Studio
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AppShell() {
   const { toast } = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
   const ws = useGalxaiWorkspace();
 
-  const activeApp = ws.apps.find((a) => a.id === ws.activeAppId) ?? null;
   const pendingDeleteApp =
     ws.apps.find((a) => a.id === ws.pendingDeleteAppId) ?? null;
 
+  const openAppInWorkspace = (id: string) => {
+    ws.setActiveAppId(id);
+    navigate(sectionToPath("workspace", id));
+  };
+
+  const isLanding = location.pathname === APP_ROUTES.landing;
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
-      <AppSidebar
-        activeSection={ws.activeSection}
-        onNavigate={ws.setActiveSection}
-        apps={ws.apps}
-        activeAppId={ws.activeAppId}
-        onSelectApp={(id) => {
-          ws.setActiveAppId(id);
-          ws.setActiveSection("workspace");
-        }}
-        onDeleteApp={(id) => ws.setPendingDeleteAppId(id)}
-        collapsed={ws.sidebarCollapsed}
-        onToggleCollapse={() => ws.setSidebarCollapsed((c) => !c)}
-        mobileOpen={ws.mobileMenuOpen}
-        onCloseMobile={() => ws.setMobileMenuOpen(false)}
-        onOpenCommandPalette={() => ws.setCommandOpen(true)}
-        connectionStatus={ws.connectionStatus}
-        theme={ws.resolvedTheme}
-        onToggleTheme={ws.toggleResolvedTheme}
-      />
+      {isLanding ? (
+        <LandingView
+          apps={ws.apps}
+          shards={ws.shards}
+          pools={ws.pools}
+          cacheStats={ws.cacheStats}
+          connectionStatus={ws.connectionStatus}
+          theme={ws.resolvedTheme}
+          onToggleTheme={ws.toggleResolvedTheme}
+          onOpenCommandPalette={() => ws.setCommandOpen(true)}
+          onOpenApp={openAppInWorkspace}
+          onCreateApp={ws.handleCreateApp}
+        />
+      ) : (
+        <>
+          <AppSidebar
+            activeSection={ws.activeSection}
+            onNavigate={ws.setActiveSection}
+            apps={ws.apps}
+            activeAppId={ws.activeAppId}
+            onSelectApp={openAppInWorkspace}
+            onDeleteApp={(id) => ws.setPendingDeleteAppId(id)}
+            collapsed={ws.sidebarCollapsed}
+            onToggleCollapse={() => ws.setSidebarCollapsed((c) => !c)}
+            mobileOpen={ws.mobileMenuOpen}
+            onCloseMobile={() => ws.setMobileMenuOpen(false)}
+            onOpenCommandPalette={() => ws.setCommandOpen(true)}
+            connectionStatus={ws.connectionStatus}
+            theme={ws.resolvedTheme}
+            onToggleTheme={ws.toggleResolvedTheme}
+          />
 
-      <div className="flex flex-1 flex-col min-w-0 h-full overflow-hidden">
-        {/* Mobile Top Navigation Bar (< md) */}
-        <div className="flex md:hidden h-11 shrink-0 items-center justify-between border-b border-border bg-sidebar px-3">
-          <button
-            type="button"
-            onClick={() => ws.setMobileMenuOpen(true)}
-            aria-label="Open navigation menu"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-foreground hover:bg-sidebar-accent cursor-pointer"
-          >
-            <Menu className="h-4 w-4" />
-          </button>
-          <span className="text-xs font-semibold tracking-tight">
-            GALXAI App Studio
-          </span>
-          <button
-            type="button"
-            onClick={() => ws.setCommandOpen(true)}
-            aria-label="Open command palette"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
-          >
-            <Search className="h-4 w-4" />
-          </button>
-        </div>
+          <div className="flex flex-1 flex-col min-w-0 h-full overflow-hidden">
+            {/* Mobile Top Navigation Bar (< md) */}
+            <div className="flex md:hidden h-11 shrink-0 items-center justify-between border-b border-border bg-sidebar px-3">
+              <button
+                type="button"
+                onClick={() => ws.setMobileMenuOpen(true)}
+                aria-label="Open navigation menu"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-foreground hover:bg-sidebar-accent cursor-pointer"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <span className="text-xs font-semibold tracking-tight">
+                GALXAI App Studio
+              </span>
+              <button
+                type="button"
+                onClick={() => ws.setCommandOpen(true)}
+                aria-label="Open command palette"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+            </div>
 
-        <main className="flex-1 min-h-0 overflow-hidden">
-          {ws.activeSection === "home" && (
-            <HomeView
-              apps={ws.apps}
-              shards={ws.shards}
-              pools={ws.pools}
-              cacheStats={ws.cacheStats}
-              onCreateApp={ws.handleCreateApp}
-              onOpenApp={(id) => {
-                ws.setActiveAppId(id);
-                ws.setActiveSection("workspace");
-              }}
-              onDuplicateApp={ws.handleDuplicateApp}
-              onDeleteApp={(id) => ws.setPendingDeleteAppId(id)}
-              onNavigate={ws.setActiveSection}
-            />
-          )}
-
-          {ws.activeSection === "workspace" && (
-            <WorkspaceView
-              app={activeApp}
-              apps={ws.apps}
-              pools={ws.pools}
-              onIterate={ws.handleIterateApp}
-              onUpdateRouting={ws.handleUpdateRouting}
-              onSelectVersion={ws.handleSelectVersion}
-              onToggleBookmarkVersion={ws.handleToggleBookmarkVersion}
-              onUpdateFile={ws.handleUpdateFile}
-              onUpdateKnowledge={ws.handleUpdateKnowledge}
-              onPublishApp={ws.handlePublishApp}
-              onUnpublishApp={ws.handleUnpublishApp}
-              onRenameApp={ws.handleRenameApp}
-              onDuplicateApp={ws.handleDuplicateApp}
-              onDeleteApp={(id) => ws.setPendingDeleteAppId(id)}
-              onSelectApp={(id) => {
-                ws.setActiveAppId(id);
-                ws.setActiveSection("workspace");
-              }}
-              onGoHome={() => ws.setActiveSection("home")}
-            />
-          )}
-
-          {ws.activeSection === "shards" && (
-            <ShardsPoolsView
-              shards={ws.shards}
-              pools={ws.pools}
-              onRegisterShard={async (req: ShardRegistrationRequest) => {
-                await ws.client.registerShard(req);
-                await ws.refreshAll();
-              }}
-              onRegisterPool={async (req: PoolRegistrationRequest) => {
-                await ws.client.registerPool(req);
-                await ws.refreshAll();
-              }}
-            />
-          )}
-
-          {ws.activeSection === "ledger" && (
-            <LedgerCacheView
-              cacheStats={ws.cacheStats}
-              usages={ws.usages}
-              casBlobs={ws.casBlobs}
-              onInvalidateCache={async () => {
-                await ws.client.invalidateCache();
-                await ws.refreshAll();
-              }}
-              onCompress={(text) => ws.client.compressPayload(text)}
-              onStoreCas={async (content) => {
-                const blob = await ws.client.storeCasBlob(content);
-                await ws.refreshAll();
-                return blob;
-              }}
-              onRefresh={ws.refreshAll}
-            />
-          )}
-
-          {ws.activeSection === "settings" && (
-            <SettingsView
-              settings={ws.settings}
-              onUpdateSettings={ws.updateSettings}
-              onResetSettings={() => ws.updateSettings(DEFAULT_SETTINGS)}
-              onTestConnection={async () => {
-                const res = await ws.client.checkConnection();
-                ws.setConnectionStatus(res.mode);
-                return res;
-              }}
-            />
-          )}
-        </main>
-      </div>
+            <main className="flex-1 min-h-0 overflow-hidden">
+              <Routes>
+                <Route
+                  path={APP_ROUTES.studio}
+                  element={
+                    <HomeView
+                      apps={ws.apps}
+                      shards={ws.shards}
+                      pools={ws.pools}
+                      cacheStats={ws.cacheStats}
+                      onCreateApp={ws.handleCreateApp}
+                      onOpenApp={openAppInWorkspace}
+                      onDuplicateApp={ws.handleDuplicateApp}
+                      onDeleteApp={(id) => ws.setPendingDeleteAppId(id)}
+                      onNavigate={ws.setActiveSection}
+                    />
+                  }
+                />
+                <Route
+                  path={APP_ROUTES.workspace}
+                  element={
+                    <WorkspaceRoute ws={ws} onSelectApp={openAppInWorkspace} />
+                  }
+                />
+                <Route
+                  path={`${APP_ROUTES.workspace}/:appId`}
+                  element={
+                    <WorkspaceRoute ws={ws} onSelectApp={openAppInWorkspace} />
+                  }
+                />
+                <Route
+                  path={APP_ROUTES.shards}
+                  element={
+                    <ShardsPoolsView
+                      shards={ws.shards}
+                      pools={ws.pools}
+                      onRegisterShard={async (req: ShardRegistrationRequest) => {
+                        await ws.client.registerShard(req);
+                        await ws.refreshAll();
+                      }}
+                      onRegisterPool={async (req: PoolRegistrationRequest) => {
+                        await ws.client.registerPool(req);
+                        await ws.refreshAll();
+                      }}
+                    />
+                  }
+                />
+                <Route
+                  path={APP_ROUTES.ledger}
+                  element={
+                    <LedgerCacheView
+                      cacheStats={ws.cacheStats}
+                      usages={ws.usages}
+                      casBlobs={ws.casBlobs}
+                      onInvalidateCache={async () => {
+                        await ws.client.invalidateCache();
+                        await ws.refreshAll();
+                      }}
+                      onCompress={(text) => ws.client.compressPayload(text)}
+                      onStoreCas={async (content) => {
+                        const blob = await ws.client.storeCasBlob(content);
+                        await ws.refreshAll();
+                        return blob;
+                      }}
+                      onRefresh={ws.refreshAll}
+                    />
+                  }
+                />
+                <Route
+                  path={APP_ROUTES.settings}
+                  element={
+                    <SettingsView
+                      settings={ws.settings}
+                      onUpdateSettings={ws.updateSettings}
+                      onResetSettings={() => ws.updateSettings(DEFAULT_SETTINGS)}
+                      onTestConnection={async () => {
+                        const res = await ws.client.checkConnection();
+                        ws.setConnectionStatus(res.mode);
+                        return res;
+                      }}
+                    />
+                  }
+                />
+                <Route path="*" element={<NotFoundRoute />} />
+              </Routes>
+            </main>
+          </div>
+        </>
+      )}
 
       <CommandPalette
         open={ws.commandOpen}
@@ -170,10 +280,7 @@ function AppShell() {
         apps={ws.apps}
         theme={ws.resolvedTheme}
         onNavigate={ws.setActiveSection}
-        onSelectApp={(id) => {
-          ws.setActiveAppId(id);
-          ws.setActiveSection("workspace");
-        }}
+        onSelectApp={openAppInWorkspace}
         onToggleTheme={ws.toggleResolvedTheme}
         onRefreshFabric={() => {
           void ws.refreshAll();
@@ -222,7 +329,9 @@ function AppShell() {
 export function App() {
   return (
     <ToastProvider>
-      <AppShell />
+      <BrowserRouter>
+        <AppShell />
+      </BrowserRouter>
     </ToastProvider>
   );
 }

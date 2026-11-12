@@ -1,0 +1,27 @@
+# [LAYER: INFRASTRUCTURE]
+services:
+  galxai:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      GALXAI_BIND: "0.0.0.0:8080"
+      GALXAI_DATA_DIR: "/data"
+      GALXAI_RUNTIME: "heav3ns"
+      GALXAI_WORKERS: "4"
+      GALXAI_MASTER_SECRET: "${GALXAI_MASTER_SECRET:?set GALXAI_MASTER_SECRET}"
+      GALXAI_BOOTSTRAP_TENANT: "${GALXAI_BOOTSTRAP_TENANT:-}"
+    volumes:
+      - galxai_data:/data
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  galxai_data:
+
