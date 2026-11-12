@@ -25,6 +25,7 @@ pub struct R2ObjectStore {
     cf_r2: Option<Arc<CloudflareR2Client>>,
     cf_write_tx:
         Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<u8>)>>>>,
+    selective_cas_min_bytes: Option<usize>,
 }
 
 impl R2ObjectStore {
@@ -43,6 +44,7 @@ impl R2ObjectStore {
             root_dir: Some(dir),
             cf_r2: None,
             cf_write_tx: Arc::new(std::sync::Mutex::new(None)),
+            selective_cas_min_bytes: None,
         })
     }
 
@@ -55,6 +57,8 @@ impl R2ObjectStore {
             None => Self::new(),
         };
         store.cf_r2 = Some(cf_r2);
+        // Commission 15 selective bypass: skip duplicate CAS PUTs for small (< 16 KiB) inputs on R2.
+        store.selective_cas_min_bytes = Some(16_384);
         Ok(store)
     }
 
@@ -376,8 +380,14 @@ impl R2ObjectStore {
             .map_err(|e| FabricError::BadRequest(e.to_string()))?;
         let checksum = sha256_hex(&bytes);
         self.put_bytes(&key, bytes.clone());
-        let cas_key = Self::cas_key(tenant_id, &checksum);
-        self.put_if_absent(&cas_key, bytes);
+        let should_write_cas = self
+            .selective_cas_min_bytes
+            .map(|min| bytes.len() >= min)
+            .unwrap_or(true);
+        if should_write_cas {
+            let cas_key = Self::cas_key(tenant_id, &checksum);
+            self.put_if_absent(&cas_key, bytes);
+        }
         Ok((key, checksum))
     }
 

@@ -15,6 +15,7 @@ interface D1Database {
 
 interface R2ObjectBody {
   body: ReadableStream<Uint8Array>;
+  httpEtag?: string;
   text(): Promise<string>;
   json<T = unknown>(): Promise<T>;
 }
@@ -27,6 +28,7 @@ interface R2Bucket {
 interface KVNamespace {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
 }
 
 interface Queue<Body = unknown> {
@@ -81,8 +83,14 @@ interface DurableObjectStorage {
 
 interface DurableObjectState {
   storage: DurableObjectStorage;
+  waitUntil(promise: Promise<unknown>): void;
   acceptWebSocket(ws: WebSocket, tags?: string[]): void;
   getWebSockets(tag?: string): WebSocket[];
+}
+
+interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException(): void;
 }
 
 declare var WebSocketPair: {

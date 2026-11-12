@@ -48,22 +48,163 @@ async function sha256Hex(input: string): Promise<string> {
     .join("");
 }
 
-async function authenticateTenant(request: Request, env: Env): Promise<string | null> {
+interface AuthPrincipal {
+  tenantId: string;
+  accountId: string | null;
+  roleId: string;
+  permissions: string[];
+}
+
+const LEGACY_OWNER_PERMISSIONS = [
+  "accounts:read",
+  "accounts:write",
+  "members:read",
+  "members:write",
+  "tokens:read",
+  "tokens:write",
+  "shards:read",
+  "shards:write",
+  "pools:read",
+  "pools:write",
+  "runs:read",
+  "runs:execute",
+  "artifacts:read",
+  "artifacts:write",
+  "usage:read",
+  "cache:read",
+  "cache:write",
+  "audit:read",
+];
+
+async function authenticatePrincipal(request: Request, env: Env): Promise<AuthPrincipal | null> {
   const auth = request.headers.get("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
   if (!token) return null;
 
   const tokenHash = await sha256Hex(token);
-  const cached = await env.TOKEN_CACHE.get(`tok:${tokenHash}`);
-  if (cached) return cached;
+  const cached = await env.TOKEN_CACHE.get(`principal:${tokenHash}`);
+  if (cached) {
+    if (cached === "__invalid__") return null;
+    const parsed = safeJsonParse(cached) as Partial<AuthPrincipal>;
+    if (parsed.tenantId && parsed.roleId && Array.isArray(parsed.permissions)) {
+      return {
+        tenantId: parsed.tenantId,
+        accountId: parsed.accountId ?? null,
+        roleId: parsed.roleId,
+        permissions: parsed.permissions,
+      };
+    }
+  }
 
-  const row = await env.DB.prepare(`SELECT tenant_id FROM tenant_tokens WHERE token_hash = ?1`)
+  // 1. Role-scoped API token in D1 (`api_tokens` + `role_permissions`)
+  const scoped = await env.DB.prepare(
+    `SELECT t.tenant_id, t.account_id, t.role_id, t.scopes_override_json
+     FROM api_tokens t
+     WHERE t.token_hash = ?1
+       AND t.revoked_at IS NULL
+       AND (t.expires_at IS NULL OR datetime(t.expires_at) > datetime('now'))`
+  )
+    .bind(tokenHash)
+    .first<{
+      tenant_id: string;
+      account_id: string | null;
+      role_id: string;
+      scopes_override_json: string | null;
+    }>();
+
+  if (scoped?.tenant_id) {
+    let permissions: string[] = [];
+    if (scoped.scopes_override_json) {
+      const override = safeJsonParse(scoped.scopes_override_json);
+      if (Array.isArray(override)) {
+        permissions = override.filter((s): s is string => typeof s === "string");
+      }
+    } else {
+      const permRows = await env.DB.prepare(
+        `SELECT permission_id FROM role_permissions WHERE role_id = ?1`
+      )
+        .bind(scoped.role_id)
+        .all<{ permission_id: string }>();
+      permissions = (permRows.results ?? []).map((r) => r.permission_id);
+    }
+    const principal: AuthPrincipal = {
+      tenantId: scoped.tenant_id,
+      accountId: scoped.account_id,
+      roleId: scoped.role_id,
+      permissions,
+    };
+    await env.TOKEN_CACHE.put(`principal:${tokenHash}`, JSON.stringify(principal), {
+      expirationTtl: 300,
+    });
+    return principal;
+  }
+
+  // 2. Legacy `tenant_tokens` fallback (maps to `tenant_owner` for backward compatibility)
+  const legacy = await env.DB.prepare(`SELECT tenant_id FROM tenant_tokens WHERE token_hash = ?1`)
     .bind(tokenHash)
     .first<{ tenant_id: string }>();
-  if (!row?.tenant_id) return null;
+  if (!legacy?.tenant_id) {
+    await env.TOKEN_CACHE.put(`principal:${tokenHash}`, "__invalid__", { expirationTtl: 30 });
+    return null;
+  }
 
-  await env.TOKEN_CACHE.put(`tok:${tokenHash}`, row.tenant_id, { expirationTtl: 300 });
-  return row.tenant_id;
+  const principal: AuthPrincipal = {
+    tenantId: legacy.tenant_id,
+    accountId: null,
+    roleId: "tenant_owner",
+    permissions: LEGACY_OWNER_PERMISSIONS,
+  };
+  await env.TOKEN_CACHE.put(`principal:${tokenHash}`, JSON.stringify(principal), {
+    expirationTtl: 300,
+  });
+  return principal;
+}
+
+function requiredPermissionForRoute(method: string, pathname: string): string | null {
+  if (pathname === "/v1/auth/me" || pathname === "/v1/auth/roles") return null;
+  if (pathname === "/v1/auth/audit") return "audit:read";
+  if (pathname === "/v1/auth/tokens/revoke") return "tokens:write";
+  if (pathname === "/v1/shards") return method === "GET" ? "shards:read" : "shards:write";
+  if (pathname === "/v1/pools") return method === "GET" ? "pools:read" : "pools:write";
+  if (pathname === "/v1/runs") return method === "GET" ? "runs:read" : "runs:execute";
+  if (/^\/v1\/runs\/[^/]+\/(result|manifest)$/.test(pathname)) return "artifacts:read";
+  if (/^\/v1\/runs\/[^/]+(\/events)?$/.test(pathname)) return "runs:read";
+  if (pathname === "/v1/usage") return "usage:read";
+  if (pathname === "/v1/cache/invalidate") return "cache:write";
+  if (pathname.startsWith("/v1/cache/")) return "cache:read";
+  if (pathname === "/v1/compress") return "runs:execute";
+  if (pathname.startsWith("/v1/cas")) {
+    return method === "GET" || method === "HEAD" ? "artifacts:read" : "artifacts:write";
+  }
+  return "runs:read";
+}
+
+async function recordAuthAudit(
+  env: Env,
+  principal: AuthPrincipal,
+  action: string,
+  targetType: string,
+  targetId: string | null,
+  outcome: "allowed" | "denied",
+  reason: string | null
+): Promise<void> {
+  const eventId = `aud_${crypto.randomUUID().replace(/-/g, "")}`;
+  await env.DB.prepare(
+    `INSERT INTO auth_audit_log (event_id, tenant_id, actor_account_id, actor_role_id, action, target_type, target_id, outcome, reason)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`
+  )
+    .bind(
+      eventId,
+      principal.tenantId,
+      principal.accountId,
+      principal.roleId,
+      action,
+      targetType,
+      targetId,
+      outcome,
+      reason
+    )
+    .run();
 }
 
 export default {
@@ -89,7 +230,7 @@ export default {
       });
     }
 
-    // Internal container -> StreamHubDO publish bridge (fail-closed)
+    // Internal container -> StreamHubDO publish bridge (fail-closed, heartbeat throttled inside StreamHubDO)
     const streamPubMatch = url.pathname.match(/^\/internal\/stream\/([^/]+)\/([^/]+)\/publish$/);
     if (streamPubMatch && request.method === "POST") {
       if (!env.GALXAI_INTERNAL_SECRET) {
@@ -100,23 +241,109 @@ export default {
         return Response.json({ error: "unauthorized" }, { status: 401 });
       }
       const [, pubTenantId, pubRunId] = streamPubMatch;
-      await env.DB.prepare(
-        `UPDATE execution_runs SET heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         WHERE run_id = ?1 AND tenant_id = ?2 AND status = 'Streaming'`
-      )
-        .bind(pubRunId, pubTenantId)
-        .run();
       const hubId = env.STREAM_HUB.idFromName(`${pubTenantId}:${pubRunId}`);
-      return env.STREAM_HUB.get(hubId).fetch("http://do.internal/publish", {
+      const pubUrl = new URL("http://do.internal/publish");
+      pubUrl.searchParams.set("tenant_id", pubTenantId);
+      pubUrl.searchParams.set("run_id", pubRunId);
+      return env.STREAM_HUB.get(hubId).fetch(pubUrl.toString(), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: request.body,
       });
     }
 
-    const tenantId = await authenticateTenant(request, env);
-    if (!tenantId && url.pathname.startsWith("/v1/")) {
+    const principal = await authenticatePrincipal(request, env);
+    if (!principal && url.pathname.startsWith("/v1/")) {
       return Response.json({ error: "unauthorized" }, { status: 401 });
+    }
+    const tenantId = principal?.tenantId ?? null;
+
+    if (principal && url.pathname.startsWith("/v1/")) {
+      const needed = requiredPermissionForRoute(request.method, url.pathname);
+      if (needed && !principal.permissions.includes(needed)) {
+        await recordAuthAudit(
+          env,
+          principal,
+          needed,
+          "route",
+          `${request.method} ${url.pathname}`,
+          "denied",
+          `role '${principal.roleId}' lacks permission '${needed}'`
+        );
+        return Response.json(
+          { error: "forbidden", required_permission: needed, role: principal.roleId },
+          { status: 403 }
+        );
+      }
+    }
+
+    // Native D1 + KV auth & RBAC introspection endpoints at the edge
+    if (url.pathname === "/v1/auth/me" && request.method === "GET" && principal) {
+      return Response.json({
+        tenant_id: principal.tenantId,
+        account_id: principal.accountId,
+        role_id: principal.roleId,
+        permissions: principal.permissions,
+      });
+    }
+
+    if (url.pathname === "/v1/auth/roles" && request.method === "GET" && principal) {
+      const rows = await env.DB.prepare(
+        `SELECT r.role_id, r.description, GROUP_CONCAT(rp.permission_id) AS permissions_csv
+         FROM roles r
+         LEFT JOIN role_permissions rp ON rp.role_id = r.role_id
+         GROUP BY r.role_id, r.description
+         ORDER BY r.role_id ASC`
+      ).all<{ role_id: string; description: string; permissions_csv: string | null }>();
+      return Response.json(
+        (rows.results ?? []).map((r) => ({
+          role_id: r.role_id,
+          description: r.description,
+          permissions: r.permissions_csv ? r.permissions_csv.split(",").sort() : [],
+        }))
+      );
+    }
+
+    if (url.pathname === "/v1/auth/audit" && request.method === "GET" && principal) {
+      const rows = await env.DB.prepare(
+        `SELECT event_id, tenant_id, actor_account_id, actor_role_id, action, target_type, target_id, outcome, reason, created_at
+         FROM auth_audit_log WHERE tenant_id = ?1 ORDER BY created_at DESC LIMIT 100`
+      )
+        .bind(principal.tenantId)
+        .all();
+      return Response.json(rows.results ?? []);
+    }
+
+    if (url.pathname === "/v1/auth/tokens/revoke" && request.method === "POST" && principal) {
+      const body = (await request.json()) as { token_id?: string };
+      if (!body.token_id) {
+        return Response.json({ error: "token_id_required" }, { status: 400 });
+      }
+      const existing = await env.DB.prepare(
+        `SELECT token_hash FROM api_tokens WHERE token_id = ?1 AND tenant_id = ?2 AND revoked_at IS NULL`
+      )
+        .bind(body.token_id, principal.tenantId)
+        .first<{ token_hash: string }>();
+      if (!existing) {
+        return Response.json({ error: "token_not_found" }, { status: 404 });
+      }
+      await env.DB.prepare(
+        `UPDATE api_tokens SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE token_id = ?1 AND tenant_id = ?2`
+      )
+        .bind(body.token_id, principal.tenantId)
+        .run();
+      await env.TOKEN_CACHE.delete(`principal:${existing.token_hash}`);
+      await recordAuthAudit(
+        env,
+        principal,
+        "tokens:write",
+        "api_token",
+        body.token_id,
+        "allowed",
+        "revoked_at_edge"
+      );
+      return Response.json({ status: "revoked", token_id: body.token_id });
     }
 
     // Native D1 read endpoints at the edge
@@ -170,19 +397,29 @@ export default {
       return row ? Response.json(row) : Response.json({ error: "not_found" }, { status: 404 });
     }
 
-    // Native R2 artifact read endpoints at the edge
+    // Native R2 artifact read endpoints at the edge (immutable ETag + Cache-Control)
     const resultMatch = url.pathname.match(/^\/v1\/runs\/([^/]+)\/result$/);
     if (resultMatch && request.method === "GET" && tenantId) {
       const obj = await env.ARTIFACTS.get(`tenants/${tenantId}/runs/${resultMatch[1]}/result.json`);
       if (!obj) return Response.json({ error: "artifact_not_found" }, { status: 404 });
-      return new Response(obj.body, { headers: { "content-type": "application/json" } });
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        "cache-control": "private, max-age=300, immutable",
+      };
+      if (obj.httpEtag) headers["etag"] = obj.httpEtag;
+      return new Response(obj.body, { headers });
     }
 
     const manifestMatch = url.pathname.match(/^\/v1\/runs\/([^/]+)\/manifest$/);
     if (manifestMatch && request.method === "GET" && tenantId) {
       const obj = await env.ARTIFACTS.get(`tenants/${tenantId}/runs/${manifestMatch[1]}/manifest.json`);
       if (!obj) return Response.json({ error: "artifact_not_found" }, { status: 404 });
-      return new Response(obj.body, { headers: { "content-type": "application/json" } });
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        "cache-control": "private, max-age=300, immutable",
+      };
+      if (obj.httpEtag) headers["etag"] = obj.httpEtag;
+      return new Response(obj.body, { headers });
     }
 
     // Live SSE / WebSocket Hibernation stream via per-run StreamHubDO Durable Object
@@ -193,11 +430,24 @@ export default {
       return env.STREAM_HUB.get(hubId).fetch(request);
     }
 
-    // Single-flight edge coordination for idempotent / deduplicated run submissions
+    const fwdHeaders = new Headers(request.headers);
+    if (principal) {
+      fwdHeaders.set("x-galxai-tenant-id", principal.tenantId);
+      fwdHeaders.set("x-galxai-role-id", principal.roleId);
+      if (principal.accountId) {
+        fwdHeaders.set("x-galxai-account-id", principal.accountId);
+      }
+    }
+
+    // Selective bypass + Single-flight edge coordination (Commission 15 selective capacity strategy)
+    let edgePolicy = "direct";
     if (url.pathname === "/v1/runs" && request.method === "POST" && tenantId) {
+      const bypass = request.headers.get("x-galxai-bypass") === "true";
       const idemKey =
         request.headers.get("idempotency-key") ?? request.headers.get("x-galxai-single-flight");
-      if (idemKey) {
+      if (bypass || !idemKey) {
+        edgePolicy = "selective-bypass";
+      } else {
         const sfId = env.SINGLE_FLIGHT.idFromName(`${tenantId}:${idemKey}`);
         const sfResp = await env.SINGLE_FLIGHT.get(sfId).fetch("http://do.internal/join", {
           method: "POST",
@@ -205,19 +455,42 @@ export default {
           body: JSON.stringify({ identity: `${tenantId}:${idemKey}` }),
         });
         const flight = (await sfResp.json()) as { role: string; run_id: string };
-        const fwdHeaders = new Headers(request.headers);
+        if (flight.role === "follower") {
+          const existingRun = await env.DB.prepare(
+            `SELECT run_id, status FROM execution_runs
+             WHERE tenant_id = ?1 AND (run_id = ?2 OR idempotency_key = ?3)
+             LIMIT 1`
+          )
+            .bind(tenantId, flight.run_id, idemKey)
+            .first<{ run_id: string; status: string }>();
+          if (existingRun?.status === "Succeeded") {
+            const cachedObj = await env.ARTIFACTS.get(
+              `tenants/${tenantId}/runs/${existingRun.run_id}/result.json`
+            );
+            if (cachedObj) {
+              return new Response(cachedObj.body, {
+                status: 200,
+                headers: {
+                  "content-type": "application/json",
+                  "x-galxai-policy": "edge-coalesced-hit",
+                  "x-galxai-run-id": existingRun.run_id,
+                },
+              });
+            }
+          }
+        }
+        edgePolicy = flight.role === "follower" ? "single-flight-follower" : "single-flight-leader";
         fwdHeaders.set("x-galxai-flight-role", flight.role);
         fwdHeaders.set("x-galxai-flight-run-id", flight.run_id);
-        const containerId = env.GALXAI_CONTAINER.idFromName(tenantId);
-        return env.GALXAI_CONTAINER.get(containerId).fetch(
-          new Request(request, { headers: fwdHeaders })
-        );
       }
     }
+    fwdHeaders.set("x-galxai-policy", edgePolicy);
 
     // Route mutations and Tier 2 AgentEngine execution to Cloudflare Container
     const containerId = env.GALXAI_CONTAINER.idFromName(tenantId ?? "galxai-primary");
-    return env.GALXAI_CONTAINER.get(containerId).fetch(request);
+    return env.GALXAI_CONTAINER.get(containerId).fetch(
+      new Request(request, { headers: fwdHeaders })
+    );
   },
 
   async queue(batch: MessageBatch<DispatchMessage>, env: Env): Promise<void> {
@@ -288,8 +561,9 @@ export default {
 export class StreamHubDO {
   private sseSubscribers = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private encoder = new TextEncoder();
+  private lastHeartbeatMs = 0;
 
-  constructor(private state: DurableObjectState, _env: Env) {
+  constructor(private state: DurableObjectState, private env: Env) {
     this.state.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -304,6 +578,24 @@ export class StreamHubDO {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname.endsWith("/publish")) {
       const body = (await request.json()) as { event: string; data: unknown };
+      const nowMs = Date.now();
+      const pubTenantId = url.searchParams.get("tenant_id");
+      const pubRunId = url.searchParams.get("run_id");
+      if (
+        pubTenantId &&
+        pubRunId &&
+        (body.event === "run.started" || nowMs - this.lastHeartbeatMs >= 15_000)
+      ) {
+        this.lastHeartbeatMs = nowMs;
+        this.state.waitUntil(
+          this.env.DB.prepare(
+            `UPDATE execution_runs SET heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE run_id = ?1 AND tenant_id = ?2 AND status = 'Streaming'`
+          )
+            .bind(pubRunId, pubTenantId)
+            .run()
+        );
+      }
       const now = new Date().toISOString();
       const dataStr = JSON.stringify(body.data);
       const inserted = this.state.storage.sql
