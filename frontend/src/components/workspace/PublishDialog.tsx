@@ -1,0 +1,200 @@
+// [LAYER: UI]
+import { useEffect, useState } from "react";
+import { Check, Copy, ExternalLink, Globe, Lock, Users } from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
+import { cn, formatRelativeTime } from "@/lib/utils";
+import type { BuilderApp, PublishedState } from "@/types/galxai";
+
+interface PublishDialogProps {
+  open: boolean;
+  onClose: () => void;
+  app: BuilderApp;
+  onPublish: (next: PublishedState) => void;
+  onUnpublish: () => void;
+  onOpenSnapshot: () => void;
+}
+
+const VISIBILITY_OPTIONS: {
+  id: PublishedState["visibility"];
+  label: string;
+  desc: string;
+  icon: typeof Globe;
+}[] = [
+  { id: "public", label: "Public", desc: "Anyone with the link can view", icon: Globe },
+  { id: "workspace", label: "Workspace", desc: "Members of your GALXAI tenant", icon: Users },
+  { id: "private", label: "Private", desc: "Only you can access", icon: Lock },
+];
+
+export function PublishDialog({
+  open,
+  onClose,
+  app,
+  onPublish,
+  onUnpublish,
+  onOpenSnapshot,
+}: PublishDialogProps) {
+  const defaultSlug =
+    app.published?.slug ||
+    app.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "") ||
+    app.id;
+
+  const [slug, setSlug] = useState(defaultSlug);
+  const [visibility, setVisibility] = useState<PublishedState["visibility"]>(
+    app.published?.visibility ?? "public",
+  );
+  const [customDomain, setCustomDomain] = useState(app.published?.customDomain ?? "");
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setSlug(defaultSlug);
+      setVisibility(app.published?.visibility ?? "public");
+      setCustomDomain(app.published?.customDomain ?? "");
+    }
+  }, [open, defaultSlug, app.published?.visibility, app.published?.customDomain]);
+
+  const liveUrl = customDomain.trim()
+    ? `https://${customDomain.trim()}`
+    : `https://${slug || "app"}.galxai.app`;
+
+  const handlePublish = () => {
+    onPublish({
+      isPublished: true,
+      slug: slug.trim() || defaultSlug,
+      visibility,
+      customDomain: customDomain.trim() || undefined,
+      publishedAt: new Date().toISOString(),
+    });
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={app.published?.isPublished ? "Published App" : "Publish App"}
+      description="Deploy your current build snapshot with instant URL routing and access controls."
+    >
+      <div className="space-y-4">
+        {app.published?.isPublished && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">
+            <div className="min-w-0">
+              <div className="truncate font-mono text-emerald-700 dark:text-emerald-300">
+                {liveUrl}
+              </div>
+              {app.published.publishedAt && (
+                <div className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80">
+                  Published {formatRelativeTime(app.published.publishedAt)}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(liveUrl).catch(() => undefined);
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1500);
+                }}
+                className="rounded-md p-1 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15"
+                title="Copy URL"
+              >
+                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSnapshot}
+                className="rounded-md p-1 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15"
+                title="Open live snapshot"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <label className="block space-y-1 text-xs">
+          <span className="text-muted-foreground">Subdomain</span>
+          <div className="flex items-center rounded-lg border border-border bg-background overflow-hidden">
+            <input
+              value={slug}
+              onChange={(e) => setSlug(e.target.value)}
+              className="flex-1 bg-transparent px-3 py-2 font-mono text-xs text-foreground focus:outline-none"
+            />
+            <span className="border-l border-border bg-muted/50 px-2.5 py-2 font-mono text-xs text-muted-foreground">
+              .galxai.app
+            </span>
+          </div>
+        </label>
+
+        <div className="space-y-1.5">
+          <span className="text-xs text-muted-foreground">Visibility</span>
+          <div className="grid grid-cols-1 gap-1.5">
+            {VISIBILITY_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const active = visibility === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setVisibility(opt.id)}
+                  className={cn(
+                    "flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors",
+                    active
+                      ? "border-primary bg-primary/10 text-foreground"
+                      : "border-border bg-background text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0 text-primary" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-foreground">{opt.label}</div>
+                    <div className="text-[11px] text-muted-foreground">{opt.desc}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <label className="block space-y-1 text-xs">
+          <span className="text-muted-foreground">Custom Domain (optional)</span>
+          <input
+            value={customDomain}
+            onChange={(e) => setCustomDomain(e.target.value)}
+            placeholder="app.yourdomain.com"
+            className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground focus:outline-none focus:border-ring"
+          />
+        </label>
+
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <div>
+            {app.published?.isPublished && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  onUnpublish();
+                  onClose();
+                }}
+                className="text-destructive hover:bg-destructive/10"
+              >
+                Unpublish
+              </Button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={onClose}>
+              Close
+            </Button>
+            <Button variant="primary" size="sm" onClick={handlePublish}>
+              {app.published?.isPublished ? "Update Deployment" : "Publish Live"}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Dialog>
+  );
+}

@@ -1,0 +1,233 @@
+// [LAYER: UI]
+import http from "node:http";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { GalxaiClient } from "../src/lib/galxai-client.ts";
+import { readPromptAttachments } from "../src/lib/utils.ts";
+
+const SIM_SETTINGS = {
+  apiBaseUrl: "",
+  bearerToken: "tok_tenant_a_secret",
+  tenantId: "tenant_A",
+  connectionMode: "simulation" as const,
+  theme: "light" as const,
+};
+
+test("GalxaiClient simulation lists shards, pools, and executes streaming run", async () => {
+  const client = new GalxaiClient(SIM_SETTINGS);
+  const conn = await client.checkConnection();
+  assert.equal(conn.mode, "simulation");
+
+  const shards = await client.listShards();
+  assert.ok(shards.length >= 3);
+
+  const pools = await client.listPools();
+  assert.ok(pools.length >= 2);
+
+  let eventsCount = 0;
+  let completedRunId = "";
+  let errorMsg = "";
+
+  await client.executeRun(
+    {
+      model: "claude-3-7-sonnet",
+      pool_id: null,
+      required_capabilities: ["Reasoning"],
+      input: [{ role: "user", content: "Build a habit tracker" }],
+      stream: true,
+    },
+    {
+      onEvent: () => {
+        eventsCount++;
+      },
+      onToken: () => {},
+      onComplete: (result, manifest) => {
+        completedRunId = result.run_id;
+        assert.ok(manifest.result_checksum_sha256.length > 0);
+      },
+      onError: (msg) => {
+        errorMsg = msg;
+      },
+    },
+  );
+
+  assert.equal(errorMsg, "");
+  assert.ok(eventsCount >= 4);
+  assert.ok(completedRunId.startsWith("run_"));
+});
+
+test("GalxaiClient simulation compresses text and stores CAS blob", async () => {
+  const client = new GalxaiClient(SIM_SETTINGS);
+  const comp = await client.compressPayload(
+    "Basically we really want to actually test compression.",
+  );
+  assert.ok(comp.compressed_chars <= comp.original_chars);
+
+  const blob = await client.storeCasBlob('{"hello":"world"}');
+  assert.match(blob.hash, /^[0-9a-f]{64}$/);
+  assert.equal(client.listLocalCasBlobs().length, 1);
+});
+
+test("GalxaiClient live mode failure invokes onError instead of throwing", async () => {
+  const client = new GalxaiClient({
+    ...SIM_SETTINGS,
+    connectionMode: "live",
+    apiBaseUrl: "http://127.0.0.1:1", // unreachable port
+  });
+
+  let errorMsg = "";
+  let completed = false;
+
+  const session = await client.executeRun(
+    {
+      model: "claude-3-7-sonnet",
+      pool_id: null,
+      required_capabilities: ["Reasoning"],
+      input: [{ role: "user", content: "Test error path" }],
+      stream: true,
+    },
+    {
+      onEvent: () => {},
+      onToken: () => {},
+      onComplete: () => {
+        completed = true;
+      },
+      onError: (msg) => {
+        errorMsg = msg;
+      },
+    },
+  );
+
+  assert.equal(completed, false);
+  assert.equal(session.status, "Failed");
+  assert.ok(errorMsg.length > 0);
+});
+
+test("readPromptAttachments encodes binary images as base64 dataUrl and reads text files", async () => {
+  const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const imgFile = new File([pngBytes], "mockup.png", { type: "image/png" });
+  const txtFile = new File(['{"theme":"violet"}'], "tokens.json", {
+    type: "application/json",
+  });
+
+  const attachments = await readPromptAttachments([imgFile, txtFile]);
+  assert.equal(attachments.length, 2);
+  assert.equal(attachments[0].kind, "image");
+  assert.equal(attachments[0].mimeType, "image/png");
+  assert.ok(attachments[0].dataUrl?.startsWith("data:image/png;base64,"));
+  assert.equal(attachments[1].kind, "file");
+  assert.equal(attachments[1].textPreview, '{"theme":"violet"}');
+});
+
+test("GalxaiClient live mode consumes SSE events, result, and manifest over HTTP", async () => {
+  const server = http.createServer((req, res) => {
+    const url = req.url ?? "";
+    if (req.method === "POST" && url === "/v1/runs") {
+      res.writeHead(202, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          run_id: "run_live_sse_1",
+          status: "queued",
+          run_status: "Queued",
+          status_url: "/v1/runs/run_live_sse_1",
+          events_url: "/v1/runs/run_live_sse_1/events",
+          result_url: "/v1/runs/run_live_sse_1/result",
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/runs/run_live_sse_1/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(
+        [
+          'id: 1\nevent: run.queued\ndata: {"run_id":"run_live_sse_1"}\n\n',
+          'id: 2\nevent: token.delta\ndata: {"delta":"Hello "}\n\n',
+          'id: 3\nevent: token.delta\ndata: {"delta":"GALXAI!"}\n\n',
+          'id: 4\nevent: run.settled\ndata: {"status":"Succeeded"}\n\n',
+        ].join(""),
+      );
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/runs/run_live_sse_1/result") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          run_id: "run_live_sse_1",
+          model: "gpt-4o",
+          provider: "OpenAI",
+          shard_id: "shard_live_1",
+          pool_id: "pool_reasoning",
+          output_text: "Hello GALXAI!",
+          usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+          latency_ms: 42,
+          cache_hit: false,
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/runs/run_live_sse_1/manifest") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          run_id: "run_live_sse_1",
+          tenant_id: "tenant_A",
+          model: "gpt-4o",
+          provider: "OpenAI",
+          shard_id: "shard_live_1",
+          pool_id: "pool_reasoning",
+          result_checksum_sha256: "a".repeat(64),
+          usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+          created_at: new Date().toISOString(),
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  try {
+    const client = new GalxaiClient({
+      ...SIM_SETTINGS,
+      connectionMode: "live",
+      apiBaseUrl: `http://127.0.0.1:${port}`,
+    });
+
+    const events: string[] = [];
+    let streamedText = "";
+    let finalOutput = "";
+
+    const session = await client.executeRun(
+      {
+        model: "gpt-4o",
+        pool_id: "pool_reasoning",
+        required_capabilities: ["Reasoning"],
+        input: [{ role: "user", content: "Say hi" }],
+        stream: true,
+      },
+      {
+        onEvent: (ev) => events.push(ev.event),
+        onToken: (_d, acc) => {
+          streamedText = acc;
+        },
+        onComplete: (res) => {
+          finalOutput = res.output_text;
+        },
+        onError: (err) => {
+          assert.fail(`Unexpected error: ${err}`);
+        },
+      },
+    );
+
+    assert.equal(session.status, "Succeeded");
+    assert.deepEqual(events, ["run.queued", "token.delta", "token.delta", "run.settled"]);
+    assert.equal(streamedText, "Hello GALXAI!");
+    assert.equal(finalOutput, "Hello GALXAI!");
+  } finally {
+    server.close();
+  }
+});

@@ -1,0 +1,211 @@
+// [LAYER: UI]
+import {
+  ChevronLeft,
+  ChevronRight,
+  Code2,
+  ExternalLink,
+  Eye,
+  GitBranch,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  MousePointerClick,
+  RefreshCw,
+  Smartphone,
+  Tablet,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import type { AppVersion } from "@/types/galxai";
+
+export type WorkbenchTab = "preview" | "code" | "trace";
+export type ViewportSize = "desktop" | "tablet" | "mobile";
+
+interface PreviewToolbarProps {
+  activeTab: WorkbenchTab;
+  onSelectTab: (tab: WorkbenchTab) => void;
+  visualEditMode: boolean;
+  onToggleVisualEdit: () => void;
+  viewport: ViewportSize;
+  onSelectViewport: (vp: ViewportSize) => void;
+  versions: AppVersion[];
+  activeVersion: number;
+  canStepPrev: boolean;
+  canStepNext: boolean;
+  onSelectVersion: (version: number) => void;
+  onRefreshPreview: () => void;
+  onOpenNewTab: () => void;
+  isPreviewExpanded: boolean;
+  onToggleExpand: () => void;
+}
+
+export function PreviewToolbar({
+  activeTab,
+  onSelectTab,
+  visualEditMode,
+  onToggleVisualEdit,
+  viewport,
+  onSelectViewport,
+  versions,
+  activeVersion,
+  canStepPrev,
+  canStepNext,
+  onSelectVersion,
+  onRefreshPreview,
+  onOpenNewTab,
+  isPreviewExpanded,
+  onToggleExpand,
+}: PreviewToolbarProps) {
+  return (
+    <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3 bg-background-lighter/80">
+      <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5">
+        {(
+          [
+            { id: "preview", label: "Preview", icon: Eye },
+            { id: "code", label: "Code", icon: Code2 },
+            { id: "trace", label: "Trace", icon: GitBranch },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => onSelectTab(tab.id)}
+              className={cn(
+                "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                active
+                  ? "bg-card text-foreground shadow-2xs border border-border/60"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        {activeTab === "preview" && (
+          <button
+            type="button"
+            onClick={onToggleVisualEdit}
+            aria-pressed={visualEditMode}
+            title="Visual Edit: click any element in the preview to target it"
+            className={cn(
+              "flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors cursor-pointer",
+              visualEditMode
+                ? "border-primary bg-primary/12 text-primary"
+                : "border-border bg-background text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <MousePointerClick className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Select</span>
+          </button>
+        )}
+
+        {activeTab === "preview" && (
+          <div className="hidden lg:flex items-center rounded-lg border border-border bg-background p-0.5">
+            {(
+              [
+                { id: "desktop", icon: Monitor, title: "Desktop" },
+                { id: "tablet", icon: Tablet, title: "Tablet" },
+                { id: "mobile", icon: Smartphone, title: "Mobile" },
+              ] as const
+            ).map((vp) => {
+              const Icon = vp.icon;
+              return (
+                <button
+                  key={vp.id}
+                  type="button"
+                  title={vp.title}
+                  aria-label={`${vp.title} viewport`}
+                  onClick={() => onSelectViewport(vp.id)}
+                  className={cn(
+                    "rounded-md p-1 transition-colors cursor-pointer",
+                    viewport === vp.id
+                      ? "bg-primary/12 text-primary"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {versions.length > 0 && (
+          <div className="flex items-center rounded-lg border border-border bg-background">
+            <button
+              type="button"
+              disabled={!canStepPrev}
+              onClick={() => onSelectVersion(activeVersion - 1)}
+              title="Previous version"
+              aria-label="Previous version"
+              className="p-1 text-muted-foreground hover:text-foreground disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <select
+              aria-label="App Version"
+              value={activeVersion}
+              onChange={(e) => onSelectVersion(Number(e.target.value))}
+              className="bg-transparent px-1 py-1 font-mono text-xs text-foreground focus:outline-none cursor-pointer"
+            >
+              {versions.map((v) => (
+                <option key={v.version} value={v.version}>
+                  v{v.version}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!canStepNext}
+              onClick={() => onSelectVersion(activeVersion + 1)}
+              title="Next version"
+              aria-label="Next version"
+              className="p-1 text-muted-foreground hover:text-foreground disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={onRefreshPreview}
+          title="Refresh preview"
+          aria-label="Refresh preview"
+          className="rounded-lg border border-border bg-background p-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onOpenNewTab}
+          title="Open preview in new tab"
+          aria-label="Open preview in new tab"
+          className="rounded-lg border border-border bg-background p-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          <ExternalLink className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onToggleExpand}
+          title={isPreviewExpanded ? "Show chat pane" : "Expand preview"}
+          aria-label={isPreviewExpanded ? "Show chat pane" : "Expand preview"}
+          className="rounded-lg border border-border bg-background p-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          {isPreviewExpanded ? (
+            <Minimize2 className="h-3.5 w-3.5" />
+          ) : (
+            <Maximize2 className="h-3.5 w-3.5" />
+          )}
+        </button>
+      </div>
+    </div>
+  );
+}
+

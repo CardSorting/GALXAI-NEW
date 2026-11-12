@@ -1,0 +1,289 @@
+// [LAYER: UI]
+
+export type ProviderKind = "OpenAI" | "Anthropic" | "Gemini" | "Local" | "Mock";
+
+export type Capability =
+  | "Reasoning"
+  | "LowLatency"
+  | "ToolsAndCode"
+  | "Streaming"
+  | "Vision"
+  | "LongContext";
+
+export type SelectionPolicy = "LeastLoaded" | "RoundRobin" | { ProviderPreference: ProviderKind[] };
+
+export type RunStatus = "Queued" | "Claimed" | "Streaming" | "Succeeded" | "Failed";
+
+export type ChatMode = "build" | "ask" | "plan";
+
+export interface ModelEvidence {
+  model_id: string;
+  capabilities: Capability[];
+  verified_at: string;
+  expires_at?: string | null;
+}
+
+export interface ShardRecord {
+  shard_id: string;
+  tenant_id: string;
+  provider: ProviderKind;
+  max_concurrency: number;
+  active_leases: number;
+  healthy: boolean;
+  model_evidence: ModelEvidence[];
+  created_at: string;
+}
+
+export interface ShardRegistrationRequest {
+  shard_id: string;
+  provider: ProviderKind;
+  api_key: string;
+  max_concurrency: number;
+  model_evidence: ModelEvidence[];
+  provider_config?: Record<string, string>;
+}
+
+export interface WorkloadPool {
+  pool_id: string;
+  tenant_id: string;
+  name: string;
+  required_capabilities: Capability[];
+  supported_models: string[];
+  shard_ids: string[];
+  policy: SelectionPolicy;
+  max_pool_concurrency: number;
+}
+
+export interface PoolRegistrationRequest {
+  pool_id: string;
+  name: string;
+  required_capabilities: Capability[];
+  supported_models: string[];
+  shard_ids: string[];
+  policy: SelectionPolicy;
+  max_pool_concurrency: number;
+}
+
+export type ChatMessagePart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+export interface ChatMessage {
+  role: "user" | "assistant" | "system";
+  content: string;
+  parts?: ChatMessagePart[];
+}
+
+export interface RunSubmissionRequest {
+  model: string;
+  provider?: ProviderKind | null;
+  pool_id?: string | null;
+  required_capabilities: Capability[];
+  input: ChatMessage[];
+  stream: boolean;
+}
+
+export interface RunSubmissionResponse {
+  run_id: string;
+  status: string;
+  run_status: RunStatus;
+  status_url: string;
+  events_url: string;
+  result_url: string;
+}
+
+export interface RunEvent {
+  id: number;
+  event: string;
+  data: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface TokenUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface ExecutionResult {
+  run_id: string;
+  model: string;
+  provider: ProviderKind;
+  shard_id: string;
+  pool_id: string;
+  output_text: string;
+  usage: TokenUsage;
+  latency_ms: number;
+  cache_hit: boolean;
+}
+
+export interface RunManifest {
+  run_id: string;
+  tenant_id: string;
+  model: string;
+  provider: ProviderKind;
+  shard_id: string;
+  pool_id: string;
+  result_checksum_sha256: string;
+  usage: TokenUsage;
+  created_at: string;
+}
+
+export interface UsageAttribution {
+  run_id: string;
+  tenant_id: string;
+  shard_id: string;
+  provider: ProviderKind;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  recorded_at: string;
+}
+
+export interface JoyRideStats {
+  hits: number;
+  misses: number;
+  entries: number;
+  tokens_saved: number;
+}
+
+export interface EfficiencyMetrics {
+  single_flight_coalesced: number;
+  compression_ratio_avg: number;
+  cas_dedup_bytes: number;
+}
+
+export interface CacheStatsResponse {
+  cache: JoyRideStats;
+  efficiency: EfficiencyMetrics;
+}
+
+export interface CompressionResult {
+  original_chars: number;
+  compressed_chars: number;
+  estimated_tokens_saved: number;
+  compressed_text: string;
+}
+
+export interface CasBlob {
+  hash: string;
+  size_bytes: number;
+  content_preview: string;
+  created_at: string;
+}
+
+export interface AppFile {
+  path: string;
+  content: string;
+  language: "html" | "css" | "tsx" | "json";
+}
+
+export interface FileAction {
+  path: string;
+  action: "created" | "updated";
+  summary: string;
+}
+
+export interface SelectedElementTarget {
+  tag: string;
+  text: string;
+  classes: string;
+  selector: string;
+}
+
+export interface PromptAttachment {
+  id: string;
+  name: string;
+  kind: "image" | "file";
+  sizeLabel: string;
+  textPreview?: string;
+  dataUrl?: string;
+  mimeType?: string;
+}
+
+export interface PublishedState {
+  isPublished: boolean;
+  slug: string;
+  visibility: "public" | "workspace" | "private";
+  customDomain?: string;
+  publishedAt?: string;
+}
+
+export interface AppVersion {
+  version: number;
+  prompt: string;
+  files: AppFile[];
+  created_at: string;
+  run_id: string;
+  model: string;
+  shard_id?: string;
+  bookmarked?: boolean;
+}
+
+export interface BuilderMessage {
+  id: string;
+  role: "user" | "assistant";
+  mode: ChatMode;
+  content: string;
+  fileActions?: FileAction[];
+  targetElement?: SelectedElementTarget | null;
+  attachments?: PromptAttachment[];
+  version?: number;
+  status?: RunStatus;
+  run_id?: string;
+  model?: string;
+  shard_id?: string;
+  provider?: ProviderKind;
+  pool_id?: string | null;
+  events?: RunEvent[];
+  result?: ExecutionResult;
+  manifest?: RunManifest;
+  created_at: string;
+}
+
+export interface BuilderApp {
+  id: string;
+  name: string;
+  description: string;
+  model: string;
+  pool_id: string | null;
+  files: AppFile[];
+  versions: AppVersion[];
+  activeVersion: number;
+  messages: BuilderMessage[];
+  status: RunStatus;
+  knowledge?: string;
+  published?: PublishedState;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RunSessionItem {
+  run_id: string;
+  title: string;
+  prompt: string;
+  model: string;
+  pool_id?: string | null;
+  required_capabilities: Capability[];
+  status: RunStatus;
+  provider?: ProviderKind;
+  shard_id?: string;
+  output_text: string;
+  events: RunEvent[];
+  result?: ExecutionResult;
+  manifest?: RunManifest;
+  created_at: string;
+}
+
+export type NavSection = "home" | "workspace" | "shards" | "ledger" | "settings";
+
+export type ConnectionMode = "auto" | "live" | "simulation";
+
+export interface AppSettings {
+  apiBaseUrl: string;
+  bearerToken: string;
+  tenantId: string;
+  connectionMode: ConnectionMode;
+  theme: "light" | "dark" | "system";
+}
