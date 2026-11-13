@@ -8,6 +8,8 @@ import {
   generateAppFromPrompt,
 } from "@/lib/app-builder";
 import { GalxaiClient } from "@/lib/galxai-client";
+import { publishAppWithFallback, toPublishedState } from "@/lib/cms-publish";
+import { buildAppDomain, buildAppUrl } from "@/lib/domain-utils";
 import {
   parseLegacyHashToPath,
   pathToSection,
@@ -651,39 +653,47 @@ export function useGalxaiWorkspace() {
 
   const handlePublishApp = (appId: string, published: PublishedState) => {
     const targetApp = apps.find((a) => a.id === appId);
+    const normalizedPublished: PublishedState = {
+      ...published,
+      domain: published.domain || buildAppDomain(published.slug),
+      publishedUrl:
+        published.publishedUrl ||
+        buildAppUrl(published.slug, published.customDomain),
+    };
     setApps((prev) =>
       prev.map((a) =>
         a.id === appId
-          ? { ...a, published, updated_at: new Date().toISOString() }
+          ? {
+              ...a,
+              published: normalizedPublished,
+              updated_at: new Date().toISOString(),
+            }
           : a,
       ),
     );
-    void client
-      .publishCmsApp(appId, {
-        slug: published.slug,
-        visibility: published.visibility,
-        custom_domain: published.customDomain,
+    void publishAppWithFallback(client, appId, targetApp, normalizedPublished)
+      .then((record) => {
+        const synced = toPublishedState(record);
+        if (!synced) return;
+        setApps((prev) =>
+          prev.map((a) =>
+            a.id === appId
+              ? { ...a, published: synced, updated_at: record.updated_at }
+              : a,
+          ),
+        );
       })
-      .catch(async () => {
-        if (!targetApp) return;
-        await client
-          .createCmsApp({
-            app_id: targetApp.id,
-            name: targetApp.name,
-            description: targetApp.description,
-            model: targetApp.model,
-            pool_id: targetApp.pool_id,
-            files: targetApp.files,
-            pages: extractMicroPagesFromFiles(targetApp.files),
-          })
-          .catch(() => undefined);
-        await client
-          .publishCmsApp(appId, {
-            slug: published.slug,
-            visibility: published.visibility,
-            custom_domain: published.customDomain,
-          })
-          .catch(() => undefined);
+      .catch((err) => {
+        setApps((prev) =>
+          prev.map((a) =>
+            a.id === appId ? { ...a, published: targetApp?.published } : a,
+          ),
+        );
+        toast({
+          title: "Publish rejected",
+          description: err instanceof Error ? err.message : String(err),
+          tone: "error",
+        });
       });
   };
 

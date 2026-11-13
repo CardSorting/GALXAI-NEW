@@ -52,6 +52,7 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .route("/v1/compress", post(compress_payload_handler))
         .merge(crate::ui::cas_router())
         .merge(crate::ui::cms_router())
+        .fallback(crate::ui::serve_published_host_handler)
         .with_state(fabric)
 }
 

@@ -14,6 +14,10 @@ pub struct CmsPublishRecord {
     pub micro_engine: String,
     pub micro_revision: u64,
     pub slug: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub published_url: String,
     pub visibility: CmsVisibility,
     pub custom_domain: Option<String>,
     pub bundle_cas_hash: String,

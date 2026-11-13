@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use crate::domain::interfaces::ICmsBridge;
 use crate::domain::types::{
-    build_immutable_press_manifest_file, validate_cms_slug, validate_micro_files,
+    allocate_unique_slug, build_app_domain, build_app_url, build_immutable_press_manifest_file,
+    extract_subdomain_from_host, validate_cms_slug, validate_custom_domain, validate_micro_files,
     validate_tenant_ownership, CmsAppFile, CmsAppRecord, CmsFileLayer, CmsPageOverlay,
     CmsPublishRecord, CmsPublishTarget, CmsSyndicationFeed, CmsVisibility, CreateCmsAppRequest,
     FabricError, MicroUpdateRequest, PressRuntimeManifest, PublishCmsRequest, PRESS_RUNTIME_PATH,
@@ -95,6 +96,8 @@ pub struct Heav3nsPressBridge {
     r2: R2ObjectStore,
     apps: SharedState<HashMap<AppKey, CmsAppRecord>>,
     slugs: SharedState<HashMap<String, SlugOwner>>,
+    custom_domains: SharedState<HashMap<String, SlugOwner>>,
+    publish_lock: Arc<Mutex<()>>,
 }
 
 impl Heav3nsPressBridge {
@@ -103,6 +106,8 @@ impl Heav3nsPressBridge {
             r2,
             apps: SharedState::default(),
             slugs: SharedState::default(),
+            custom_domains: SharedState::default(),
+            publish_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -116,6 +121,46 @@ impl Heav3nsPressBridge {
 
     fn slug_r2_key(slug: &str) -> String {
         format!("cms/slugs/{slug}.json")
+    }
+
+    fn custom_domain_r2_key(domain: &str) -> String {
+        format!("cms/domains/{domain}.json")
+    }
+
+    fn slug_owner(&self, slug: &str) -> Option<SlugOwner> {
+        if let Some(pair) = self.slugs.read().get(slug).cloned() {
+            return Some(pair);
+        }
+        let bytes = self.r2.get_bytes(&Self::slug_r2_key(slug)).ok()?;
+        let pair: SlugOwner = serde_json::from_slice(&bytes).ok()?;
+        self.slugs.write().insert(slug.to_string(), pair.clone());
+        Some(pair)
+    }
+
+    fn custom_domain_owner(&self, domain: &str) -> Option<SlugOwner> {
+        if let Some(pair) = self.custom_domains.read().get(domain).cloned() {
+            return Some(pair);
+        }
+        let bytes = self
+            .r2
+            .get_bytes(&Self::custom_domain_r2_key(domain))
+            .ok()?;
+        let pair: SlugOwner = serde_json::from_slice(&bytes).ok()?;
+        self.custom_domains
+            .write()
+            .insert(domain.to_string(), pair.clone());
+        Some(pair)
+    }
+
+    fn release_slug(&self, slug: &str) {
+        self.slugs.write().remove(slug);
+        self.r2.put_bytes(&Self::slug_r2_key(slug), b"{}".to_vec());
+    }
+
+    fn release_custom_domain(&self, domain: &str) {
+        self.custom_domains.write().remove(domain);
+        self.r2
+            .put_bytes(&Self::custom_domain_r2_key(domain), b"{}".to_vec());
     }
 
     fn persist_app(&self, app: &CmsAppRecord) {
@@ -414,31 +459,59 @@ impl ICmsBridge for Heav3nsPressBridge {
             ));
         }
 
+        let _publish_guard = self
+            .publish_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
         let mut app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
 
-        let slug = validate_cms_slug(&req.slug)?;
+        let custom_domain = match req.custom_domain.as_deref().map(str::trim) {
+            Some(raw) if !raw.is_empty() => {
+                let valid = validate_custom_domain(raw)?;
+                if let Some((owner_tenant, owner_app)) = self.custom_domain_owner(&valid) {
+                    if owner_tenant != tenant_id || owner_app != app_id {
+                        return Err(FabricError::BadRequest(format!(
+                            "custom_domain '{valid}' is already claimed by another deployment"
+                        )));
+                    }
+                }
+                Some(valid)
+            }
+            _ => None,
+        };
 
-        // Prevent cross-tenant or cross-app slug hijacking
-        {
-            let slugs_guard = self.slugs.read();
-            if let Some((owner_tenant, owner_app)) = slugs_guard.get(&slug) {
+        let slug = if req.slug.trim().is_empty() {
+            allocate_unique_slug(&app.name, app_id, |cand| {
+                self.slug_owner(cand)
+                    .is_some_and(|(ot, oa)| ot != tenant_id || oa != app_id)
+            })
+        } else {
+            let explicit = validate_cms_slug(&req.slug)?;
+            if let Some((owner_tenant, owner_app)) = self.slug_owner(&explicit) {
                 if owner_tenant != tenant_id || owner_app != app_id {
                     return Err(FabricError::BadRequest(format!(
-                        "CMS slug '{slug}' is already claimed by another deployment"
+                        "CMS slug '{explicit}' is already claimed by another deployment"
                     )));
                 }
             }
-        }
+            explicit
+        };
 
         // Validate & cryptographically hash all pages through HEAV3NS-PRESS ContentService
         let normalized_pages = self.normalize_pages_via_press(tenant_id, &app.pages)?;
         app.pages = normalized_pages;
 
-        // Release previous slug if the app's slug changed
+        // Release previous slug / custom_domain if changed
         if let Some(prev) = app.published.as_ref() {
             if prev.slug != slug {
-                self.slugs.write().remove(&prev.slug);
+                self.release_slug(&prev.slug);
+            }
+            if let Some(prev_domain) = prev.custom_domain.as_deref() {
+                if custom_domain.as_deref() != Some(prev_domain) {
+                    self.release_custom_domain(prev_domain);
+                }
             }
         }
 
@@ -456,17 +529,19 @@ impl ICmsBridge for Heav3nsPressBridge {
         let (_, bundle_cas_hash) = self.r2.put_cas_blob(tenant_id, bundle_payload);
         let now = Utc::now();
 
+        let domain = build_app_domain(&slug);
+        let published_url = build_app_url(&slug, custom_domain.as_deref());
+
         app.published = Some(CmsPublishRecord {
             is_published: true,
             publish_target: CmsPublishTarget::Heav3nsPress,
             micro_engine: "HEAV3NS-MICRO".to_string(),
             micro_revision: app.micro_revision,
             slug: slug.clone(),
+            domain,
+            published_url,
             visibility: req.visibility,
-            custom_domain: req
-                .custom_domain
-                .map(|d| d.trim().to_string())
-                .filter(|d| !d.is_empty()),
+            custom_domain: custom_domain.clone(),
             bundle_cas_hash,
             published_at: now,
         });
@@ -477,6 +552,16 @@ impl ICmsBridge for Heav3nsPressBridge {
             .insert(slug.clone(), (tenant_id.to_string(), app_id.to_string()));
         if let Ok(slug_bytes) = serde_json::to_vec(&(tenant_id, app_id)) {
             self.r2.put_bytes(&Self::slug_r2_key(&slug), slug_bytes);
+        }
+
+        if let Some(ref custom) = custom_domain {
+            self.custom_domains
+                .write()
+                .insert(custom.clone(), (tenant_id.to_string(), app_id.to_string()));
+            if let Ok(domain_bytes) = serde_json::to_vec(&(tenant_id, app_id)) {
+                self.r2
+                    .put_bytes(&Self::custom_domain_r2_key(custom), domain_bytes);
+            }
         }
 
         self.apps
@@ -491,13 +576,19 @@ impl ICmsBridge for Heav3nsPressBridge {
         tenant_id: &str,
         app_id: &str,
     ) -> Result<CmsAppRecord, FabricError> {
+        let _publish_guard = self
+            .publish_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
         let mut app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
 
         if let Some(prev) = app.published.take() {
-            self.slugs.write().remove(&prev.slug);
-            self.r2
-                .put_bytes(&Self::slug_r2_key(&prev.slug), b"{}".to_vec());
+            self.release_slug(&prev.slug);
+            if let Some(prev_domain) = prev.custom_domain.as_deref() {
+                self.release_custom_domain(prev_domain);
+            }
         }
         app.updated_at = Utc::now();
 
@@ -509,13 +600,19 @@ impl ICmsBridge for Heav3nsPressBridge {
     }
 
     fn delete_app(&self, tenant_id: &str, app_id: &str) -> Result<(), FabricError> {
+        let _publish_guard = self
+            .publish_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
         let app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
 
         if let Some(prev) = app.published.as_ref() {
-            self.slugs.write().remove(&prev.slug);
-            self.r2
-                .put_bytes(&Self::slug_r2_key(&prev.slug), b"{}".to_vec());
+            self.release_slug(&prev.slug);
+            if let Some(prev_domain) = prev.custom_domain.as_deref() {
+                self.release_custom_domain(prev_domain);
+            }
         }
         self.apps
             .write()
@@ -568,6 +665,41 @@ impl ICmsBridge for Heav3nsPressBridge {
                 FabricError::ArtifactNotFound(format!("published CMS site '{clean_slug}'"))
             })?;
 
+        Self::check_visibility(&app, publish, viewer_tenant_id)?;
+        Ok(app)
+    }
+
+    fn resolve_site_by_host(
+        &self,
+        host: &str,
+        viewer_tenant_id: Option<&str>,
+    ) -> Result<CmsAppRecord, FabricError> {
+        if let Some(sub) = extract_subdomain_from_host(host) {
+            return self.get_published_by_slug(&sub, viewer_tenant_id);
+        }
+        let host_only = host
+            .trim()
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let owner = self.custom_domain_owner(&host_only).ok_or_else(|| {
+            FabricError::ArtifactNotFound(format!("published CMS host '{host_only}'"))
+        })?;
+        let app = self.get_app(&owner.0, &owner.1)?;
+        let publish = app
+            .published
+            .as_ref()
+            .filter(|p| {
+                p.is_published
+                    && p.custom_domain
+                        .as_deref()
+                        .is_some_and(|d| d.eq_ignore_ascii_case(&host_only))
+            })
+            .ok_or_else(|| {
+                FabricError::ArtifactNotFound(format!("published CMS host '{host_only}'"))
+            })?;
         Self::check_visibility(&app, publish, viewer_tenant_id)?;
         Ok(app)
     }

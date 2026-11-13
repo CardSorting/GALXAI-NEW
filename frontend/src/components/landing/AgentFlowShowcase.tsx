@@ -36,7 +36,7 @@ const SCENARIOS: Scenario[] = [
   {
     id: "kanban",
     label: "Sprint Board",
-    urlPath: "galxai.app/sprint-board",
+    urlPath: "sprint-board.galx.ai",
     prompt:
       "Create a calm, fast sprint board with To Do, In Progress, and Done columns, priority pills, and a quick-add modal.",
     durationLabel: "Created in 3s",
@@ -61,7 +61,7 @@ const SCENARIOS: Scenario[] = [
   {
     id: "telemetry",
     label: "Pulse Studio",
-    urlPath: "galxai.app/pulse-studio",
+    urlPath: "pulse-studio.galx.ai",
     prompt:
       "Design an executive pulse dashboard showing live customer momentum, active regions, and conversion highlights.",
     durationLabel: "Created in 2.8s",
@@ -86,7 +86,7 @@ const SCENARIOS: Scenario[] = [
   {
     id: "launch",
     label: "Launch Page",
-    urlPath: "galxai.app/launch-page",
+    urlPath: "launch-page.galx.ai",
     prompt:
       "Build a crisp product launch page with interactive pricing tiers, feature highlights, and an instant waitlist.",
     durationLabel: "Created in 2.4s",

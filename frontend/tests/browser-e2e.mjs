@@ -258,6 +258,7 @@ async function run() {
 
     await page.getByRole("button", { name: "Publish" }).click();
     await page.getByRole("dialog").waitFor();
+    await page.getByText(".galx.ai").first().waitFor();
     await page.getByRole("button", { name: "Publish to HEAV3NS-PRESS" }).click();
     await page.getByRole("button", { name: "Close", exact: true }).click();
 

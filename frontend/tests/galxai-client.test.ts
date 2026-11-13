@@ -255,6 +255,8 @@ test("GalxaiClient simulation isolates multi-tenant CMS apps and publishes to HE
     visibility: "public",
   });
   assert.equal(published.published?.publish_target, "heav3ns-press");
+  assert.equal(published.published?.domain, "alpha-press.galx.ai");
+  assert.equal(published.published?.published_url, "https://alpha-press.galx.ai");
   assert.equal(published.published?.bundle_cas_hash.length, 64);
 
   const listA = await clientA.listCmsApps();
@@ -263,4 +265,65 @@ test("GalxaiClient simulation isolates multi-tenant CMS apps and publishes to HE
   assert.equal(listB.some((a) => a.app_id === "cms_alpha"), false);
 
   await clientA.deleteCmsApp("cms_alpha");
+});
+
+test("GalxaiClient simulation allocates unique galx.ai domains and rejects colliding explicit slugs", async () => {
+  const clientA = new GalxaiClient({ ...SIM_SETTINGS, tenantId: "tenant_dom_a" });
+  const clientB = new GalxaiClient({ ...SIM_SETTINGS, tenantId: "tenant_dom_b" });
+
+  await clientA.createCmsApp({
+    app_id: "cms_dom_1",
+    name: "Nova Press",
+    description: "First Nova",
+    model: "gpt-4o",
+    files: [{ path: "src/App.tsx", language: "tsx", content: "export function App() { return null; }" }],
+    pages: [],
+  });
+  await clientB.createCmsApp({
+    app_id: "cms_dom_2",
+    name: "Nova Press",
+    description: "Second Nova",
+    model: "gpt-4o",
+    files: [{ path: "src/App.tsx", language: "tsx", content: "export function App() { return null; }" }],
+    pages: [],
+  });
+
+  const pub1 = await clientA.publishCmsApp("cms_dom_1", { slug: "", visibility: "public" });
+  const pub2 = await clientB.publishCmsApp("cms_dom_2", { slug: "", visibility: "public" });
+  assert.equal(pub1.published?.domain, "nova-press.galx.ai");
+  assert.ok(pub2.published?.domain?.endsWith(".galx.ai"));
+  assert.notEqual(pub2.published?.domain, pub1.published?.domain);
+
+  await assert.rejects(
+    () => clientB.publishCmsApp("cms_dom_2", { slug: "nova-press", visibility: "public" }),
+    /already claimed/i,
+  );
+
+  // Custom domain validation & cross-tenant collision rejection
+  await assert.rejects(
+    () =>
+      clientA.publishCmsApp("cms_dom_1", {
+        slug: "nova-press",
+        visibility: "public",
+        custom_domain: "https://bad.example.com/path",
+      }),
+    /bare hostname/i,
+  );
+  await clientA.publishCmsApp("cms_dom_1", {
+    slug: "nova-press",
+    visibility: "public",
+    custom_domain: "docs.nova.io",
+  });
+  await assert.rejects(
+    () =>
+      clientB.publishCmsApp("cms_dom_2", {
+        slug: pub2.published!.slug,
+        visibility: "public",
+        custom_domain: "docs.nova.io",
+      }),
+    /already claimed/i,
+  );
+
+  await clientA.deleteCmsApp("cms_dom_1");
+  await clientB.deleteCmsApp("cms_dom_2");
 });

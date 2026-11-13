@@ -4,12 +4,23 @@ import { Check, Copy, ExternalLink, Globe, Lock, ShieldCheck, Sparkles, Users } 
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { cn, formatRelativeTime } from "@/lib/utils";
+import {
+  allocateUniqueSubdomain,
+  buildAppDomain,
+  buildAppUrl,
+  isValidDnsLabel,
+  normalizeCustomDomain,
+  PARENT_CMS_DOMAIN,
+  slugifyDomainLabel,
+  validateCustomDomain,
+} from "@/lib/domain-utils";
 import type { BuilderApp, PublishedState } from "@/types/galxai";
 
 interface PublishDialogProps {
   open: boolean;
   onClose: () => void;
   app: BuilderApp;
+  takenSlugs?: string[];
   onPublish: (next: PublishedState) => void;
   onUnpublish: () => void;
   onOpenSnapshot: () => void;
@@ -30,17 +41,14 @@ export function PublishDialog({
   open,
   onClose,
   app,
+  takenSlugs = [],
   onPublish,
   onUnpublish,
   onOpenSnapshot,
 }: PublishDialogProps) {
-  const defaultSlug =
-    app.published?.slug ||
-    app.name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/(^-|-$)/g, "") ||
-    app.id;
+  const defaultSlug = app.published?.slug
+    ? app.published.slug
+    : allocateUniqueSubdomain(app.name, app.id, takenSlugs);
 
   const [slug, setSlug] = useState(defaultSlug);
   const [visibility, setVisibility] = useState<PublishedState["visibility"]>(
@@ -57,19 +65,29 @@ export function PublishDialog({
     }
   }, [open, defaultSlug, app.published?.visibility, app.published?.customDomain]);
 
-  const liveUrl = customDomain.trim()
-    ? `https://${customDomain.trim()}`
-    : `https://${slug || "app"}.galxai.app`;
+  const normalizedSlug = slugifyDomainLabel(slug, app.id);
+  const isSlugTaken = takenSlugs.some(
+    (s) => s.toLowerCase() === normalizedSlug && s.toLowerCase() !== app.published?.slug?.toLowerCase(),
+  );
+  const isSlugValid = isValidDnsLabel(normalizedSlug) && !isSlugTaken;
+  const customDomainError = validateCustomDomain(customDomain);
+  const normalizedCustom = normalizeCustomDomain(customDomain);
+  const assignedDomain = buildAppDomain(normalizedSlug);
+  const liveUrl = buildAppUrl(normalizedSlug, normalizedCustom);
+  const canPublish = isSlugValid && !customDomainError;
 
   const handlePublish = () => {
+    if (!canPublish) return;
     onPublish({
       isPublished: true,
       publishTarget: "heav3ns-press",
       microEngine: "heav3ns-micro",
       microRevision: (app.published?.microRevision ?? 0) + 1,
-      slug: slug.trim() || defaultSlug,
+      slug: normalizedSlug,
+      domain: assignedDomain,
+      publishedUrl: liveUrl,
       visibility,
-      customDomain: customDomain.trim() || undefined,
+      customDomain: normalizedCustom,
       publishedAt: new Date().toISOString(),
     });
   };
@@ -142,7 +160,17 @@ export function PublishDialog({
         )}
 
         <label className="block space-y-1 text-xs">
-          <span className="text-muted-foreground">Subdomain</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Unique App Domain</span>
+            <span
+              className={cn(
+                "font-mono text-[10px]",
+                isSlugTaken ? "text-destructive" : "text-emerald-600 dark:text-emerald-400",
+              )}
+            >
+              {isSlugTaken ? "Subdomain already claimed" : `✓ ${assignedDomain}`}
+            </span>
+          </div>
           <div className="flex items-center rounded-lg border border-border bg-background overflow-hidden">
             <input
               value={slug}
@@ -150,7 +178,7 @@ export function PublishDialog({
               className="flex-1 bg-transparent px-3 py-2 font-mono text-xs text-foreground focus:outline-none"
             />
             <span className="border-l border-border bg-muted/50 px-2.5 py-2 font-mono text-xs text-muted-foreground">
-              .galxai.app
+              .{PARENT_CMS_DOMAIN}
             </span>
           </div>
         </label>
@@ -190,8 +218,20 @@ export function PublishDialog({
             value={customDomain}
             onChange={(e) => setCustomDomain(e.target.value)}
             placeholder="app.yourdomain.com"
-            className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground focus:outline-none focus:border-ring"
+            className={cn(
+              "w-full rounded-lg border bg-background px-3 py-2 font-mono text-xs text-foreground focus:outline-none",
+              customDomainError
+                ? "border-destructive focus:border-destructive"
+                : "border-border focus:border-ring",
+            )}
           />
+          {customDomainError ? (
+            <span className="block text-[10px] text-destructive">{customDomainError}</span>
+          ) : (
+            <span className="block text-[10px] text-muted-foreground">
+              Point a CNAME record to <code className="font-mono">{assignedDomain}</code>
+            </span>
+          )}
         </label>
 
         <div className="flex items-center justify-between gap-2 pt-1">
@@ -214,7 +254,7 @@ export function PublishDialog({
             <Button variant="secondary" size="sm" onClick={onClose}>
               Close
             </Button>
-            <Button variant="primary" size="sm" onClick={handlePublish}>
+            <Button variant="primary" size="sm" disabled={!canPublish} onClick={handlePublish}>
               {app.published?.isPublished
                 ? "Publish HEAV3NS-MICRO Update"
                 : "Publish to HEAV3NS-PRESS"}

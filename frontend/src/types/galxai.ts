@@ -210,6 +210,8 @@ export interface PublishedState {
   microEngine: "heav3ns-micro";
   microRevision?: number;
   slug: string;
+  domain?: string;
+  publishedUrl?: string;
   visibility: "public" | "workspace" | "private";
   customDomain?: string;
   publishedAt?: string;
@@ -346,6 +348,8 @@ export interface CmsAppRecord {
     micro_engine: string;
     micro_revision: number;
     slug: string;
+    domain?: string;
+    published_url?: string;
     visibility: "public" | "workspace" | "private";
     custom_domain?: string | null;
     bundle_cas_hash: string;

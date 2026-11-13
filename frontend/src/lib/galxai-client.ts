@@ -1,5 +1,13 @@
 // [LAYER: UI]
 import { sha256Hex } from "./utils.ts";
+import {
+  allocateUniqueSubdomain,
+  buildAppDomain,
+  buildAppUrl,
+  normalizeCustomDomain,
+  slugifyDomainLabel,
+  validateCustomDomain,
+} from "./domain-utils.ts";
 import type {
   AppFile,
   AppSettings,
@@ -639,6 +647,41 @@ export class GalxaiClient {
     const key = `${this.settings.tenantId}:${appId}`;
     const existing = simulator.cmsApps.get(key);
     if (!existing) throw new Error(`CMS app '${appId}' not found`);
+
+    const takenSlugs = Array.from(simulator.cmsApps.values())
+      .filter((a) => a.app_id !== appId && a.published?.is_published)
+      .map((a) => a.published!.slug.toLowerCase());
+
+    const requested = req.slug.trim().toLowerCase();
+    let finalSlug: string;
+    if (!requested) {
+      finalSlug = allocateUniqueSubdomain(existing.name, appId, takenSlugs);
+    } else {
+      finalSlug = slugifyDomainLabel(requested, appId);
+      if (takenSlugs.includes(finalSlug)) {
+        throw new Error(`CMS slug '${finalSlug}' is already claimed by another deployment`);
+      }
+    }
+
+    const normalizedCustomDomain = normalizeCustomDomain(req.custom_domain);
+    if (normalizedCustomDomain) {
+      const domainError = validateCustomDomain(normalizedCustomDomain);
+      if (domainError) {
+        throw new Error(domainError);
+      }
+      const domainTaken = Array.from(simulator.cmsApps.values()).some(
+        (a) =>
+          a.app_id !== appId &&
+          a.published?.is_published &&
+          a.published.custom_domain?.toLowerCase() === normalizedCustomDomain,
+      );
+      if (domainTaken) {
+        throw new Error(
+          `custom_domain '${normalizedCustomDomain}' is already claimed by another deployment`,
+        );
+      }
+    }
+
     const casHash = await sha256Hex(JSON.stringify(existing.files));
     const next: CmsAppRecord = {
       ...existing,
@@ -647,9 +690,11 @@ export class GalxaiClient {
         publish_target: "heav3ns-press",
         micro_engine: "HEAV3NS-MICRO",
         micro_revision: existing.micro_revision,
-        slug: req.slug,
+        slug: finalSlug,
+        domain: buildAppDomain(finalSlug),
+        published_url: buildAppUrl(finalSlug, normalizedCustomDomain),
         visibility: req.visibility,
-        custom_domain: req.custom_domain ?? null,
+        custom_domain: normalizedCustomDomain ?? null,
         bundle_cas_hash: casHash,
         published_at: new Date().toISOString(),
       },

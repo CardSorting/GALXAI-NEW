@@ -34,6 +34,7 @@ import { TracePanel } from "@/components/workspace/TracePanel";
 import { VersionHistoryDrawer } from "@/components/workspace/VersionHistoryDrawer";
 import { WorkspaceHeader } from "@/components/workspace/WorkspaceHeader";
 import { buildPreviewHtml } from "@/lib/app-builder";
+import { buildAppUrl } from "@/lib/domain-utils";
 import { cn } from "@/lib/utils";
 import type {
   BuilderApp,
@@ -728,11 +729,14 @@ export function WorkspaceView({
         open={publishOpen}
         onClose={() => setPublishOpen(false)}
         app={app}
+        takenSlugs={apps
+          .filter((other) => other.id !== app.id && other.published?.isPublished)
+          .map((other) => other.published!.slug)}
         onPublish={(pub) => {
           onPublishApp(app.id, pub);
           toast({
             title: "App published",
-            description: `Live at https://${pub.customDomain || `${pub.slug}.galxai.app`}`,
+            description: `Live at ${pub.publishedUrl || buildAppUrl(pub.slug, pub.customDomain)}`,
             tone: "success",
           });
         }}

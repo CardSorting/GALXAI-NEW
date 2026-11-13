@@ -148,6 +148,12 @@ pub trait ICmsBridge: Send + Sync {
         viewer_tenant_id: Option<&str>,
     ) -> Result<CmsAppRecord, FabricError>;
 
+    fn resolve_site_by_host(
+        &self,
+        host: &str,
+        viewer_tenant_id: Option<&str>,
+    ) -> Result<CmsAppRecord, FabricError>;
+
     fn get_syndication_feed(
         &self,
         slug: &str,
