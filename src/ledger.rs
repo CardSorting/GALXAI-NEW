@@ -12,9 +12,9 @@ use uuid::Uuid;
 use crate::crypto::sha256_hex;
 use crate::domain::interfaces::ID1Ledger;
 use crate::domain::types::{
-    AttributionRecord, Capability, EncryptedCredential, ExecutionRun, FabricError, ModelEvidence,
-    OutboxDispatchEntry, ProviderKind, RunStatus, SelectionPolicy, Shard, ShardAvailability,
-    UsageRecord, WorkloadPool,
+    AccountTierQuota, AttributionRecord, Capability, EncryptedCredential, ExecutionRun,
+    FabricError, ModelEvidence, OutboxDispatchEntry, ProviderKind, RunStatus, SelectionPolicy,
+    Shard, ShardAvailability, ShardQuotaState, UsageRecord, WorkloadPool,
 };
 use crate::infrastructure::CloudflareD1Client;
 use crate::plumbing::{crypto::constant_time_eq, sync::SharedState};
@@ -29,6 +29,12 @@ struct LedgerState {
     idempotency_index: HashMap<(String, String), String>, // (tenant_id, idempotency_key) -> run_id
     outbox: Vec<OutboxDispatchEntry>,
     attributions: Vec<AttributionRecord>,
+    #[serde(default)]
+    tier_assignments: HashMap<String, AccountTierQuota>,
+    #[serde(default)]
+    tenant_daily_usage: HashMap<(String, String), (u64, u64)>,
+    #[serde(default)]
+    shard_quotas: HashMap<(String, String), ShardQuotaState>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -104,6 +110,19 @@ enum LedgerWalEntry {
     EnsureDispatchedUnclaimed {
         run_id: String,
     },
+    SetTenantTier {
+        assignment: AccountTierQuota,
+    },
+    SetShardQuota {
+        quota: ShardQuotaState,
+    },
+    RecordQuotaUsage {
+        tenant_id: String,
+        shard_id: String,
+        window_date: String,
+        runs_delta: u64,
+        tokens_delta: u64,
+    },
 }
 
 const WAL_COMPACTION_THRESHOLD: usize = 250;
@@ -172,6 +191,9 @@ impl D1Ledger {
                 idempotency_index: HashMap::new(),
                 outbox: snap.outbox,
                 attributions: snap.attributions,
+                tier_assignments: HashMap::new(),
+                tenant_daily_usage: HashMap::new(),
+                shard_quotas: HashMap::new(),
             }
         } else {
             LedgerState::default()
@@ -304,6 +326,52 @@ impl D1Ledger {
                     if item.run_id == run_id && item.tenant_id == tenant_id {
                         item.dispatched = true;
                     }
+                }
+            }
+            LedgerWalEntry::SetTenantTier { assignment } => {
+                state
+                    .tier_assignments
+                    .insert(assignment.tenant_id.clone(), assignment);
+            }
+            LedgerWalEntry::SetShardQuota { quota } => {
+                state
+                    .shard_quotas
+                    .insert((quota.tenant_id.clone(), quota.shard_id.clone()), quota);
+            }
+            LedgerWalEntry::RecordQuotaUsage {
+                tenant_id,
+                shard_id,
+                window_date,
+                runs_delta,
+                tokens_delta,
+            } => {
+                let entry = state
+                    .tenant_daily_usage
+                    .entry((tenant_id.clone(), window_date.clone()))
+                    .or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(runs_delta);
+                entry.1 = entry.1.saturating_add(tokens_delta);
+
+                if !shard_id.is_empty() {
+                    let sq = state
+                        .shard_quotas
+                        .entry((tenant_id.clone(), shard_id.clone()))
+                        .or_insert_with(|| ShardQuotaState {
+                            tenant_id,
+                            shard_id,
+                            window_date: window_date.clone(),
+                            daily_run_limit: None,
+                            daily_token_limit: None,
+                            runs_used: 0,
+                            tokens_used: 0,
+                        });
+                    if sq.window_date != window_date {
+                        sq.window_date = window_date;
+                        sq.runs_used = 0;
+                        sq.tokens_used = 0;
+                    }
+                    sq.runs_used = sq.runs_used.saturating_add(runs_delta);
+                    sq.tokens_used = sq.tokens_used.saturating_add(tokens_delta);
                 }
             }
         }
@@ -899,6 +967,13 @@ impl D1Ledger {
         let model = run.model.clone();
         let updated_run = run.clone();
 
+        let quota_shard_id = if shard_id.is_empty() {
+            "joyride-cache".to_string()
+        } else {
+            shard_id.clone()
+        };
+        let total_tokens = usage.total_tokens as u64;
+
         let attribution = AttributionRecord {
             attribution_id: format!("attr_{}", Uuid::new_v4().simple()),
             tenant_id: tenant_id.to_string(),
@@ -918,6 +993,9 @@ impl D1Ledger {
             },
             &guard,
         );
+        drop(guard);
+
+        self.record_inference_usage_quota(tenant_id, &quota_shard_id, total_tokens);
 
         Ok(updated_run)
     }
@@ -1142,6 +1220,279 @@ impl D1Ledger {
             .cloned()
             .collect()
     }
+
+    pub fn set_tenant_tier(&self, assignment: AccountTierQuota) -> AccountTierQuota {
+        let mut guard = self.state.write();
+        guard
+            .tier_assignments
+            .insert(assignment.tenant_id.clone(), assignment.clone());
+        self.append_wal_locked(
+            &LedgerWalEntry::SetTenantTier {
+                assignment: assignment.clone(),
+            },
+            &guard,
+        );
+        assignment
+    }
+
+    pub fn get_tenant_tier(&self, tenant_id: &str) -> AccountTierQuota {
+        self.state
+            .read()
+            .tier_assignments
+            .get(tenant_id)
+            .cloned()
+            .unwrap_or_else(|| AccountTierQuota::default_for_tenant(tenant_id))
+    }
+
+    pub fn set_shard_quota(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+        daily_run_limit: Option<u64>,
+        daily_token_limit: Option<u64>,
+    ) -> Result<ShardQuotaState, FabricError> {
+        let _ = self.get_shard_for_tenant(tenant_id, shard_id)?;
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let mut guard = self.state.write();
+        let entry = guard
+            .shard_quotas
+            .entry((tenant_id.to_string(), shard_id.to_string()))
+            .or_insert_with(|| ShardQuotaState {
+                tenant_id: tenant_id.to_string(),
+                shard_id: shard_id.to_string(),
+                window_date: today.clone(),
+                daily_run_limit: None,
+                daily_token_limit: None,
+                runs_used: 0,
+                tokens_used: 0,
+            });
+        if entry.window_date != today {
+            entry.window_date = today;
+            entry.runs_used = 0;
+            entry.tokens_used = 0;
+        }
+        entry.daily_run_limit = daily_run_limit;
+        entry.daily_token_limit = daily_token_limit;
+        let updated = entry.clone();
+        self.append_wal_locked(
+            &LedgerWalEntry::SetShardQuota {
+                quota: updated.clone(),
+            },
+            &guard,
+        );
+        Ok(updated)
+    }
+
+    pub fn check_shard_registration_quota(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+        max_concurrency: usize,
+    ) -> Result<(), FabricError> {
+        let guard = self.state.read();
+        let policy = guard
+            .tier_assignments
+            .get(tenant_id)
+            .cloned()
+            .unwrap_or_else(|| AccountTierQuota::default_for_tenant(tenant_id))
+            .effective_policy();
+
+        if max_concurrency > policy.max_concurrency_per_shard {
+            return Err(FabricError::QuotaExceeded {
+                scope: "shard_concurrency".to_string(),
+                detail: format!(
+                    "requested max_concurrency {max_concurrency} exceeds {} tier limit {}",
+                    policy.tier.as_str(),
+                    policy.max_concurrency_per_shard
+                ),
+            });
+        }
+
+        let already_exists = guard.shards.contains_key(shard_id);
+        if !already_exists {
+            let active_count = guard
+                .shards
+                .values()
+                .filter(|s| {
+                    s.tenant_id == tenant_id
+                        && !matches!(s.availability, ShardAvailability::Revoked)
+                })
+                .count();
+            if active_count >= policy.max_shards {
+                return Err(FabricError::QuotaExceeded {
+                    scope: "account_tier_shards".to_string(),
+                    detail: format!(
+                        "tenant '{tenant_id}' has {active_count}/{} active shards on {} tier",
+                        policy.max_shards,
+                        policy.tier.as_str()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn check_tenant_inference_quota(&self, tenant_id: &str) -> Result<(), FabricError> {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let guard = self.state.read();
+        let policy = guard
+            .tier_assignments
+            .get(tenant_id)
+            .cloned()
+            .unwrap_or_else(|| AccountTierQuota::default_for_tenant(tenant_id))
+            .effective_policy();
+        let (runs_used, tokens_used) = guard
+            .tenant_daily_usage
+            .get(&(tenant_id.to_string(), today))
+            .copied()
+            .unwrap_or((0, 0));
+
+        if runs_used >= policy.daily_run_limit {
+            return Err(FabricError::QuotaExceeded {
+                scope: "account_daily_runs".to_string(),
+                detail: format!(
+                    "daily run quota exhausted ({runs_used}/{}) on {} tier",
+                    policy.daily_run_limit,
+                    policy.tier.as_str()
+                ),
+            });
+        }
+        if tokens_used >= policy.daily_token_limit {
+            return Err(FabricError::QuotaExceeded {
+                scope: "account_daily_tokens".to_string(),
+                detail: format!(
+                    "daily token quota exhausted ({tokens_used}/{}) on {} tier",
+                    policy.daily_token_limit,
+                    policy.tier.as_str()
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn check_shard_inference_quota(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+    ) -> Result<(), FabricError> {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let guard = self.state.read();
+        if let Some(sq) = guard
+            .shard_quotas
+            .get(&(tenant_id.to_string(), shard_id.to_string()))
+        {
+            if sq.window_date == today {
+                if let Some(limit) = sq.daily_run_limit {
+                    if sq.runs_used >= limit {
+                        return Err(FabricError::QuotaExceeded {
+                            scope: "shard_daily_runs".to_string(),
+                            detail: format!(
+                                "shard '{shard_id}' daily run quota exhausted ({}/{limit})",
+                                sq.runs_used
+                            ),
+                        });
+                    }
+                }
+                if let Some(limit) = sq.daily_token_limit {
+                    if sq.tokens_used >= limit {
+                        return Err(FabricError::QuotaExceeded {
+                            scope: "shard_daily_tokens".to_string(),
+                            detail: format!(
+                                "shard '{shard_id}' daily token quota exhausted ({}/{limit})",
+                                sq.tokens_used
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn record_inference_usage_quota(&self, tenant_id: &str, shard_id: &str, tokens: u64) {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let mut guard = self.state.write();
+        let entry = guard
+            .tenant_daily_usage
+            .entry((tenant_id.to_string(), today.clone()))
+            .or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = entry.1.saturating_add(tokens);
+
+        if !shard_id.is_empty() {
+            let sq = guard
+                .shard_quotas
+                .entry((tenant_id.to_string(), shard_id.to_string()))
+                .or_insert_with(|| ShardQuotaState {
+                    tenant_id: tenant_id.to_string(),
+                    shard_id: shard_id.to_string(),
+                    window_date: today.clone(),
+                    daily_run_limit: None,
+                    daily_token_limit: None,
+                    runs_used: 0,
+                    tokens_used: 0,
+                });
+            if sq.window_date != today {
+                sq.window_date = today.clone();
+                sq.runs_used = 0;
+                sq.tokens_used = 0;
+            }
+            sq.runs_used = sq.runs_used.saturating_add(1);
+            sq.tokens_used = sq.tokens_used.saturating_add(tokens);
+        }
+
+        self.append_wal_locked(
+            &LedgerWalEntry::RecordQuotaUsage {
+                tenant_id: tenant_id.to_string(),
+                shard_id: shard_id.to_string(),
+                window_date: today,
+                runs_delta: 1,
+                tokens_delta: tokens,
+            },
+            &guard,
+        );
+    }
+
+    pub fn get_quota_summary(&self, tenant_id: &str) -> serde_json::Value {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let guard = self.state.read();
+        let assignment = guard
+            .tier_assignments
+            .get(tenant_id)
+            .cloned()
+            .unwrap_or_else(|| AccountTierQuota::default_for_tenant(tenant_id));
+        let policy = assignment.effective_policy();
+        let (runs_used, tokens_used) = guard
+            .tenant_daily_usage
+            .get(&(tenant_id.to_string(), today.clone()))
+            .copied()
+            .unwrap_or((0, 0));
+        let active_shards = guard
+            .shards
+            .values()
+            .filter(|s| {
+                s.tenant_id == tenant_id && !matches!(s.availability, ShardAvailability::Revoked)
+            })
+            .count();
+        let shard_quotas: Vec<ShardQuotaState> = guard
+            .shard_quotas
+            .values()
+            .filter(|sq| sq.tenant_id == tenant_id)
+            .cloned()
+            .collect();
+        serde_json::json!({
+            "tenant_id": tenant_id,
+            "tier": policy.tier,
+            "policy": policy,
+            "window_date": today,
+            "usage": {
+                "active_shards": active_shards,
+                "runs_used": runs_used,
+                "tokens_used": tokens_used,
+            },
+            "shard_quotas": shard_quotas,
+        })
+    }
 }
 
 impl ID1Ledger for D1Ledger {
@@ -1364,6 +1715,59 @@ fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<serde_json::V
             "UPDATE execution_runs SET status = 'Dispatched' WHERE run_id = ?1".to_string(),
             vec![json!(run_id)],
         )],
+        LedgerWalEntry::SetTenantTier { assignment } => vec![(
+            "INSERT OR REPLACE INTO account_tier_assignments (tenant_id, account_id, tier_id, custom_max_shards, custom_daily_run_limit, custom_daily_token_limit) VALUES (?1, ?2, ?3, ?4, ?5, ?6)".to_string(),
+            vec![
+                json!(assignment.tenant_id),
+                json!(assignment.account_id),
+                json!(assignment.tier.as_str()),
+                json!(assignment.custom_max_shards),
+                json!(assignment.custom_daily_run_limit),
+                json!(assignment.custom_daily_token_limit),
+            ],
+        )],
+        LedgerWalEntry::SetShardQuota { quota } => vec![(
+            "INSERT INTO shard_quotas (tenant_id, shard_id, window_date, daily_run_limit, daily_token_limit, runs_used, tokens_used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(tenant_id, shard_id) DO UPDATE SET daily_run_limit = excluded.daily_run_limit, daily_token_limit = excluded.daily_token_limit, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')".to_string(),
+            vec![
+                json!(quota.tenant_id),
+                json!(quota.shard_id),
+                json!(quota.window_date),
+                json!(quota.daily_run_limit),
+                json!(quota.daily_token_limit),
+                json!(quota.runs_used),
+                json!(quota.tokens_used),
+            ],
+        )],
+        LedgerWalEntry::RecordQuotaUsage {
+            tenant_id,
+            shard_id,
+            window_date,
+            runs_delta,
+            tokens_delta,
+        } => {
+            let mut stmts = vec![(
+                "INSERT INTO tenant_usage_counters (tenant_id, window_date, runs_used, tokens_used) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(tenant_id, window_date) DO UPDATE SET runs_used = tenant_usage_counters.runs_used + excluded.runs_used, tokens_used = tenant_usage_counters.tokens_used + excluded.tokens_used, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')".to_string(),
+                vec![
+                    json!(tenant_id),
+                    json!(window_date),
+                    json!(runs_delta),
+                    json!(tokens_delta),
+                ],
+            )];
+            if !shard_id.is_empty() {
+                stmts.push((
+                    "INSERT INTO shard_quotas (tenant_id, shard_id, window_date, runs_used, tokens_used) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(tenant_id, shard_id) DO UPDATE SET runs_used = CASE WHEN shard_quotas.window_date = excluded.window_date THEN shard_quotas.runs_used + excluded.runs_used ELSE excluded.runs_used END, tokens_used = CASE WHEN shard_quotas.window_date = excluded.window_date THEN shard_quotas.tokens_used + excluded.tokens_used ELSE excluded.tokens_used END, window_date = excluded.window_date, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')".to_string(),
+                    vec![
+                        json!(tenant_id),
+                        json!(shard_id),
+                        json!(window_date),
+                        json!(runs_delta),
+                        json!(tokens_delta),
+                    ],
+                ));
+            }
+            stmts
+        }
     }
 }
 

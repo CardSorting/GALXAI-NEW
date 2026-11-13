@@ -6,7 +6,7 @@ GALXAI maps every infrastructure plane directly onto Cloudflare-native services 
 | GALXAI Plane | Cloudflare-Native Service | Implementation |
 |---|---|---|
 | Edge HTTP Gateway & Cron | **Cloudflare Workers** + **Cron Triggers** | [cloudflare/src/worker.ts](../cloudflare/src/worker.ts), [cloudflare/wrangler.toml](../cloudflare/wrangler.toml) |
-| Authoritative Ledger & Outbox | **Cloudflare D1** (Serverless SQLite) | [0001_initial_schema.sql](../cloudflare/migrations/0001_initial_schema.sql), [0002_auth_accounts_rbac.sql](../cloudflare/migrations/0002_auth_accounts_rbac.sql), `CloudflareD1Client` in [cloudflare.rs](../src/infrastructure/cloudflare.rs) |
+| Authoritative Ledger & Outbox | **Cloudflare D1** (Serverless SQLite) | [0001_initial_schema.sql](../cloudflare/migrations/0001_initial_schema.sql), [0002_auth_accounts_rbac.sql](../cloudflare/migrations/0002_auth_accounts_rbac.sql), [0003_tier_shard_quotas.sql](../cloudflare/migrations/0003_tier_shard_quotas.sql), `CloudflareD1Client` in [cloudflare.rs](../src/infrastructure/cloudflare.rs) |
 | Immutable Artifacts, Events & CAS | **Cloudflare R2** (S3-compatible SigV4) | `CloudflareR2Client` in [cloudflare.rs](../src/infrastructure/cloudflare.rs) |
 | Live SSE Fanout & Single-Flight | **Cloudflare Durable Objects** (SQLite-backed) | `StreamHubDO`, `SingleFlightDO` in [cloudflare/src/worker.ts](../cloudflare/src/worker.ts) |
 | Async Run Dispatch & DLQ | **Cloudflare Queues** (`galxai-dispatch-queue` + DLQ) | `CloudflareQueueClient` in [cloudflare.rs](../src/infrastructure/cloudflare.rs) |
@@ -21,6 +21,10 @@ GALXAI maps every infrastructure plane directly onto Cloudflare-native services 
 ## Auth, Accounts & Separation of Roles and Responsibilities
 
 [0002_auth_accounts_rbac.sql](../cloudflare/migrations/0002_auth_accounts_rbac.sql) establishes multi-account tenancy (`accounts`, `tenants`, `tenant_memberships`), role-scoped API tokens (`api_tokens`), edge sessions (`auth_sessions`), security audit logging (`auth_audit_log`), and six canonical roles enforcing separation of duties (`tenant_owner`, `security_admin`, `platform_operator`, `inference_developer`, `auditor_readonly`, `service_worker`). [cloudflare/src/worker.ts](../cloudflare/src/worker.ts) caches resolved principals in KV (`TOKEN_CACHE`), enforces per-route permissions at the edge, records denials in `auth_audit_log`, and exposes `/v1/auth/me`, `/v1/auth/roles`, `/v1/auth/audit`, and `/v1/auth/tokens/revoke`.
+
+## Tiered Inference Usage & Account Shard Quotas
+
+[0003_tier_shard_quotas.sql](../cloudflare/migrations/0003_tier_shard_quotas.sql) defines canonical inference tiers (`inference_tiers`: `free`, `standard`, `pro`, `enterprise`), per-account tier assignments (`account_tier_assignments`), UTC daily tenant usage counters (`tenant_usage_counters`), and per-shard quotas (`shard_quotas`). `D1Ledger` ([ledger.rs](../src/ledger.rs)), `ShardRegistry::register_shard` ([federation.rs](../src/federation.rs)), `HeavensFabric::submit_run` ([execution.rs](../src/execution.rs)), and [cloudflare/src/worker.ts](../cloudflare/src/worker.ts) enforce shard count, concurrency, daily run, and daily token quotas at both the edge (`POST /v1/runs`) and container runtime, returning `429 quota_exceeded` when limits are reached and exposing `GET /v1/quotas`, `PUT /v1/quotas/tier`, and `PUT /v1/shards/:shard_id/quota`.
 
 ## Deployment with Wrangler
 

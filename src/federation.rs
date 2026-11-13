@@ -35,6 +35,8 @@ impl ShardRegistry {
         evidence_list: Vec<ModelEvidence>,
         provider_config: HashMap<String, String>,
     ) -> Result<Shard, FabricError> {
+        self.ledger
+            .check_shard_registration_quota(tenant_id, shard_id, max_concurrency.max(1))?;
         let encrypted = self
             .vault
             .encrypt(tenant_id, shard_id, 1, plaintext_api_key)?;

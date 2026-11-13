@@ -4,6 +4,7 @@
 pub use crate::domain::errors::*;
 pub use crate::domain::identity::*;
 pub use crate::domain::pool::*;
+pub use crate::domain::quota::*;
 pub use crate::domain::run::*;
 pub use crate::domain::shard::*;
 pub use crate::domain::simulation::*;

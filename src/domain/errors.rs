@@ -43,6 +43,8 @@ pub enum FabricError {
     },
     #[error("storage artifact not found: {0}")]
     ArtifactNotFound(String),
+    #[error("quota exceeded ({scope}): {detail}")]
+    QuotaExceeded { scope: String, detail: String },
     #[error("bad request: {0}")]
     BadRequest(String),
 }

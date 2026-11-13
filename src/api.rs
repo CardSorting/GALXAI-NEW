@@ -7,7 +7,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde_json::json;
@@ -18,8 +18,8 @@ use crate::core::joyride::{
     JoyRideCacheKind, JoyRideCacheScope, JoyRideInvalidateTarget, TokenCompressionService,
 };
 use crate::domain::{
-    ChatMessage, FabricError, PoolRegistrationRequest, RunSubmissionRequest,
-    ShardRegistrationRequest, WorkloadPool,
+    AccountTierQuota, ChatMessage, FabricError, InferenceTierKind, PoolRegistrationRequest,
+    RunSubmissionRequest, ShardRegistrationRequest, WorkloadPool,
 };
 use crate::execution::HeavensFabric;
 use crate::plumbing::crypto::constant_time_eq;
@@ -43,6 +43,9 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .route("/v1/runs/:run_id/result", get(get_run_result_handler))
         .route("/v1/runs/:run_id/manifest", get(get_run_manifest_handler))
         .route("/v1/usage", get(get_tenant_usage_handler))
+        .route("/v1/quotas", get(get_tenant_quotas_handler))
+        .route("/v1/quotas/tier", put(set_tenant_tier_handler))
+        .route("/v1/shards/:shard_id/quota", put(set_shard_quota_handler))
         .route("/v1/cache/stats", get(get_cache_stats_handler))
         .route("/v1/cache/invalidate", post(invalidate_cache_handler))
         .route("/v1/cache/explain/:key", get(explain_cache_key_handler))
@@ -94,6 +97,7 @@ fn map_error(err: FabricError) -> Response {
             }
         }
         FabricError::EncryptionError(_) => (StatusCode::INTERNAL_SERVER_ERROR, "encryption_error"),
+        FabricError::QuotaExceeded { .. } => (StatusCode::TOO_MANY_REQUESTS, "quota_exceeded"),
     };
 
     (
@@ -463,6 +467,84 @@ async fn get_tenant_usage_handler(
 
     let usage = fabric.ledger.list_attributions_for_tenant(&tenant_id);
     (StatusCode::OK, Json(usage)).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct SetTenantTierRequest {
+    tier: InferenceTierKind,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    max_shards_override: Option<usize>,
+    #[serde(default)]
+    daily_run_limit_override: Option<u64>,
+    #[serde(default)]
+    daily_token_limit_override: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct SetShardQuotaRequest {
+    #[serde(default)]
+    daily_run_limit: Option<u64>,
+    #[serde(default)]
+    daily_token_limit: Option<u64>,
+}
+
+async fn get_tenant_quotas_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let summary = fabric.ledger.get_quota_summary(&tenant_id);
+    (StatusCode::OK, Json(summary)).into_response()
+}
+
+async fn set_tenant_tier_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Json(req): Json<SetTenantTierRequest>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    let assignment = AccountTierQuota {
+        tenant_id,
+        account_id: req.account_id,
+        tier: req.tier,
+        custom_max_shards: req.max_shards_override,
+        custom_daily_run_limit: req.daily_run_limit_override,
+        custom_daily_token_limit: req.daily_token_limit_override,
+    };
+    let saved = fabric.ledger.set_tenant_tier(assignment);
+    (StatusCode::OK, Json(saved)).into_response()
+}
+
+async fn set_shard_quota_handler(
+    State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
+    Path(shard_id): Path<String>,
+    Json(req): Json<SetShardQuotaRequest>,
+) -> Response {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
+        Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+
+    match fabric.ledger.set_shard_quota(
+        &tenant_id,
+        &shard_id,
+        req.daily_run_limit,
+        req.daily_token_limit,
+    ) {
+        Ok(quota) => (StatusCode::OK, Json(quota)).into_response(),
+        Err(e) => map_error(e),
+    }
 }
 
 async fn get_cache_stats_handler(

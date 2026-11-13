@@ -165,11 +165,14 @@ function requiredPermissionForRoute(method: string, pathname: string): string | 
   if (pathname === "/v1/auth/audit") return "audit:read";
   if (pathname === "/v1/auth/tokens/revoke") return "tokens:write";
   if (pathname === "/v1/shards") return method === "GET" ? "shards:read" : "shards:write";
+  if (/^\/v1\/shards\/[^/]+\/quota$/.test(pathname)) return "shards:write";
   if (pathname === "/v1/pools") return method === "GET" ? "pools:read" : "pools:write";
   if (pathname === "/v1/runs") return method === "GET" ? "runs:read" : "runs:execute";
   if (/^\/v1\/runs\/[^/]+\/(result|manifest)$/.test(pathname)) return "artifacts:read";
   if (/^\/v1\/runs\/[^/]+(\/events)?$/.test(pathname)) return "runs:read";
   if (pathname === "/v1/usage") return "usage:read";
+  if (pathname === "/v1/quotas") return "usage:read";
+  if (pathname === "/v1/quotas/tier") return "accounts:write";
   if (pathname === "/v1/cache/invalidate") return "cache:write";
   if (pathname.startsWith("/v1/cache/")) return "cache:read";
   if (pathname === "/v1/compress") return "runs:execute";
@@ -377,6 +380,118 @@ export default {
       return Response.json(rows.results ?? []);
     }
 
+    if (url.pathname === "/v1/quotas" && request.method === "GET" && tenantId) {
+      const windowDate = new Date().toISOString().slice(0, 10);
+      const assignment = await env.DB.prepare(
+        `SELECT a.tenant_id, a.tier_id, a.custom_max_shards, a.custom_daily_run_limit, a.custom_daily_token_limit,
+                t.display_name, t.max_shards, t.max_concurrency_per_shard, t.daily_run_limit, t.daily_token_limit,
+                t.monthly_token_limit, t.allow_agent_runtime, t.allow_selective_bypass
+         FROM account_tier_assignments a
+         JOIN inference_tiers t ON t.tier_id = a.tier_id
+         WHERE a.tenant_id = ?1`
+      )
+        .bind(tenantId)
+        .first<Record<string, unknown>>();
+      const defaultTier = assignment
+        ? assignment
+        : await env.DB.prepare(`SELECT * FROM inference_tiers WHERE tier_id = 'standard'`).first<Record<string, unknown>>();
+      const usage = await env.DB.prepare(
+        `SELECT runs_used, tokens_used, updated_at FROM tenant_usage_counters
+         WHERE tenant_id = ?1 AND window_date = ?2`
+      )
+        .bind(tenantId, windowDate)
+        .first<{ runs_used: number; tokens_used: number; updated_at: string }>();
+      const shardQuotas = await env.DB.prepare(
+        `SELECT shard_id, window_date, daily_run_limit, daily_token_limit, runs_used, tokens_used, updated_at
+         FROM shard_quotas WHERE tenant_id = ?1 ORDER BY shard_id ASC`
+      )
+        .bind(tenantId)
+        .all();
+      return Response.json({
+        tenant_id: tenantId,
+        window_date: windowDate,
+        tier: defaultTier,
+        usage: usage ?? { runs_used: 0, tokens_used: 0 },
+        shard_quotas: shardQuotas.results ?? [],
+      });
+    }
+
+    if (url.pathname === "/v1/quotas/tier" && request.method === "PUT" && tenantId) {
+      const bodyText = await request.text();
+      const parsed = JSON.parse(bodyText || "{}") as {
+        tier?: string;
+        max_shards_override?: number | null;
+        daily_run_limit_override?: number | null;
+        daily_token_limit_override?: number | null;
+      };
+      const tierId = (parsed.tier ?? "standard").toLowerCase();
+      if (!["free", "standard", "pro", "enterprise"].includes(tierId)) {
+        return Response.json({ error: "invalid_tier", message: "Unsupported inference tier" }, { status: 400 });
+      }
+      await env.DB.prepare(
+        `INSERT INTO account_tier_assignments
+         (tenant_id, account_id, tier_id, custom_max_shards, custom_daily_run_limit, custom_daily_token_limit)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(tenant_id) DO UPDATE SET
+           account_id = COALESCE(excluded.account_id, account_tier_assignments.account_id),
+           tier_id = excluded.tier_id,
+           custom_max_shards = excluded.custom_max_shards,
+           custom_daily_run_limit = excluded.custom_daily_run_limit,
+           custom_daily_token_limit = excluded.custom_daily_token_limit,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
+      )
+        .bind(
+          tenantId,
+          principal?.accountId ?? null,
+          tierId,
+          parsed.max_shards_override ?? null,
+          parsed.daily_run_limit_override ?? null,
+          parsed.daily_token_limit_override ?? null
+        )
+        .run();
+      return Response.json({
+        tenant_id: tenantId,
+        tier: tierId,
+        max_shards_override: parsed.max_shards_override ?? null,
+        daily_run_limit_override: parsed.daily_run_limit_override ?? null,
+        daily_token_limit_override: parsed.daily_token_limit_override ?? null,
+      });
+    }
+
+    const shardQuotaMatch = url.pathname.match(/^\/v1\/shards\/([^/]+)\/quota$/);
+    if (shardQuotaMatch && request.method === "PUT" && tenantId) {
+      const shardId = decodeURIComponent(shardQuotaMatch[1]);
+      const bodyText = await request.text();
+      const parsed = JSON.parse(bodyText || "{}") as {
+        daily_run_limit?: number | null;
+        daily_token_limit?: number | null;
+      };
+      const windowDate = new Date().toISOString().slice(0, 10);
+      await env.DB.prepare(
+        `INSERT INTO shard_quotas (tenant_id, shard_id, window_date, daily_run_limit, daily_token_limit)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(tenant_id, shard_id) DO UPDATE SET
+           daily_run_limit = excluded.daily_run_limit,
+           daily_token_limit = excluded.daily_token_limit,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
+      )
+        .bind(
+          tenantId,
+          shardId,
+          windowDate,
+          parsed.daily_run_limit ?? null,
+          parsed.daily_token_limit ?? null
+        )
+        .run();
+      return Response.json({
+        tenant_id: tenantId,
+        shard_id: shardId,
+        window_date: windowDate,
+        daily_run_limit: parsed.daily_run_limit ?? null,
+        daily_token_limit: parsed.daily_token_limit ?? null,
+      });
+    }
+
     if (url.pathname === "/v1/runs" && request.method === "GET" && tenantId) {
       const rows = await env.DB.prepare(
         `SELECT run_id, tenant_id, model, provider, status, created_at, completed_at
@@ -442,6 +557,49 @@ export default {
     // Selective bypass + Single-flight edge coordination (Commission 15 selective capacity strategy)
     let edgePolicy = "direct";
     if (url.pathname === "/v1/runs" && request.method === "POST" && tenantId) {
+      const windowDate = new Date().toISOString().slice(0, 10);
+      const quotaRow = await env.DB.prepare(
+        `SELECT
+           COALESCE(a.custom_daily_run_limit, t.daily_run_limit) AS max_runs,
+           COALESCE(a.custom_daily_token_limit, t.daily_token_limit) AS max_tokens,
+           COALESCE(u.runs_used, 0) AS runs_used,
+           COALESCE(u.tokens_used, 0) AS tokens_used
+         FROM inference_tiers t
+         LEFT JOIN account_tier_assignments a
+           ON a.tenant_id = ?1 AND a.tier_id = t.tier_id
+         LEFT JOIN tenant_usage_counters u
+           ON u.tenant_id = ?1 AND u.window_date = ?2
+         WHERE t.tier_id = COALESCE(
+           (SELECT tier_id FROM account_tier_assignments WHERE tenant_id = ?1),
+           'standard'
+         )`
+      )
+        .bind(tenantId, windowDate)
+        .first<{ max_runs: number; max_tokens: number; runs_used: number; tokens_used: number }>();
+
+      if (quotaRow) {
+        if (quotaRow.runs_used >= quotaRow.max_runs) {
+          return Response.json(
+            {
+              error: "quota_exceeded",
+              scope: "tenant_daily_runs",
+              message: `Daily run quota (${quotaRow.max_runs}) exhausted for ${windowDate}`,
+            },
+            { status: 429 }
+          );
+        }
+        if (quotaRow.tokens_used >= quotaRow.max_tokens) {
+          return Response.json(
+            {
+              error: "quota_exceeded",
+              scope: "tenant_daily_tokens",
+              message: `Daily token quota (${quotaRow.max_tokens}) exhausted for ${windowDate}`,
+            },
+            { status: 429 }
+          );
+        }
+      }
+
       const bypass = request.headers.get("x-galxai-bypass") === "true";
       const idemKey =
         request.headers.get("idempotency-key") ?? request.headers.get("x-galxai-single-flight");

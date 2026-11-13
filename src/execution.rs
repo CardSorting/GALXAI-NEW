@@ -424,6 +424,16 @@ impl HeavensFabric {
             return Ok(Self::build_submission_response(&run));
         }
 
+        if let Err(err) = self.ledger.check_tenant_inference_quota(tenant_id) {
+            let _ = self.ledger.transition_run_status(
+                tenant_id,
+                &run.run_id,
+                RunStatus::Rejected,
+                Some(err.to_string()),
+            );
+            return Err(err);
+        }
+
         // Check in-process JoyRide Execution Cache for reusable work results.
         // If a valid matching result is found in memory, satisfy the operation immediately,
         // avoiding repeated pool routing, worker queueing, external provider invocation, and external costs.
@@ -624,6 +634,23 @@ impl HeavensFabric {
                 return Err(e);
             }
         };
+
+        if let Err(err) = self
+            .ledger
+            .check_shard_inference_quota(tenant_id, &shard.shard_id)
+        {
+            let coord = self
+                .router
+                .get_or_create_coordinator(tenant_id, &pool.pool_id);
+            let _ = coord.release_lease(tenant_id, &lease.lease_id);
+            let _ = self.ledger.transition_run_status(
+                tenant_id,
+                &run.run_id,
+                RunStatus::Rejected,
+                Some(err.to_string()),
+            );
+            return Err(err);
+        }
 
         // Commit reservation and transactional outbox intent
         let (_, outbox_entry) = self.ledger.commit_reservation_and_outbox(

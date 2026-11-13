@@ -14,6 +14,7 @@ pub mod mechanism_attribution;
 pub mod pool;
 pub mod predictive;
 pub mod production_infrastructure;
+pub mod quota;
 pub mod run;
 pub mod shard;
 pub mod simulation;
@@ -26,6 +27,7 @@ pub use interfaces::*;
 pub use mechanism_attribution::*;
 pub use pool::{Lease, SelectionPolicy, WorkloadPool};
 pub use predictive::*;
+pub use quota::{AccountTierQuota, InferenceTierKind, InferenceTierPolicy, ShardQuotaState};
 pub use run::{
     AttributionRecord, ChatMessage, ExecutionRun, InfrastructureEfficiencyMetrics,
     NormalizedResult, OutboxDispatchEntry, PoolRegistrationRequest, ResultManifest, RunEvent,
