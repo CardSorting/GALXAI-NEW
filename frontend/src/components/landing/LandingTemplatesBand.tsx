@@ -27,10 +27,10 @@ interface LandingTemplatesBandProps<TCategory extends string = string> {
 }
 
 const CATEGORY_GLOW: Record<string, string> = {
-  Productivity: "from-violet-500/20 via-primary/10 to-transparent",
-  Analytics: "from-cyan-500/20 via-primary/10 to-transparent",
-  Commerce: "from-emerald-500/20 via-primary/10 to-transparent",
-  Developer: "from-amber-500/20 via-primary/10 to-transparent",
+  Editorial: "from-violet-500/20 via-primary/10 to-transparent",
+  Docs: "from-cyan-500/20 via-primary/10 to-transparent",
+  Brand: "from-emerald-500/20 via-primary/10 to-transparent",
+  Knowledge: "from-amber-500/20 via-primary/10 to-transparent",
 };
 
 export function LandingTemplatesBand<TCategory extends string = string>({

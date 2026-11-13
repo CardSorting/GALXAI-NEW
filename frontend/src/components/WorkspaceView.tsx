@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Eye,
   GitBranch,
+  LayoutTemplate,
   MessageSquare,
   MousePointerClick,
   RefreshCw,
@@ -16,6 +17,7 @@ import {
 import { EmptyState } from "@/components/ui/EmptyState";
 import { useToast } from "@/components/ui/Toast";
 import { BuilderChatPane } from "@/components/workspace/BuilderChatPane";
+import { CmsStudioPane } from "@/components/workspace/CmsStudioPane";
 import { CodeEditorPane } from "@/components/workspace/CodeEditorPane";
 import {
   PreviewConsole,
@@ -390,6 +392,49 @@ export function WorkspaceView({
               </div>
             )}
 
+            {selectedTarget && !visualEditMode && app.files.length > 0 && (
+              <div className="absolute top-5 left-1/2 -translate-x-1/2 z-10 flex flex-wrap items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1 text-[11px] font-medium text-foreground shadow-md backdrop-blur-xs">
+                <span className="font-mono text-primary">&lt;{selectedTarget.tag}&gt;</span>
+                {(
+                  [
+                    { label: "Larger", prompt: "Make this element larger" },
+                    { label: "Pill", prompt: "Make this element pill shaped" },
+                    { label: "Highlight", prompt: "Highlight this element with an accent outline" },
+                  ] as const
+                ).map((act) => (
+                  <button
+                    key={act.label}
+                    type="button"
+                    disabled={app.status === "Streaming"}
+                    onClick={() => {
+                      onIterate(app.id, act.prompt, "build", {
+                        targetElement: selectedTarget,
+                      });
+                      setSelectedTarget(null);
+                    }}
+                    className="rounded-full border border-border bg-background px-2 py-0.5 text-[10px] hover:border-primary/50 hover:text-primary disabled:opacity-40 cursor-pointer"
+                  >
+                    {act.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("cms")}
+                  className="rounded-full border border-border bg-background px-2 py-0.5 text-[10px] hover:border-primary/50 hover:text-primary cursor-pointer"
+                >
+                  Edit in CMS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTarget(null)}
+                  aria-label="Dismiss canvas target"
+                  className="ml-0.5 rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
             {app.files.length === 0 ? (
               app.status === "Streaming" || app.status === "Queued" ? (
                 <div className="text-center space-y-2.5 max-w-xs">
@@ -448,6 +493,18 @@ export function WorkspaceView({
         </>
       )}
 
+      {currentTab === "cms" && (
+        <CmsStudioPane
+          files={app.files}
+          isStreaming={app.status === "Streaming" || app.status === "Queued"}
+          onUpdateFile={(path, content) => onUpdateFile(app.id, path, content)}
+          onAskAgent={(promptText) => {
+            onIterate(app.id, promptText, "build");
+            setMobilePane("chat");
+          }}
+        />
+      )}
+
       {currentTab === "code" && (
         <CodeEditorPane
           files={app.files}
@@ -504,6 +561,7 @@ export function WorkspaceView({
           [
             { id: "chat", label: "Chat", icon: MessageSquare },
             { id: "preview", label: "Preview", icon: Eye },
+            { id: "cms", label: "CMS", icon: LayoutTemplate },
             { id: "code", label: "Code", icon: Code2 },
             { id: "trace", label: "Trace", icon: GitBranch },
           ] as const

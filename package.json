@@ -24,6 +24,8 @@
     "trinity": "node bin/joy-trinity.mjs",
     "trinity:selftest": "node bin/joy-trinity.mjs selftest",
     "trinity:doctor": "node bin/joy-trinity.mjs doctor",
+    "verify:press": "cd HEAV3NS-PRESS && cargo test",
+    "verify:frontend": "cd frontend && npm run typecheck && npm test && npm run build",
     "verify": "npm run fmt:check && npm test && npm run lint:clippy && npm run joy-check && npm run docs:check && node bin/joy-trinity.mjs selftest"
   },
   "keywords": [

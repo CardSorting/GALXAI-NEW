@@ -39,8 +39,8 @@ interface AppSidebarProps {
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Plus }[] = [
   { id: "landing", label: "Home", icon: Home },
-  { id: "home", label: "New App", icon: Plus },
-  { id: "workspace", label: "App Builder", icon: AppWindow },
+  { id: "home", label: "New CMS App", icon: Plus },
+  { id: "workspace", label: "CMS Studio", icon: AppWindow },
   { id: "shards", label: "Shards & Pools", icon: Server },
   { id: "ledger", label: "Ledger & Cache", icon: Database },
   { id: "settings", label: "Settings", icon: Settings },

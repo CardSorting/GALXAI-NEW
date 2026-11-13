@@ -10,6 +10,7 @@ pub mod ledger;
 pub mod plumbing;
 pub mod providers;
 pub mod storage;
+pub mod ui;
 
 pub use self::api::*;
 pub use core::simulation::*;
@@ -45,6 +46,7 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
     let joyride = Arc::new(JoyRideEngine::default());
     let efficiency_metrics = SharedState::new(InfrastructureEfficiencyMetrics::default());
     let single_flight = Arc::new(SingleFlightCoordinator::new());
+    let cms_bridge = Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone()));
 
     HeavensFabric::new(
         ledger,
@@ -57,6 +59,7 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
         joyride,
         efficiency_metrics,
         single_flight,
+        cms_bridge,
     )
 }
 
@@ -102,6 +105,7 @@ pub fn build_production_fabric_with_redis(
     let joyride = Arc::new(JoyRideEngine::default());
     let efficiency_metrics = SharedState::new(InfrastructureEfficiencyMetrics::default());
     let single_flight = Arc::new(SingleFlightCoordinator::new());
+    let cms_bridge = Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone()));
 
     let fabric = HeavensFabric::new(
         ledger,
@@ -114,6 +118,7 @@ pub fn build_production_fabric_with_redis(
         joyride,
         efficiency_metrics,
         single_flight,
+        cms_bridge,
     );
     let _ = fabric.recover_on_startup();
     Ok(fabric)
@@ -203,6 +208,7 @@ pub fn build_production_fabric_with_cloudflare(
     let joyride = Arc::new(JoyRideEngine::default());
     let efficiency_metrics = SharedState::new(InfrastructureEfficiencyMetrics::default());
     let single_flight = Arc::new(SingleFlightCoordinator::new());
+    let cms_bridge = Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone()));
 
     let fabric = HeavensFabric::new(
         ledger,
@@ -215,6 +221,7 @@ pub fn build_production_fabric_with_cloudflare(
         joyride,
         efficiency_metrics,
         single_flight,
+        cms_bridge,
     );
     let _ = fabric.recover_on_startup();
     Ok(fabric)

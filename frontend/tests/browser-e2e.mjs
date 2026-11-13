@@ -187,7 +187,7 @@ async function run() {
     await page.goto("http://127.0.0.1:4173/", { waitUntil: "networkidle" });
     await page
       .getByRole("heading", {
-        name: "Describe what you imagine. Watch software come alive.",
+        name: "Publish your CMS app on HEAV3NS-PRESS.",
       })
       .waitFor();
     const footer = page.getByRole("contentinfo", { name: "Site footer" });
@@ -216,13 +216,13 @@ async function run() {
     await page.getByText("wireframe.png").waitFor();
 
     // 2. Build an app & verify live iframe DOM rendering
-    await page.getByLabel("App prompt").fill("Build a Kanban sprint board");
+    await page.getByLabel("App prompt").fill("Publish an editorial journal CMS");
     await page.getByRole("button", { name: "Submit prompt" }).click();
 
     await page.getByRole("button", { name: "History" }).waitFor();
     assert.match(page.url(), /\/workspace\/app_/);
     const iframe = page.frameLocator('iframe[title*="Live Preview"]');
-    await iframe.getByText("Sprint Board").waitFor({ timeout: 10000 });
+    await iframe.getByRole("heading", { name: "HEAV3NS Editorial" }).waitFor({ timeout: 10000 });
 
     // 3. Visual Edit Select mode: click element inside iframe -> target chip appears in chat
     const iframeEl = page.locator('iframe[title*="Live Preview"]');
@@ -231,9 +231,21 @@ async function run() {
     );
     await page.getByRole("button", { name: /Select/i }).click();
     await iframeReloaded;
-    await iframe.getByRole("button", { name: "Add Task" }).click();
+    await iframe.getByRole("button", { name: /Sovereign Publishing Without Plugins/i }).first().click();
     await page.getByRole("button", { name: "Clear selected element" }).waitFor();
     await page.getByRole("button", { name: "Clear selected element" }).click();
+
+    // 3b. CMS Studio tab: add pricing blueprint + CTA section, edit CTA button, & Framer-style design tokens
+    await page.getByRole("button", { name: /^CMS$/i }).click();
+    await page.getByText("Site Pages").waitFor();
+    await page.getByRole("button", { name: "+ pricing" }).click();
+    await page.getByRole("button", { name: "+ cta" }).click();
+    await page.getByRole("button", { name: "Toggle cta items" }).click();
+    await page.getByLabel("CTA button label").fill("Launch Now");
+    await page.getByRole("button", { name: "Design" }).click();
+    await page.getByText("HEAV3NS-PRESS Core Runtime").waitFor();
+    await page.getByRole("button", { name: "Midnight" }).click();
+    await page.getByRole("button", { name: /^Preview$/i }).click();
 
     // 4. Open History, Knowledge, Publish dialogs and close with Escape / button
     await page.getByRole("button", { name: "History" }).click();
@@ -246,7 +258,7 @@ async function run() {
 
     await page.getByRole("button", { name: "Publish" }).click();
     await page.getByRole("dialog").waitFor();
-    await page.getByRole("button", { name: "Publish Live" }).click();
+    await page.getByRole("button", { name: "Publish to HEAV3NS-PRESS" }).click();
     await page.getByRole("button", { name: "Close", exact: true }).click();
 
     // 5. Code tab & Word Wrap toggle
@@ -269,7 +281,7 @@ async function run() {
     await page.getByRole("button", { name: "Test Connection" }).click();
     await page.getByText("Connected to live GALXAI HTTP API.").first().waitFor();
 
-    await page.getByRole("button", { name: "New App", exact: true }).click();
+    await page.getByRole("button", { name: "New CMS App", exact: true }).click();
     await page.getByLabel("App prompt").fill("Test live SSE stream");
     await page.getByRole("button", { name: "Submit prompt" }).click();
     await page.getByRole("button", { name: "Trace" }).click();
@@ -282,7 +294,7 @@ async function run() {
     await page.getByRole("link", { name: "Back to Home" }).click();
     await page
       .getByRole("heading", {
-        name: "Describe what you imagine. Watch software come alive.",
+        name: "Publish your CMS app on HEAV3NS-PRESS.",
       })
       .waitFor();
 

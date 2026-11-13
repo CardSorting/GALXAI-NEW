@@ -33,6 +33,15 @@ impl InferenceTierKind {
         }
     }
 
+    pub fn max_cms_apps(self) -> usize {
+        match self {
+            Self::Free => 5,
+            Self::Standard => 25,
+            Self::Pro => 100,
+            Self::Enterprise => 1_000,
+        }
+    }
+
     pub fn policy(self) -> InferenceTierPolicy {
         match self {
             Self::Free => InferenceTierPolicy {

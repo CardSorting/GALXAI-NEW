@@ -87,6 +87,7 @@
     "node_modules",
     "vendor",
     "Cargo.lock",
-    "HEAV3NS-MICRO"
+    "HEAV3NS-MICRO",
+    "HEAV3NS-PRESS"
   ]
 }

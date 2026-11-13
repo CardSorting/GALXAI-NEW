@@ -6,12 +6,9 @@ import {
   ArrowRight,
   Cpu,
   Globe,
-  Hammer,
   History,
   Layers,
-  Map as MapIcon,
   Menu,
-  MessageCircle,
   Moon,
   MousePointerClick,
   Search,
@@ -29,13 +26,12 @@ import { StartupCalloutsBand } from "@/components/landing/StartupCalloutsBand";
 import { TrustSupportBand } from "@/components/landing/TrustSupportBand";
 import { LandingTemplatesBand } from "@/components/landing/LandingTemplatesBand";
 import { LandingCapabilitiesBand } from "@/components/landing/LandingCapabilitiesBand";
-
-const SURPRISE_PROMPTS = [
-  "Design a calm, keyboard-first habit tracker with weekly streaks, gentle reflections, and a dark glass theme.",
-  "Build an interactive product launch page with live pricing toggles, customer momentum cards, and a waitlist form.",
-  "Create a founder operating cockpit with quarterly goals, hiring pipeline, and weekly investor update drafts.",
-  "Craft a personal reading & highlights library with instant search, mood tags, and shareable quote cards.",
-];
+import {
+  COMPOSER_MODES,
+  QUICK_IDEAS,
+  SURPRISE_PROMPTS,
+  TEMPLATE_CATEGORIES,
+} from "@/components/landing/landing-presets";
 import { SiteFooter } from "@/components/SiteFooter";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -74,53 +70,6 @@ export interface LandingViewProps {
     mode: ChatMode;
   }) => Promise<void>;
 }
-
-const COMPOSER_MODES: {
-  id: ChatMode;
-  label: string;
-  placeholder: string;
-  cta: string;
-  icon: typeof Hammer;
-}[] = [
-  {
-    id: "build",
-    label: "Build",
-    placeholder:
-      "What do you want to build? (e.g. Sprint Kanban board with dark mode and priority filters)…",
-    cta: "Start building",
-    icon: Hammer,
-  },
-  {
-    id: "plan",
-    label: "Plan",
-    placeholder:
-      "Describe the experience to map — GALXAI will sketch the structure and flow…",
-    cta: "Create plan",
-    icon: MapIcon,
-  },
-  {
-    id: "ask",
-    label: "Ask",
-    placeholder:
-      "Ask for ideas, UX improvements, or how to bring your concept to life…",
-    cta: "Explore ideas",
-    icon: MessageCircle,
-  },
-];
-
-const QUICK_IDEAS = [
-  "Sprint Kanban board with priority filters",
-  "Executive customer pulse & momentum studio",
-  "Developer SaaS launch page with pricing",
-  "Real-time incident status & uptime tracker",
-] as const;
-
-const TEMPLATE_CATEGORIES: ("All" | InspirationCategory)[] = [
-  "All",
-  "Productivity",
-  "Analytics",
-  "Marketing",
-];
 
 export function LandingView({
   apps,
@@ -451,7 +400,7 @@ export function LandingView({
                   <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
                   Live
                 </span>
-                <span>Think it, describe it, see it come alive</span>
+                <span>HEAV3NS-PRESS Container · HEAV3NS-MICRO Edits</span>
                 <ArrowRight
                   className="h-3 w-3 transition-transform duration-200 group-hover:translate-x-0.5"
                   aria-hidden="true"
@@ -459,13 +408,16 @@ export function LandingView({
               </a>
 
               <h1 className="text-3xl sm:text-5xl font-semibold tracking-tight text-foreground leading-[1.12]">
-                Describe what you imagine. Watch software come alive.
+                Publish your CMS app on HEAV3NS-PRESS.
               </h1>
 
               <p className="mx-auto max-w-2xl text-sm sm:text-base text-muted-foreground leading-relaxed">
-                From a single sentence to a living, interactive product. GALXAI
-                understands your intent, crafts the experience in real time, and
-                lets you shape every detail with a click.
+                One focused container for maintainable CMS publishing.{" "}
+                <strong className="font-medium text-foreground">HEAV3NS-PRESS</strong>{" "}
+                runs your immutable publishing core while{" "}
+                <strong className="font-medium text-foreground">HEAV3NS-MICRO</strong>{" "}
+                publishes page updates and customizations in modern{" "}
+                <strong className="font-medium text-foreground">React &amp; TypeScript</strong>.
               </p>
 
               {/* Replit-style Multi-Line Prompt Composer */}

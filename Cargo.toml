@@ -21,6 +21,7 @@ async-stream = "0.3"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 heav3ns-micro = { path = "HEAV3NS-MICRO" }
+heav3ns-press = { path = "HEAV3NS-PRESS" }
 
 [dev-dependencies]
 http-body-util = "0.1"

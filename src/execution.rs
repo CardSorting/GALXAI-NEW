@@ -11,8 +11,8 @@ use crate::core::joyride::{
     SingleFlightCoordinator, TokenCompressionService,
 };
 use crate::domain::{
-    ExecutionRun, FabricError, InfrastructureEfficiencyMetrics, NormalizedResult, ProviderKind,
-    RunEvent, RunStatus, RunSubmissionRequest, RunSubmissionResponse,
+    ExecutionRun, FabricError, ICmsBridge, InfrastructureEfficiencyMetrics, NormalizedResult,
+    ProviderKind, RunEvent, RunStatus, RunSubmissionRequest, RunSubmissionResponse,
 };
 use crate::federation::{FederationRouter, ShardRegistry};
 use crate::infrastructure::{CloudflareQueueClient, RedisBus};
@@ -340,6 +340,7 @@ pub struct HeavensFabric {
     pub joyride: Arc<JoyRideEngine>,
     pub efficiency_metrics: SharedState<InfrastructureEfficiencyMetrics>,
     pub single_flight: Arc<SingleFlightCoordinator>,
+    pub cms_bridge: Arc<dyn ICmsBridge>,
 }
 
 impl HeavensFabric {
@@ -355,6 +356,7 @@ impl HeavensFabric {
         joyride: Arc<JoyRideEngine>,
         efficiency_metrics: SharedState<InfrastructureEfficiencyMetrics>,
         single_flight: Arc<SingleFlightCoordinator>,
+        cms_bridge: Arc<dyn ICmsBridge>,
     ) -> Self {
         Self {
             ledger,
@@ -367,6 +369,7 @@ impl HeavensFabric {
             joyride,
             efficiency_metrics,
             single_flight,
+            cms_bridge,
         }
     }
 

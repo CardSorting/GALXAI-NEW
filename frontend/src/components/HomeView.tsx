@@ -64,17 +64,17 @@ const MODES: {
   {
     id: "build",
     label: "Build",
-    hint: "Generates code and updates your live preview",
+    hint: "Publishes HEAV3NS-MICRO page updates in React + TypeScript",
     placeholder:
-      "Ask GALXAI to build a web app — e.g. a Kanban board, analytics dashboard, or habit tracker...",
+      "Describe the CMS app to publish on HEAV3NS-PRESS — e.g. editorial journal, docs portal, or brand CMS...",
     icon: Hammer,
   },
   {
     id: "plan",
     label: "Plan",
-    hint: "Designs architecture and steps before writing code",
+    hint: "Designs CMS pages and HEAV3NS-MICRO overlays without touching core",
     placeholder:
-      "Describe the app you want to plan — GALXAI will outline components, state, and routing...",
+      "Describe the CMS pages to plan — GALXAI will outline routes, React + TypeScript state, and HEAV3NS-MICRO overlays...",
     icon: Map,
   },
   {
@@ -82,16 +82,17 @@ const MODES: {
     label: "Ask",
     hint: "Answers questions without modifying any files",
     placeholder:
-      "Ask about federated routing, shard selection, or app architecture...",
+      "Ask about HEAV3NS-PRESS publishing, HEAV3NS-MICRO customizations, or federated routing...",
     icon: MessageCircle,
   },
 ];
 
 const CATEGORIES: ("All" | InspirationCategory)[] = [
   "All",
-  "Productivity",
-  "Analytics",
-  "Marketing",
+  "Editorial",
+  "Docs",
+  "Brand",
+  "Knowledge",
 ];
 
 export function HomeView({
@@ -192,8 +193,11 @@ export function HomeView({
             What do you want to build?
           </h1>
           <p className="text-sm text-muted-foreground max-w-xl mx-auto">
-            Describe your idea in plain language. GALXAI generates the code,
-            previews it live, and routes inference across your federated shards.
+            Describe your CMS app. GALXAI locks the{" "}
+            <strong className="font-medium text-foreground">HEAV3NS-PRESS</strong>{" "}
+            core runtime, publishes page edits via{" "}
+            <strong className="font-medium text-foreground">HEAV3NS-MICRO</strong>,
+            and renders your client in modern React &amp; TypeScript.
           </p>
         </div>
 

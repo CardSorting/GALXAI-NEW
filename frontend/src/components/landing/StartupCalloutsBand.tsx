@@ -9,17 +9,17 @@ interface StartupCalloutsBandProps {
 }
 
 const OLD_WAY = [
-  "Re-explaining your vision and brand style on every prompt",
-  "Regenerating an entire screen just to adjust one button",
-  "Staring at static mockups that never quite feel alive",
-  "Wrestling with setup before testing a single real idea",
+  "Generic 'build any app' generators that sprawl into unmaintainable spaghetti",
+  "Editing core CMS runtime files just to publish a page or theme tweak",
+  "Fragile plugin ecosystems and SQL migrations that break over time",
+  "Unpredictable client scripts without TypeScript contracts",
 ] as const;
 
 const GALXAI_WAY = [
-  "Remembers your taste, files, and visual references automatically",
-  "Click any element in the live preview to refine it in place",
-  "Interactive software materializes in seconds, ready to explore",
-  "Publish to a live, shareable link the moment it feels right",
+  "Single-task container focused exclusively on HEAV3NS-PRESS CMS publishing",
+  "HEAV3NS-MICRO publishes page edits & customizations with core runtime locked",
+  "Modern React + TypeScript client side with typed pages and state",
+  "One-click publish to HEAV3NS-PRESS with instant milestone rollback",
 ] as const;
 
 const BUILT_FOR_CARDS = [

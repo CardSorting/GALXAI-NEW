@@ -1,8 +1,12 @@
 // [LAYER: UI]
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useToast } from "@/components/ui/Toast";
-import { deriveAppName, generateAppFromPrompt } from "@/lib/app-builder";
+import {
+  deriveAppName,
+  extractMicroPagesFromFiles,
+  generateAppFromPrompt,
+} from "@/lib/app-builder";
 import { GalxaiClient } from "@/lib/galxai-client";
 import {
   parseLegacyHashToPath,
@@ -26,68 +30,18 @@ import type {
   WorkloadPool,
 } from "@/types/galxai";
 
-const SETTINGS_KEY = "galxai_frontend_settings";
-const APPS_KEY = "galxai_frontend_apps";
-const ACTIVE_APP_KEY = "galxai_frontend_active_app";
-const SIDEBAR_KEY = "galxai_frontend_sidebar_collapsed";
+import {
+  ACTIVE_APP_KEY,
+  APPS_KEY,
+  DEFAULT_SETTINGS,
+  loadInitialActiveAppId,
+  loadInitialApps,
+  loadInitialSettings,
+  SETTINGS_KEY,
+  SIDEBAR_KEY,
+} from "@/lib/workspace-storage";
 
-export const DEFAULT_SETTINGS: AppSettings = {
-  apiBaseUrl: "",
-  bearerToken: "tok_tenant_a_secret",
-  tenantId: "tenant_A",
-  connectionMode: "auto",
-  theme: "light",
-};
-
-function loadInitialSettings(): AppSettings {
-  try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-  } catch {
-    // ignore storage errors
-  }
-  return DEFAULT_SETTINGS;
-}
-
-function loadInitialApps(): BuilderApp[] {
-  try {
-    const raw = localStorage.getItem(APPS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return (parsed as BuilderApp[]).map((app) => {
-          if (app.status !== "Streaming" && app.status !== "Queued") return app;
-          return {
-            ...app,
-            status: "Failed",
-            messages: app.messages.map((m) =>
-              m.status === "Streaming" || m.status === "Queued"
-                ? {
-                    ...m,
-                    status: "Failed",
-                    content:
-                      m.content ||
-                      "Run interrupted by page reload. Click Retry to run again.",
-                  }
-                : m,
-            ),
-          };
-        });
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return [];
-}
-
-function loadInitialActiveAppId(): string | null {
-  try {
-    return localStorage.getItem(ACTIVE_APP_KEY);
-  } catch {
-    return null;
-  }
-}
+export { DEFAULT_SETTINGS };
 
 export function useGalxaiWorkspace() {
   const { toast } = useToast();
@@ -459,6 +413,31 @@ export function useGalxaiWorkspace() {
                 };
               }),
             );
+
+            if (generated) {
+              const pages = extractMicroPagesFromFiles(generated.files);
+              if (params.nextVersion === 1) {
+                void client
+                  .createCmsApp({
+                    app_id: params.appId,
+                    name: generated.appName,
+                    description: params.prompt,
+                    model: params.model,
+                    pool_id: params.poolId,
+                    files: generated.files,
+                    pages,
+                  })
+                  .catch(() => undefined);
+              } else {
+                void client
+                  .applyMicroUpdate(params.appId, {
+                    summary: params.prompt,
+                    files: generated.files,
+                    pages,
+                  })
+                  .catch(() => undefined);
+              }
+            }
           },
           onError: failTurn,
         },
@@ -597,19 +576,52 @@ export function useGalxaiWorkspace() {
     );
   };
 
+  const microSyncTimersRef = useRef<Record<string, number>>({});
+
   const handleUpdateFile = (appId: string, path: string, content: string) => {
+    const now = new Date().toISOString();
+    const targetApp = apps.find((a) => a.id === appId);
+    const nextFilesSnapshot = targetApp
+      ? targetApp.files.map((f) =>
+          f.path === path && !f.readOnly ? { ...f, content } : f,
+        )
+      : null;
+
     setApps((prev) =>
-      prev.map((a) =>
-        a.id === appId
-          ? {
-              ...a,
-              files: a.files.map((f) =>
-                f.path === path ? { ...f, content } : f,
-              ),
-            }
-          : a,
-      ),
+      prev.map((a) => {
+        if (a.id !== appId) return a;
+        const nextFiles = a.files.map((f) =>
+          f.path === path && !f.readOnly ? { ...f, content } : f,
+        );
+        return {
+          ...a,
+          updated_at: now,
+          files: nextFiles,
+          versions: a.versions.map((v) =>
+            v.version === a.activeVersion ? { ...v, files: nextFiles } : v,
+          ),
+        };
+      }),
     );
+
+    if (
+      nextFilesSnapshot &&
+      (path === "src/micro/pages.ts" || path === "src/styles.css" || path === "src/App.tsx")
+    ) {
+      const existingTimer = microSyncTimersRef.current[appId];
+      if (existingTimer) window.clearTimeout(existingTimer);
+      microSyncTimersRef.current[appId] = window.setTimeout(() => {
+        void client
+          .applyMicroUpdate(appId, {
+            summary: `HEAV3NS-MICRO Studio edit (${path})`,
+            files: nextFilesSnapshot,
+            pages: extractMicroPagesFromFiles(nextFilesSnapshot),
+          })
+          .catch(() => {
+            // Live backend sync is best-effort for offline/local-simulation workspaces
+          });
+      }, 450);
+    }
   };
 
   const handleToggleBookmarkVersion = (appId: string, version: number) => {
@@ -638,6 +650,7 @@ export function useGalxaiWorkspace() {
   };
 
   const handlePublishApp = (appId: string, published: PublishedState) => {
+    const targetApp = apps.find((a) => a.id === appId);
     setApps((prev) =>
       prev.map((a) =>
         a.id === appId
@@ -645,6 +658,33 @@ export function useGalxaiWorkspace() {
           : a,
       ),
     );
+    void client
+      .publishCmsApp(appId, {
+        slug: published.slug,
+        visibility: published.visibility,
+        custom_domain: published.customDomain,
+      })
+      .catch(async () => {
+        if (!targetApp) return;
+        await client
+          .createCmsApp({
+            app_id: targetApp.id,
+            name: targetApp.name,
+            description: targetApp.description,
+            model: targetApp.model,
+            pool_id: targetApp.pool_id,
+            files: targetApp.files,
+            pages: extractMicroPagesFromFiles(targetApp.files),
+          })
+          .catch(() => undefined);
+        await client
+          .publishCmsApp(appId, {
+            slug: published.slug,
+            visibility: published.visibility,
+            custom_domain: published.customDomain,
+          })
+          .catch(() => undefined);
+      });
   };
 
   const handleUnpublishApp = (appId: string) => {
@@ -655,6 +695,7 @@ export function useGalxaiWorkspace() {
           : a,
       ),
     );
+    void client.unpublishCmsApp(appId).catch(() => undefined);
   };
 
   const handleRenameApp = (appId: string, name: string) => {
@@ -677,6 +718,7 @@ export function useGalxaiWorkspace() {
       }
     }
     if (target) {
+      void client.deleteCmsApp(appId).catch(() => undefined);
       toast({ title: `Deleted "${target.name}"`, tone: "info" });
     }
   };

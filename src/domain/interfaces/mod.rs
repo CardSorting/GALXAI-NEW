@@ -5,6 +5,9 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::domain::cms::{
+    CmsAppRecord, CmsSyndicationFeed, CreateCmsAppRequest, MicroUpdateRequest, PublishCmsRequest,
+};
 use crate::domain::types::{
     EncryptedCredential, ExecutionRun, FabricError, ProviderKind, ResultManifest, Shard,
     WorkloadPool,
@@ -103,4 +106,51 @@ impl IShard for Shard {
     fn has_capacity(&self) -> bool {
         Shard::has_capacity(self)
     }
+}
+
+/// Formal contract for the multi-tenant HEAV3NS-PRESS + HEAV3NS-MICRO CMS bridge.
+pub trait ICmsBridge: Send + Sync {
+    fn create_app(
+        &self,
+        tenant_id: &str,
+        req: CreateCmsAppRequest,
+    ) -> Result<CmsAppRecord, FabricError>;
+
+    fn get_app(&self, tenant_id: &str, app_id: &str) -> Result<CmsAppRecord, FabricError>;
+
+    fn list_apps(&self, tenant_id: &str) -> Vec<CmsAppRecord>;
+
+    fn apply_micro_update(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        req: MicroUpdateRequest,
+    ) -> Result<CmsAppRecord, FabricError>;
+
+    fn publish_to_press(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        req: PublishCmsRequest,
+    ) -> Result<CmsAppRecord, FabricError>;
+
+    fn unpublish_from_press(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+    ) -> Result<CmsAppRecord, FabricError>;
+
+    fn delete_app(&self, tenant_id: &str, app_id: &str) -> Result<(), FabricError>;
+
+    fn get_published_by_slug(
+        &self,
+        slug: &str,
+        viewer_tenant_id: Option<&str>,
+    ) -> Result<CmsAppRecord, FabricError>;
+
+    fn get_syndication_feed(
+        &self,
+        slug: &str,
+        viewer_tenant_id: Option<&str>,
+    ) -> Result<CmsSyndicationFeed, FabricError>;
 }

@@ -1,6 +1,6 @@
 // [LAYER: UI]
 import { useEffect, useState } from "react";
-import { Check, Copy, ExternalLink, Globe, Lock, Users } from "lucide-react";
+import { Check, Copy, ExternalLink, Globe, Lock, ShieldCheck, Sparkles, Users } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { cn, formatRelativeTime } from "@/lib/utils";
@@ -64,6 +64,9 @@ export function PublishDialog({
   const handlePublish = () => {
     onPublish({
       isPublished: true,
+      publishTarget: "heav3ns-press",
+      microEngine: "heav3ns-micro",
+      microRevision: (app.published?.microRevision ?? 0) + 1,
       slug: slug.trim() || defaultSlug,
       visibility,
       customDomain: customDomain.trim() || undefined,
@@ -75,10 +78,32 @@ export function PublishDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      title={app.published?.isPublished ? "Published App" : "Publish App"}
-      description="Deploy your current build snapshot with instant URL routing and access controls."
+      title={
+        app.published?.isPublished
+          ? "Published on HEAV3NS-PRESS"
+          : "Publish to HEAV3NS-PRESS"
+      }
+      description="HEAV3NS-PRESS is the sole publishable CMS container. HEAV3NS-MICRO publishes page edits and React + TypeScript customizations without altering the core runtime."
     >
       <div className="space-y-4">
+        <div className="rounded-xl border border-primary/25 bg-primary/[0.06] p-3 text-xs space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+              Publish Target: HEAV3NS-PRESS
+            </span>
+            <span className="rounded-full bg-primary/15 px-2 py-0.5 font-mono text-[10px] font-medium text-primary">
+              Only Publishable Runtime
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <Sparkles className="h-3 w-3 text-emerald-500 shrink-0" />
+            <span>
+              <strong>HEAV3NS-MICRO</strong> publishes page updates &amp; React/TS customizations
+              {app.published?.microRevision ? ` (rev ${app.published.microRevision})` : ""} with core runtime locked.
+            </span>
+          </div>
+        </div>
         {app.published?.isPublished && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">
             <div className="min-w-0">
@@ -190,7 +215,9 @@ export function PublishDialog({
               Close
             </Button>
             <Button variant="primary" size="sm" onClick={handlePublish}>
-              {app.published?.isPublished ? "Update Deployment" : "Publish Live"}
+              {app.published?.isPublished
+                ? "Publish HEAV3NS-MICRO Update"
+                : "Publish to HEAV3NS-PRESS"}
             </Button>
           </div>
         </div>

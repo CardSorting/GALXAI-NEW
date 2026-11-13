@@ -1,6 +1,6 @@
 // [LAYER: UI]
 import { useRef, useState } from "react";
-import { Check, Copy, Download, FileCode2, WrapText } from "lucide-react";
+import { Check, Copy, Download, FileCode2, Lock, WrapText } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AppFile } from "@/types/galxai";
 
@@ -80,6 +80,7 @@ export function CodeEditorPane({
             >
               <FileCode2 className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{f.path}</span>
+              {f.readOnly && <Lock className="h-3 w-3 shrink-0 text-amber-500" />}
             </button>
           ))}
         </div>
@@ -96,6 +97,12 @@ export function CodeEditorPane({
               <span className="hidden sm:inline rounded bg-muted px-1.5 py-0.2 font-mono text-[10px] text-muted-foreground shrink-0">
                 {lineCount} lines
               </span>
+              {activeFile.readOnly && (
+                <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 dark:text-amber-300 shrink-0">
+                  <Lock className="h-2.5 w-2.5" />
+                  HEAV3NS-PRESS Core (Locked)
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
@@ -170,7 +177,12 @@ export function CodeEditorPane({
             )}
             <textarea
               value={activeFile.content}
-              onChange={(e) => onUpdateFile(activeFile.path, e.target.value)}
+              readOnly={Boolean(activeFile.readOnly)}
+              onChange={(e) => {
+                if (!activeFile.readOnly) {
+                  onUpdateFile(activeFile.path, e.target.value);
+                }
+              }}
               onScroll={(e) => {
                 if (gutterRef.current) {
                   gutterRef.current.scrollTop = e.currentTarget.scrollTop;

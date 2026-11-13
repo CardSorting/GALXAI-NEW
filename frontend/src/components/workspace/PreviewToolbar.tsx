@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Eye,
   GitBranch,
+  LayoutTemplate,
   Maximize2,
   Minimize2,
   Monitor,
@@ -17,7 +18,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { AppVersion } from "@/types/galxai";
 
-export type WorkbenchTab = "preview" | "code" | "trace";
+export type WorkbenchTab = "preview" | "cms" | "code" | "trace";
 export type ViewportSize = "desktop" | "tablet" | "mobile";
 
 interface PreviewToolbarProps {
@@ -61,6 +62,7 @@ export function PreviewToolbar({
         {(
           [
             { id: "preview", label: "Preview", icon: Eye },
+            { id: "cms", label: "CMS", icon: LayoutTemplate },
             { id: "code", label: "Code", icon: Code2 },
             { id: "trace", label: "Trace", icon: GitBranch },
           ] as const

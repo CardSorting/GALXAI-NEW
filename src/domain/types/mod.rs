@@ -1,6 +1,7 @@
 // [LAYER: DOMAIN]
 //! Pure Domain Value Types, Aggregates, DTOs, and Error models.
 
+pub use crate::domain::cms::*;
 pub use crate::domain::errors::*;
 pub use crate::domain::identity::*;
 pub use crate::domain::pool::*;

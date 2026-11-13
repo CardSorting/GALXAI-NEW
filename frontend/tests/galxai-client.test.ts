@@ -231,3 +231,36 @@ test("GalxaiClient live mode consumes SSE events, result, and manifest over HTTP
     server.close();
   }
 });
+
+test("GalxaiClient simulation isolates multi-tenant CMS apps and publishes to HEAV3NS-PRESS", async () => {
+  const clientA = new GalxaiClient({ ...SIM_SETTINGS, tenantId: "tenant_A" });
+  const clientB = new GalxaiClient({ ...SIM_SETTINGS, tenantId: "tenant_B" });
+
+  const created = await clientA.createCmsApp({
+    app_id: "cms_alpha",
+    name: "Alpha Press",
+    description: "Tenant A CMS",
+    model: "claude-3-7-sonnet",
+    files: [{ path: "src/App.tsx", language: "tsx", content: "export function App() { return null; }" }],
+    pages: [{ slug: "home", title: "Home", badge: "Live", summary: "Welcome", body: ["Hello"] }],
+  });
+  assert.equal(created.tenant_id, "tenant_A");
+  assert.equal(created.micro_revision, 1);
+
+  const updated = await clientA.applyMicroUpdate("cms_alpha", { summary: "Updated via MICRO" });
+  assert.equal(updated.micro_revision, 2);
+
+  const published = await clientA.publishCmsApp("cms_alpha", {
+    slug: "alpha-press",
+    visibility: "public",
+  });
+  assert.equal(published.published?.publish_target, "heav3ns-press");
+  assert.equal(published.published?.bundle_cas_hash.length, 64);
+
+  const listA = await clientA.listCmsApps();
+  const listB = await clientB.listCmsApps();
+  assert.ok(listA.some((a) => a.app_id === "cms_alpha"));
+  assert.equal(listB.some((a) => a.app_id === "cms_alpha"), false);
+
+  await clientA.deleteCmsApp("cms_alpha");
+});

@@ -1,7 +1,7 @@
 // [LAYER: UI]
 import type { Capability } from "@/types/galxai";
 
-export type InspirationCategory = "Productivity" | "Analytics" | "Marketing";
+export type InspirationCategory = "Editorial" | "Docs" | "Brand" | "Knowledge";
 
 export interface InspirationPrompt {
   id: string;
@@ -16,47 +16,51 @@ export interface InspirationPrompt {
 
 export const INSPIRATION_PROMPTS: InspirationPrompt[] = [
   {
-    id: "kanban-board",
-    label: "Kanban sprint board",
-    category: "Productivity",
-    summary: "Drag-free columns, quick task entry, and click-to-advance workflow",
+    id: "editorial-journal",
+    label: "Editorial journal & essay CMS",
+    category: "Editorial",
+    summary:
+      "HEAV3NS-PRESS CAS/WAL publishing core with HEAV3NS-MICRO live page edits and a React + TypeScript reader client",
     prompt:
-      "Build a clean Kanban sprint board with Todo, In Progress, and Done columns, click-to-advance task cards, and an inline add-task form.",
+      "Publish an editorial journal CMS on HEAV3NS-PRESS with long-form essay pages, category filtering, and HEAV3NS-MICRO theme customization in React + TypeScript.",
     model: "claude-3-7-sonnet",
     poolId: "pool_reasoning",
     capabilities: ["Reasoning", "ToolsAndCode"],
   },
   {
-    id: "analytics-dashboard",
-    label: "Inference analytics dashboard",
-    category: "Analytics",
-    summary: "Timeframe switcher, KPI cards, and hourly throughput chart",
+    id: "docs-portal",
+    label: "Developer docs & changelog CMS",
+    category: "Docs",
+    summary:
+      "Versioned documentation pages, instant search, and HEAV3NS-MICRO page updates without touching HEAV3NS-PRESS core",
     prompt:
-      "Build an inference analytics dashboard with 24h/7d/30d timeframe switching, KPI cards, and an interactive hourly throughput bar chart.",
+      "Build a developer docs and changelog CMS for HEAV3NS-PRESS with sidebar page navigation, live search, and HEAV3NS-MICRO release page updates.",
     model: "gpt-4o",
     poolId: "pool_reasoning",
     capabilities: ["Reasoning", "Streaming"],
   },
   {
-    id: "habit-tracker",
-    label: "Daily focus & habit tracker",
-    category: "Productivity",
-    summary: "Completion ring, streak counters, and custom habit creation",
+    id: "brand-cms",
+    label: "Product launch & marketing CMS",
+    category: "Brand",
+    summary:
+      "Multi-page product story, pricing & FAQ sections managed by HEAV3NS-MICRO over an immutable HEAV3NS-PRESS runtime",
     prompt:
-      "Create a calm daily habit tracker with completion percentage, streak counters, and an input to add new daily habits.",
-    model: "gemini-2.5-pro",
-    poolId: "pool_fast",
-    capabilities: ["LowLatency", "Streaming"],
-  },
-  {
-    id: "saas-landing",
-    label: "SaaS landing & pricing page",
-    category: "Marketing",
-    summary: "Hero section with interactive Monthly/Annual pricing toggle",
-    prompt:
-      "Design a crisp SaaS landing page for a federated AI cloud with a hero section and an interactive Monthly/Annual pricing toggle.",
+      "Create a product launch CMS on HEAV3NS-PRESS with editable Home, Features, and Pricing pages customized through HEAV3NS-MICRO in React + TypeScript.",
     model: "gpt-4o",
     poolId: "pool_reasoning",
     capabilities: ["Reasoning", "ToolsAndCode"],
+  },
+  {
+    id: "digital-garden",
+    label: "Research notes & knowledge CMS",
+    category: "Knowledge",
+    summary:
+      "Tagged research notes, Atom/RSS syndication metadata, and HEAV3NS-MICRO layout overlays in React + TypeScript",
+    prompt:
+      "Launch a research notes and knowledge base CMS on HEAV3NS-PRESS with topic tags, reading time, and HEAV3NS-MICRO page customization.",
+    model: "gemini-2.5-pro",
+    poolId: "pool_fast",
+    capabilities: ["LowLatency", "Streaming"],
   },
 ];

@@ -87,14 +87,13 @@ export function BuilderChatPane({
 
   const followUpChips = useMemo(() => {
     const combined = app.files.map((f) => f.content).join("\n");
-    const hasDark =
-      combined.includes("data-theme") || combined.includes("dark-mode");
+    const isDark = combined.includes('"surface": "dark"');
     const chips: string[] = [];
-    if (!hasDark) chips.push("Add dark mode");
+    if (!isDark) chips.push("Switch to dark mode");
     chips.push(
+      "Add a Pricing page",
       "Switch accent to emerald",
-      "Add CSV export button",
-      "Improve mobile spacing",
+      "Switch to editorial serif",
     );
     return chips.slice(0, 4);
   }, [app.files]);

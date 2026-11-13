@@ -12,54 +12,54 @@ import { RevealOnScroll } from "@/components/landing/RevealOnScroll";
 const WORKFLOW_STEPS = [
   {
     step: "01",
-    title: "Share a thought or reference",
-    desc: "Start with a single sentence, drop in notes or an image, and tell GALXAI the feel you want.",
-    tag: "Spark",
+    title: "Scaffold on HEAV3NS-PRESS",
+    desc: "Start from a prompt or CMS template. GALXAI locks press.runtime.json so the HEAV3NS-PRESS core stays immutable.",
+    tag: "Core",
   },
   {
     step: "02",
-    title: "Watch it materialize live",
-    desc: "Layout, interactions, and styling appear in real time inside an interactive preview you can use right away.",
-    tag: "Create",
+    title: "Customize with HEAV3NS-MICRO",
+    desc: "Publish page edits, new routes, and visual theme tokens into src/micro/pages.ts without touching the core runtime.",
+    tag: "Micro",
   },
   {
     step: "03",
-    title: "Shape every detail & publish",
-    desc: "Click any element on screen to refine it, save milestone snapshots, and share a live link in one click.",
-    tag: "Share",
+    title: "Ship React + TypeScript",
+    desc: "Preview your typed React client live, save milestone snapshots, and publish directly to HEAV3NS-PRESS.",
+    tag: "Publish",
   },
 ] as const;
 
 const CAPABILITIES = [
   {
     icon: Sparkles,
-    title: "Instant Live Creation",
-    desc: "Go from a rough idea to a responsive, interactive web app in seconds without setup friction.",
+    title: "Single-Task CMS Container",
+    desc: "Focused exclusively on maintainable CMS publishing with HEAV3NS-PRESS as the sole publishable target.",
   },
   {
     icon: MousePointerClick,
-    title: "Click-to-Shape Visual Edit",
-    desc: "Point at any button, card, or section in the live preview and describe how you want it to change.",
-  },
-  {
-    icon: BookOpen,
-    title: "Remembers Your Vision",
-    desc: "Keep your brand voice, design taste, and reference files in context across every iteration.",
-  },
-  {
-    icon: Layers,
-    title: "Milestone History",
-    desc: "Explore boldly—every step is saved so you can bookmark favorites and restore any version safely.",
+    title: "HEAV3NS-MICRO Live Edits",
+    desc: "Click any element or describe a page update—HEAV3NS-MICRO applies changes without mutating core runtime files.",
   },
   {
     icon: Code2,
-    title: "Clean, Editable Code",
-    desc: "Pop open the full source code anytime to inspect, tweak, or export what intelligence built for you.",
+    title: "Modern React + TypeScript",
+    desc: "Client-side CMS pages are clean, typed React 19 + TypeScript components you can inspect and customize anytime.",
+  },
+  {
+    icon: Layers,
+    title: "Immutable Core Protection",
+    desc: "press.runtime.json is locked read-only in the editor so updates never destabilize CAS, WAL, or syndication.",
+  },
+  {
+    icon: BookOpen,
+    title: "Remembers Your Brand",
+    desc: "Keep your editorial voice, design tokens, and reference files in Project Knowledge across every HEAV3NS-MICRO update.",
   },
   {
     icon: Globe,
-    title: "One-Click Live Sharing",
-    desc: "Publish your creation to a shareable link with custom visibility whenever you are ready.",
+    title: "One-Click HEAV3NS-PRESS Publish",
+    desc: "Deploy your React + TypeScript CMS snapshot to HEAV3NS-PRESS with visibility controls and revision tracking.",
   },
 ] as const;
 

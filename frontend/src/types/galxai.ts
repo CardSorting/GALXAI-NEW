@@ -177,6 +177,8 @@ export interface AppFile {
   path: string;
   content: string;
   language: "html" | "css" | "tsx" | "json";
+  readOnly?: boolean;
+  layer?: "press-core" | "micro-overlay" | "react-client";
 }
 
 export interface FileAction {
@@ -204,6 +206,9 @@ export interface PromptAttachment {
 
 export interface PublishedState {
   isPublished: boolean;
+  publishTarget: "heav3ns-press";
+  microEngine: "heav3ns-micro";
+  microRevision?: number;
   slug: string;
   visibility: "public" | "workspace" | "private";
   customDomain?: string;
@@ -285,6 +290,70 @@ export type NavSection =
   | "settings";
 
 export type ConnectionMode = "auto" | "live" | "simulation";
+
+export type CmsSectionBlock =
+  | {
+      id: string;
+      type: "stats";
+      heading: string;
+      items: { label: string; value: string }[];
+    }
+  | {
+      id: string;
+      type: "cards";
+      heading: string;
+      items: { title: string; tag: string; description: string }[];
+    }
+  | {
+      id: string;
+      type: "faq";
+      heading: string;
+      items: { question: string; answer: string }[];
+    }
+  | {
+      id: string;
+      type: "cta";
+      heading: string;
+      subtext: string;
+      buttonLabel: string;
+    };
+
+export interface CmsPageOverlay {
+  slug: string;
+  title: string;
+  badge: string;
+  summary: string;
+  body: string[];
+  sections?: CmsSectionBlock[];
+  version?: number;
+  sha256_hash?: string;
+  updated_at?: string | null;
+}
+
+export interface CmsAppRecord {
+  app_id: string;
+  tenant_id: string;
+  name: string;
+  description: string;
+  model: string;
+  pool_id?: string | null;
+  files: AppFile[];
+  pages: CmsPageOverlay[];
+  micro_revision: number;
+  published?: {
+    is_published: boolean;
+    publish_target: "heav3ns-press";
+    micro_engine: string;
+    micro_revision: number;
+    slug: string;
+    visibility: "public" | "workspace" | "private";
+    custom_domain?: string | null;
+    bundle_cas_hash: string;
+    published_at: string;
+  } | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface AppSettings {
   apiBaseUrl: string;

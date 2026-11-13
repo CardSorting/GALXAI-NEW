@@ -50,17 +50,15 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .route("/v1/cache/invalidate", post(invalidate_cache_handler))
         .route("/v1/cache/explain/:key", get(explain_cache_key_handler))
         .route("/v1/compress", post(compress_payload_handler))
-        .route("/v1/cas", post(post_cas_blob_handler))
-        .route(
-            "/v1/cas/:hash",
-            get(get_cas_blob_handler)
-                .delete(delete_cas_blob_handler)
-                .head(head_cas_blob_handler),
-        )
+        .merge(crate::ui::cas_router())
+        .merge(crate::ui::cms_router())
         .with_state(fabric)
 }
 
-fn extract_tenant(headers: &HeaderMap, fabric: &HeavensFabric) -> Result<String, FabricError> {
+pub(crate) fn extract_tenant(
+    headers: &HeaderMap,
+    fabric: &HeavensFabric,
+) -> Result<String, FabricError> {
     let auth = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -72,7 +70,7 @@ fn extract_tenant(headers: &HeaderMap, fabric: &HeavensFabric) -> Result<String,
     fabric.ledger.authenticate_token(token.trim())
 }
 
-fn map_error(err: FabricError) -> Response {
+pub(crate) fn map_error(err: FabricError) -> Response {
     let (status, code) = match &err {
         FabricError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
         FabricError::CrossTenantAccess { .. } => (StatusCode::FORBIDDEN, "cross_tenant_forbidden"),
@@ -646,193 +644,4 @@ async fn compress_payload_handler(
         })),
     )
         .into_response()
-}
-
-fn is_valid_sha256_hex(h: &str) -> bool {
-    h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-/// Parses and validates incoming CAS content integrity headers (x-content-sha256, x-sha256, digest).
-/// Enforces case-insensitivity, RFC 3230 token parsing, quoted digest support, and rejects
-/// conflicting digest values with BadRequest.
-fn parse_cas_expected_digest(headers: &HeaderMap) -> Result<Option<String>, FabricError> {
-    let mut candidate: Option<String> = None;
-
-    let mut record_digest = |val: &str, header_name: &str| -> Result<(), FabricError> {
-        let trimmed = val.trim().trim_matches('"');
-        if !is_valid_sha256_hex(trimmed) {
-            return Err(FabricError::BadRequest(format!(
-                "invalid sha256 checksum format in integrity header {header_name}: {trimmed}"
-            )));
-        }
-        let normalized = trimmed.to_ascii_lowercase();
-        if let Some(ref existing) = candidate {
-            if existing != &normalized {
-                return Err(FabricError::BadRequest(format!(
-                    "conflicting CAS digest headers: '{existing}' vs '{normalized}'"
-                )));
-            }
-        } else {
-            candidate = Some(normalized);
-        }
-        Ok(())
-    };
-
-    for val in headers.get_all("x-content-sha256") {
-        if let Ok(s) = val.to_str() {
-            record_digest(s, "x-content-sha256")?;
-        }
-    }
-
-    for val in headers.get_all("x-sha256") {
-        if let Ok(s) = val.to_str() {
-            record_digest(s, "x-sha256")?;
-        }
-    }
-
-    for val in headers.get_all("digest") {
-        if let Ok(s) = val.to_str() {
-            for part in s.split(',') {
-                let part = part.trim();
-                let lower = part.to_ascii_lowercase();
-                if let Some(rest) = lower.strip_prefix("sha-256=") {
-                    let hash_part = &part[part.len() - rest.len()..];
-                    record_digest(hash_part, "digest")?;
-                }
-            }
-        }
-    }
-
-    Ok(candidate)
-}
-
-async fn get_cas_blob_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Path(hash): Path<String>,
-) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
-        Err(e) => return map_error(e),
-    };
-
-    if !is_valid_sha256_hex(&hash) {
-        return map_error(FabricError::BadRequest(format!(
-            "invalid CAS SHA-256 hash format: {hash}"
-        )));
-    }
-
-    match fabric.r2.get_cas_blob(&tenant_id, &hash) {
-        Ok(bytes) => (
-            StatusCode::OK,
-            [
-                ("content-type", "application/octet-stream"),
-                ("x-content-sha256", hash.to_ascii_lowercase().as_str()),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Err(e) => map_error(e),
-    }
-}
-
-async fn post_cas_blob_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
-        Err(e) => return map_error(e),
-    };
-
-    let expected_checksum = match parse_cas_expected_digest(&headers) {
-        Ok(c) => c,
-        Err(e) => return map_error(e),
-    };
-
-    // Calculate actual payload SHA-256 digest
-    let payload_hash = crate::crypto::sha256_hex(&body);
-
-    // Verify integrity BEFORE persisting into R2
-    if let Some(ref expected) = expected_checksum {
-        if !expected.eq_ignore_ascii_case(&payload_hash) {
-            return map_error(FabricError::BadRequest(format!(
-                "CAS payload integrity mismatch: header sha256 '{expected}' does not match payload digest '{payload_hash}'"
-            )));
-        }
-    }
-
-    let (key, hash) = fabric.r2.put_cas_blob(&tenant_id, body.to_vec());
-
-    (
-        StatusCode::CREATED,
-        Json(json!({
-            "key": key,
-            "hash": hash,
-            "bytes": body.len(),
-        })),
-    )
-        .into_response()
-}
-
-async fn delete_cas_blob_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Path(hash): Path<String>,
-) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
-        Err(e) => return map_error(e),
-    };
-
-    if !is_valid_sha256_hex(&hash) {
-        return map_error(FabricError::BadRequest(format!(
-            "invalid CAS SHA-256 hash format: {hash}"
-        )));
-    }
-
-    match fabric.r2.delete_cas_blob(&tenant_id, &hash) {
-        Ok(true) => (StatusCode::NO_CONTENT, ()).into_response(),
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "error": {
-                    "code": "not_found",
-                    "message": "CAS artifact not found",
-                }
-            })),
-        )
-            .into_response(),
-        Err(e) => map_error(e),
-    }
-}
-
-async fn head_cas_blob_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Path(hash): Path<String>,
-) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
-        Err(e) => return map_error(e),
-    };
-
-    if !is_valid_sha256_hex(&hash) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-
-    if fabric.r2.cas_blob_exists(&tenant_id, &hash) {
-        let normalized = hash.to_ascii_lowercase();
-        (
-            StatusCode::OK,
-            [
-                ("content-type", "application/octet-stream"),
-                ("x-content-sha256", normalized.as_str()),
-            ],
-        )
-            .into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
-    }
 }
