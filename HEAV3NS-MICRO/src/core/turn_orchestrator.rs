@@ -91,13 +91,23 @@ pub fn accumulate_round_usage(
         };
     } else {
         let req_str = serde_json::to_string(&req.messages).unwrap_or_default();
+        let tools_str = serde_json::to_string(&req.tools).unwrap_or_default();
         let out_str = resp.content.as_deref().unwrap_or("");
+        let tc_tokens: usize = resp
+            .tool_calls
+            .iter()
+            .map(|tc| {
+                8 + estimate_text_tokens(&tc.function.name)
+                    + estimate_text_tokens(&tc.function.arguments)
+            })
+            .sum();
         accum.prompt_tokens = accum
             .prompt_tokens
-            .saturating_add(estimate_text_tokens(&req_str));
+            .saturating_add(estimate_text_tokens(&req_str) + estimate_text_tokens(&tools_str));
         accum.completion_tokens = accum
             .completion_tokens
-            .saturating_add(estimate_text_tokens(out_str));
+            .saturating_add(estimate_text_tokens(out_str) + tc_tokens);
+        accum.is_exact = false;
     }
 }
 
@@ -119,11 +129,18 @@ impl AgentEngine {
     }
 
     pub fn receipts_snapshot(&self) -> Vec<TurnReceipt> {
-        self.turn_receipts.lock().unwrap().clone()
+        self.turn_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn latest_receipt(&self) -> Option<TurnReceipt> {
-        self.turn_receipts.lock().unwrap().last().cloned()
+        self.turn_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last()
+            .cloned()
     }
 
     pub async fn probe_ollama_default_model() -> Option<String> {
@@ -345,7 +362,7 @@ impl AgentEngine {
     ) -> Result<(Vec<FileChangeReceipt>, String), String> {
         self.cas
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .diff_between(before_snap, after_snap)
     }
 
@@ -357,7 +374,12 @@ impl AgentEngine {
     }
 
     pub fn undo_last_turn(&self, force: bool) -> Result<Value, String> {
-        let last = self.turn_receipts.lock().unwrap().pop();
+        let last = self
+            .turn_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last()
+            .cloned();
         if let Some(receipt) = last {
             if let (Some(before), Some(after)) = (&receipt.snapshot_before, &receipt.snapshot_after)
             {
@@ -365,21 +387,66 @@ impl AgentEngine {
                     let actions = self
                         .cas
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .undo_turn_changes(before, after, force)?;
-                    self.tools().cache.lock().unwrap().clear();
-                    self.tools().read_tracker.lock().unwrap().reset_stamps();
+                    self.turn_receipts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop();
+                    let journal_turn_id = receipt.turn_id.replace('-', "_");
+                    self.tools()
+                        .journal
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .discard_turn(&journal_turn_id);
+                    self.tools()
+                        .cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
+                    self.tools()
+                        .read_tracker
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .reset_stamps();
                     return Ok(json!({
                         "restoredCount": actions.len(),
                         "actions": actions,
                         "turnId": receipt.turn_id,
                     }));
+                } else {
+                    self.turn_receipts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop();
+                    return Ok(json!({
+                        "restoredCount": 0,
+                        "actions": Vec::<String>::new(),
+                        "turnId": receipt.turn_id,
+                    }));
                 }
             }
+            self.turn_receipts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop();
         }
-        let fallback = self.tools().journal.lock().unwrap().rollback_last();
-        self.tools().cache.lock().unwrap().clear();
-        self.tools().read_tracker.lock().unwrap().reset_stamps();
+        let fallback = self
+            .tools()
+            .journal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rollback_last();
+        self.tools()
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.tools()
+            .read_tracker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_stamps();
         serde_json::to_value(fallback).map_err(|e| e.to_string())
     }
 
@@ -639,6 +706,9 @@ impl AgentEngine {
             if can_failover {
                 let mut chain = ProviderChain::new(&cfg.provider, &cfg.fallback_providers);
                 while let Some(fb_entry) = chain.advance() {
+                    if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                        return Err((ProviderError::Cancelled, None));
+                    }
                     let (fb_prov_id, fb_model_override) = fb_entry
                         .split_once(':')
                         .map(|(p, m)| (p.trim(), Some(m.trim()).filter(|s| !s.is_empty())))
@@ -675,14 +745,22 @@ impl AgentEngine {
                         temperature: cfg.temperature,
                         reasoning_effort: cfg.reasoning_effort.clone(),
                     };
-                    if let Ok(resp) =
-                        ILlmProvider::complete(&fb_http, fb_req, cancel_token.clone()).await
-                    {
-                        *active_model = route.model_name;
-                        *is_fallback_model = true;
-                        *turn_route =
-                            Some((Arc::new(fb_http), route.provider_id, route.api_endpoint));
-                        return Ok(resp);
+                    match ILlmProvider::complete(&fb_http, fb_req, cancel_token.clone()).await {
+                        Ok(resp) => {
+                            *active_model = route.model_name;
+                            *is_fallback_model = true;
+                            *turn_route =
+                                Some((Arc::new(fb_http), route.provider_id, route.api_endpoint));
+                            return Ok(resp);
+                        }
+                        Err(ProviderError::Cancelled) => {
+                            return Err((ProviderError::Cancelled, None));
+                        }
+                        Err(_) => {
+                            if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                                return Err((ProviderError::Cancelled, None));
+                            }
+                        }
                     }
                 }
             }
@@ -717,20 +795,20 @@ impl AgentEngine {
         let snap_after = self
             .cas
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .capture_snapshot("post-turn", turn_num)
             .ok();
 
         let file_changes = match (&snap_before, &snap_after) {
             (Some(b), Some(a)) => {
-                let b_hash = b.rsplit('-').next().unwrap_or("");
-                let a_hash = a.rsplit('-').next().unwrap_or("");
+                let b_hash = b.split('_').nth(2).unwrap_or("");
+                let a_hash = a.split('_').nth(2).unwrap_or("");
                 if !b_hash.is_empty() && b_hash == a_hash {
                     Vec::new()
                 } else {
                     self.cas
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .diff_between(b, Some(a.as_str()))
                         .map(|(changes, _)| changes)
                         .unwrap_or_default()
@@ -745,7 +823,7 @@ impl AgentEngine {
                 let cmd = rec
                     .args
                     .as_ref()
-                    .and_then(|a| a.get("command"))
+                    .and_then(|a| a.get("command").or_else(|| a.get("CommandLine")))
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
@@ -775,7 +853,12 @@ impl AgentEngine {
             }
         }
 
-        let approvals = self.tools().turn_approvals.lock().unwrap().clone();
+        let approvals = self
+            .tools()
+            .turn_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let catalog = global_pricing_registry().snapshot_catalog();
         let billing = BillingMetering::evaluate_with_catalog(
             provider_name,
@@ -835,8 +918,12 @@ impl AgentEngine {
             claim_ceiling,
         };
 
-        let _ = self.cas.lock().unwrap().append_turn_receipt(&receipt);
-        let mut list = self.turn_receipts.lock().unwrap();
+        let _ = self
+            .cas
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .append_turn_receipt(&receipt);
+        let mut list = self.turn_receipts.lock().unwrap_or_else(|e| e.into_inner());
         if list.len() >= 128 {
             list.remove(0);
         }

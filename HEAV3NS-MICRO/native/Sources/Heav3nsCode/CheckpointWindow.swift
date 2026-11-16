@@ -50,7 +50,9 @@ final class CheckpointWindow: NSWindowController, NSWindowDelegate, NSTableViewD
         let navigation = JourneyStyle.stack([latest, previous, next, NSView(), refresh], vertical: false, spacing: 8)
         let buttons = JourneyStyle.stack([copyRevision, NSView(), flag, preview], vertical: false, spacing: 8)
         let root = JourneyStyle.stack([heading, scope, search, filters, scroll, status, navigation, details, buttons], spacing: 10)
-        panel.contentView!.addSubview(root); JourneyStyle.pin(root, to: panel.contentView!, inset: 18)
+        if let content = panel.contentView {
+            content.addSubview(root); JourneyStyle.pin(root, to: content, inset: 18)
+        }
         for view in root.arrangedSubviews { view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         scroll.setContentHuggingPriority(.init(1), for: .vertical)
     }
@@ -141,18 +143,18 @@ final class CheckpointWindow: NSWindowController, NSWindowDelegate, NSTableViewD
         switch moment { case "before": return "Before message"; case "after": return "After reply"; case "safety": return "Before restore · Safety copy"; default: return "Checkpoint" }
     }
     @objc private func toggleFlag() {
-        guard let item = selected, let id = item["id"] as? String, !busy, !pendingReload else { return }; setBusy(true)
+        guard let item = selected, let id = item["id"] as? String, !busy, !pendingReload else { return }; let ticket = generation; setBusy(true)
         request("checkpoint.flag", ["id": id, "flagged": item["flagged"] as? Bool != true]) { [weak self] result in
-            guard let self else { return }; self.setBusy(false)
+            guard let self, ticket == self.generation else { return }; self.setBusy(false)
             if self.pendingSelection != nil || self.pendingReload { self.load(); return }
             if case .failure(let error) = result { self.status.stringValue = error.localizedDescription } else { if self.filterValue == "flagged", item["flagged"] as? Bool == true { self.selectedID = nil }; self.load() }
         }
     }
     @objc private func review() {
         guard let item = selected, let id = item["id"] as? String, !busy, !pendingReload, canRestore() else { return }
-        setBusy(true); status.stringValue = "Comparing project files…"
+        let ticket = generation; setBusy(true); status.stringValue = "Comparing project files…"
         request("checkpoint.preview", ["id": id]) { [weak self] result in
-            guard let self else { return }; self.setBusy(false)
+            guard let self, ticket == self.generation else { return }; self.setBusy(false)
             if self.pendingSelection != nil || self.pendingReload { self.load(); return }
             switch result {
             case .failure(let error): self.status.stringValue = error.localizedDescription
@@ -175,9 +177,9 @@ final class CheckpointWindow: NSWindowController, NSWindowDelegate, NSTableViewD
                 self.status.stringValue = "Review the comparison before restoring."
                 alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Restore & Continue")
                 alert.beginSheetModal(for: window) { [weak self] response in
-                    guard response == .alertSecondButtonReturn, let self else { return }; self.setBusy(true); self.status.stringValue = "Restoring project files…"
+                    guard response == .alertSecondButtonReturn, let self, ticket == self.generation else { return }; self.setBusy(true); self.status.stringValue = "Restoring project files…"
                     self.restore(id, token) { [weak self] result in
-                        guard let self else { return }; self.setBusy(false)
+                        guard let self, ticket == self.generation else { return }; self.setBusy(false)
                         if case .failure(let error) = result { self.status.stringValue = error.localizedDescription } else { self.window?.close() }
                     }
                 }
@@ -189,18 +191,30 @@ final class CheckpointWindow: NSWindowController, NSWindowDelegate, NSTableViewD
     func windowShouldClose(_ sender: NSWindow) -> Bool { !busy }
     func tableViewSelectionDidChange(_ notification: Notification) { selectionChanged() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard entries.indices.contains(row) else { return nil }
         let entry = entries[row], cell = NSTableCellView()
         let title = JourneyStyle.label(entry["label"] as? String ?? "Checkpoint", weight: .medium); title.maximumNumberOfLines = 1; title.lineBreakMode = .byTruncatingTail
         let date = Date(timeIntervalSince1970: (entry["createdAt"] as? Double ?? 0) / 1000).formatted(date: .abbreviated, time: .shortened)
         let label = JourneyStyle.label("\(Self.momentTitle(entry["moment"] as? String)) · \(date)", size: 11, secondary: true)
-        let icon = NSImageView(image: NSImage(systemSymbolName: entry["flagged"] as? Bool == true ? "flag.fill" : "clock.arrow.circlepath", accessibilityDescription: entry["flagged"] as? Bool == true ? "Flagged checkpoint" : "Checkpoint")!)
+        let iconImage = NSImage(systemSymbolName: entry["flagged"] as? Bool == true ? "flag.fill" : "clock.arrow.circlepath", accessibilityDescription: entry["flagged"] as? Bool == true ? "Flagged checkpoint" : "Checkpoint") ?? NSImage()
+        let icon = NSImageView(image: iconImage)
         icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
         let text = JourneyStyle.stack([title, label], spacing: 3), content = JourneyStyle.stack([icon, text], vertical: false, spacing: 10)
         cell.addSubview(content); JourneyStyle.pin(content, to: cell, inset: 8)
         title.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true
         return cell
     }
-    func windowWillClose(_ notification: Notification) { searchTimer?.invalidate(); generation += 1; if let window { window.parent?.removeChildWindow(window) } }
+    func windowWillClose(_ notification: Notification) { searchTimer?.invalidate(); generation += 1; busy = false; loading = false; pendingReload = false; pendingSelection = nil; if let window { window.parent?.removeChildWindow(window) } }
+    deinit { searchTimer?.invalidate() }
+    func dispose() {
+        searchTimer?.invalidate(); searchTimer = nil
+        generation += 1; busy = false; pendingReload = false
+        if let sheet = window?.attachedSheet { window?.endSheet(sheet, returnCode: .alertFirstButtonReturn) }
+        if let window {
+            window.parent?.removeChildWindow(window)
+            window.orderOut(nil)
+        }
+    }
     var diagnostics: [String: Any] { ["count": entries.count, "visible": window?.isVisible == true, "status": status.stringValue, "selected": selected?["id"] as? String ?? "", "offset": offset, "restoreEnabled": preview.isEnabled, "filter": filterValue, "query": search.stringValue, "newestEnabled": latest.isEnabled] }
     func navigateProbe(_ step: String) {
         if step == "refresh" { load() }

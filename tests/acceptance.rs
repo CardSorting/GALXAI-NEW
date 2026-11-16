@@ -6034,12 +6034,14 @@ fn test_59_synthetic_cost_model_accounting_invariants() {
     let storage_model = SyntheticCostModel::storage_expensive();
     assert!(storage_model.database_write_cost > model.database_write_cost);
 
-    let mut ops = OperationAccounting::default();
-    ops.provider_invocations = 10;
-    ops.gross_operations_avoided = 50;
-    ops.operations_moved = 30;
-    ops.single_flight_duplicate_leaders_avoided = 20;
-    ops.operations_deferred = 5; // Deferred writes in buffer
+    let ops = OperationAccounting {
+        provider_invocations: 10,
+        gross_operations_avoided: 50,
+        operations_moved: 30,
+        single_flight_duplicate_leaders_avoided: 20,
+        operations_deferred: 5, // Deferred writes in buffer
+        ..Default::default()
+    };
 
     let resources = ResourceAccounting {
         memory_time_byte_ticks: 1024 * 1024 * 100,
@@ -6784,8 +6786,10 @@ fn test_75_commission9_buffered_writes_count_commits_and_memory_time() {
         SyntheticCostModel, WorkloadPattern,
     };
 
-    let mut limits = ResourceLimits::default();
-    limits.max_memory_bytes = 1024 * 1024;
+    let limits = ResourceLimits {
+        max_memory_bytes: 1024 * 1024,
+        ..Default::default()
+    };
     let report = SimulationEngine::run_experiment(
         "Commission 9 constrained buffering",
         ExecutionStrategy::BroccoliDbOnly,
@@ -7082,15 +7086,19 @@ fn test_82_commission11_billing_models_distinguish_logical_savings_from_bill_red
     );
     assert!(galx.operations.provider_invocations < direct.operations.provider_invocations);
 
-    let mut request_profile = SyntheticInfrastructureProfile::default();
-    request_profile.billing_model = BillingModel::RequestBased;
+    let request_profile = SyntheticInfrastructureProfile {
+        billing_model: BillingModel::RequestBased,
+        ..Default::default()
+    };
     let request_direct = bill_report(&direct, &request_profile);
     let request_galx = bill_report(&galx, &request_profile);
     assert!(request_galx.provider_cost < request_direct.provider_cost);
 
-    let mut provisioned_profile = SyntheticInfrastructureProfile::default();
-    provisioned_profile.billing_model = BillingModel::Provisioned;
-    provisioned_profile.allow_provisioned_downsize = false;
+    let provisioned_profile = SyntheticInfrastructureProfile {
+        billing_model: BillingModel::Provisioned,
+        allow_provisioned_downsize: false,
+        ..Default::default()
+    };
     let provisioned_direct = bill_report(&direct, &provisioned_profile);
     let provisioned_galx = bill_report(&galx, &provisioned_profile);
     assert_eq!(

@@ -204,11 +204,16 @@ fn parse_serve_config(args: &[String]) -> Result<ServeConfig, String> {
 
     let resolved_secret = match master_secret.filter(|s| !s.trim().is_empty()) {
         Some(s) => s,
-        None => {
+        None if use_mock => {
             eprintln!(
-                "WARN: GALXAI_MASTER_SECRET not set; generating ephemeral master secret for this process."
+                "WARN: GALXAI_MASTER_SECRET not set; generating ephemeral master secret for mock runtime."
             );
             format!("ephemeral-{}", uuid::Uuid::new_v4().simple())
+        }
+        None => {
+            return Err(
+                "GALXAI_MASTER_SECRET (or --master-secret) is required in production mode; pass --runtime mock for ephemeral local testing".to_string(),
+            );
         }
     };
 
@@ -287,7 +292,9 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
         if !has_internal_secret {
-            eprintln!("WARN: GALXAI_INTERNAL_SECRET is not set; /internal/execute is unprotected.");
+            return Err(
+                "GALXAI_INTERNAL_SECRET is required when running with --cloudflare so /internal/execute is authenticated".into(),
+            );
         }
     }
 

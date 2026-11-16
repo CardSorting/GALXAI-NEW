@@ -18,9 +18,12 @@ pub const MAX_DECLARATIVE_BATCH_STEPS: usize = 32;
 impl ToolRegistry {
     /// Records a deferred specialist tool in the bounded 8-slot LRU active schema window (`Codewhale tool_search` eviction invariant).
     pub fn touch_unlocked_lru(&self, spec_name: &'static str) {
-        let mut unlocked = self.unlocked_tools.lock().unwrap();
-        let mut lru = self.unlocked_lru.lock().unwrap();
-        let mut evicted = self.evicted_tools.lock().unwrap();
+        let mut unlocked = self
+            .unlocked_tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut lru = self.unlocked_lru.lock().unwrap_or_else(|e| e.into_inner());
+        let mut evicted = self.evicted_tools.lock().unwrap_or_else(|e| e.into_inner());
 
         lru.retain(|&n| n != spec_name);
         lru.push(spec_name);
@@ -72,17 +75,28 @@ impl ToolRegistry {
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
 
-        let mut unlocked_now = Vec::new();
-        for (_, name, desc) in scored.into_iter().take(capped_limit) {
+        let top_matches: Vec<_> = scored.into_iter().take(capped_limit).collect();
+        for (_, name, _) in top_matches.iter().rev() {
             self.touch_unlocked_lru(name);
+        }
+        let mut unlocked_now = Vec::with_capacity(top_matches.len());
+        for (_, name, desc) in top_matches {
             unlocked_now.push(json!({
                 "name": name,
                 "description": desc,
             }));
         }
 
-        let active_deferred: Vec<&'static str> = self.unlocked_lru.lock().unwrap().clone();
-        let evicted_refs: Vec<&'static str> = self.evicted_tools.lock().unwrap().clone();
+        let active_deferred: Vec<&'static str> = self
+            .unlocked_lru
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let evicted_refs: Vec<&'static str> = self
+            .evicted_tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         json!({
             "query": query,
             "matchedCount": unlocked_now.len(),
@@ -174,7 +188,11 @@ impl ToolRegistry {
                 if !rec.success {
                     wave_failed = true;
                 }
-                let governed = self.governor.lock().unwrap().govern(&rec.output);
+                let governed = self
+                    .governor
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .govern(&rec.output);
                 step_outputs.push(json!({
                     "stepId": rec.call_id,
                     "tool": rec.name,
@@ -381,7 +399,12 @@ impl ToolRegistry {
                     .mediator
                     .lock()
                     .map_err(|_| "Mediator lock poisoned")?;
-                med.update_scene(fresh);
+                if med.layout_epoch == 0
+                    || med.active_scene.frame_seq != fresh.frame_seq
+                    || med.active_scene.targets.is_empty()
+                {
+                    med.update_scene(fresh);
+                }
                 let out = if action == "ground" {
                     serde_json::to_value(med.ground_action(&contract)).unwrap_or(Value::Null)
                 } else {

@@ -201,6 +201,7 @@ pub fn detect_modal_or_dialog(titles: &[&str], roles: &[&str], labels: &[&str]) 
         if t.contains("dialog")
             || t.contains("alert")
             || t.contains("confirm")
+            || t.contains("modal")
             || t.contains("permission")
         {
             return Some((*title).to_string());
@@ -276,12 +277,16 @@ pub fn calibrate_confidence_score(
     // Penalize occlusion
     score *= (1.0 - (occlusion_ratio as f32 * 0.8)).clamp(0.2, 1.0);
     // Factor in historical track record
-    let total = success_count + failure_count;
+    let total = success_count.saturating_add(failure_count);
     if total > 0 {
         let historical_ratio = success_count as f32 / total as f32;
         score = (score * 0.6) + (historical_ratio * 0.4);
     }
-    score.clamp(0.05, 1.0)
+    if score.is_nan() {
+        0.05
+    } else {
+        score.clamp(0.05, 1.0)
+    }
 }
 
 /// Extracts structural relationships (parent, siblings, children, label-for) between elements.
@@ -360,12 +365,14 @@ pub fn analyze_spider_structural_relationships(elements: &[Value]) -> Vec<Value>
                                     ob[2].as_i64().unwrap_or(0),
                                     ob[3].as_i64().unwrap_or(0),
                                 );
-                                let left_adjacent = lx + lw <= ix + 24
-                                    && (ix - (lx + lw)) <= 160
-                                    && (ly - iy).abs() <= ih.max(lh);
-                                let top_adjacent = ly + lh <= iy + 12
-                                    && (iy - (ly + lh)) <= 56
-                                    && (lx - ix).abs() <= 80;
+                                let l_right = lx.saturating_add(lw);
+                                let l_bottom = ly.saturating_add(lh);
+                                let left_adjacent = l_right <= ix.saturating_add(24)
+                                    && ix.saturating_sub(l_right) <= 160
+                                    && ly.saturating_sub(iy).saturating_abs() <= ih.max(lh);
+                                let top_adjacent = l_bottom <= iy.saturating_add(12)
+                                    && iy.saturating_sub(l_bottom) <= 56
+                                    && lx.saturating_sub(ix).saturating_abs() <= 80;
                                 if left_adjacent || top_adjacent {
                                     relationships.push(json!({
                                         "sourceId": other_id,
@@ -402,7 +409,11 @@ pub fn analyze_spider_structural_relationships(elements: &[Value]) -> Vec<Value>
                                     ob[2].as_i64().unwrap_or(0),
                                     ob[3].as_i64().unwrap_or(0),
                                 );
-                                if ox >= x && oy >= y && ox + ow <= x + w && oy + oh <= y + h {
+                                if ox >= x
+                                    && oy >= y
+                                    && ox.saturating_add(ow) <= x.saturating_add(w)
+                                    && oy.saturating_add(oh) <= y.saturating_add(h)
+                                {
                                     relationships.push(json!({
                                         "sourceId": id,
                                         "targetId": oid,

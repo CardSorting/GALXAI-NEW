@@ -30,6 +30,30 @@ impl TransactionJournal {
         self.current_turn_id = turn_id.into();
     }
 
+    pub fn clear(&mut self) {
+        self.transactions.clear();
+        self.checkpoints.clear();
+    }
+
+    pub fn discard_turn(&mut self, turn_id: &str) {
+        let mut remaining = Vec::with_capacity(self.transactions.len());
+        let mut removed_before = Vec::new();
+        for (i, tx) in self.transactions.drain(..).enumerate() {
+            if tx.turn_id == turn_id {
+                removed_before.push(i);
+            } else {
+                remaining.push(tx);
+            }
+        }
+        self.transactions = remaining;
+        if !removed_before.is_empty() {
+            for idx in self.checkpoints.values_mut() {
+                let shift = removed_before.iter().filter(|&&r| r < *idx).count();
+                *idx = idx.saturating_sub(shift);
+            }
+        }
+    }
+
     pub fn current_turn_id(&self) -> &str {
         if self.current_turn_id.is_empty() {
             "turn_0"
@@ -45,11 +69,47 @@ impl TransactionJournal {
     pub fn record_mutation(&mut self, tool_name: &str, target_path: &Path) -> String {
         self.seq += 1;
         let id = format!("tx_{}_{}", self.seq, now_ms());
-        let (previous_content, created_new_file) = match fs::read(target_path) {
-            Ok(bytes) => (Some(bytes), false),
-            Err(_) => (None, true),
+        let (previous_content, created_new_file) = match fs::metadata(target_path) {
+            Ok(meta) if meta.is_file() && meta.len() <= 8 * 1024 * 1024 => {
+                use std::io::Read;
+                match fs::File::open(target_path) {
+                    Ok(file) => {
+                        let mut buf = Vec::new();
+                        match file.take(8 * 1024 * 1024 + 1).read_to_end(&mut buf) {
+                            Ok(_) if buf.len() <= 8 * 1024 * 1024 => (Some(buf), false),
+                            _ => (None, false),
+                        }
+                    }
+                    Err(_) => (None, false),
+                }
+            }
+            Ok(_) => (None, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, true),
+            Err(_) => (None, false),
         };
         let active_turn = self.current_turn_id().to_string();
+        let new_bytes = previous_content.as_ref().map(|b| b.len()).unwrap_or(0);
+        let mut total_bytes: usize = self
+            .transactions
+            .iter()
+            .map(|t| t.previous_content.as_ref().map(|b| b.len()).unwrap_or(0))
+            .sum();
+        while self.transactions.len() >= 512
+            || (!self.transactions.is_empty()
+                && total_bytes.saturating_add(new_bytes) > 64 * 1024 * 1024)
+        {
+            let evicted = self.transactions.remove(0);
+            total_bytes = total_bytes.saturating_sub(
+                evicted
+                    .previous_content
+                    .as_ref()
+                    .map(|b| b.len())
+                    .unwrap_or(0),
+            );
+            for idx in self.checkpoints.values_mut() {
+                *idx = idx.saturating_sub(1);
+            }
+        }
         self.transactions.push(MutationTransaction {
             id: id.clone(),
             turn_id: active_turn,
@@ -60,6 +120,12 @@ impl TransactionJournal {
             timestamp: now_ms(),
         });
         id
+    }
+
+    pub fn discard_tx(&mut self, id: &str) {
+        if self.transactions.last().is_some_and(|t| t.id == id) {
+            self.transactions.pop();
+        }
     }
 
     pub fn rollback_last(&mut self) -> RollbackResult {
@@ -83,15 +149,24 @@ impl TransactionJournal {
         let target_turn = turn_id
             .unwrap_or_else(|| self.current_turn_id())
             .to_string();
-        let (mut to_revert, mut remaining) = (Vec::new(), Vec::new());
-        for tx in self.transactions.drain(..) {
+        let mut to_revert = Vec::new();
+        let mut remaining = Vec::new();
+        let mut removed_before: Vec<usize> = Vec::new();
+        for (i, tx) in self.transactions.drain(..).enumerate() {
             if tx.turn_id == target_turn {
+                removed_before.push(i);
                 to_revert.push(tx);
             } else {
                 remaining.push(tx);
             }
         }
         self.transactions = remaining;
+        if !removed_before.is_empty() {
+            for idx in self.checkpoints.values_mut() {
+                let shift = removed_before.iter().filter(|&&r| r < *idx).count();
+                *idx = idx.saturating_sub(shift);
+            }
+        }
         if to_revert.is_empty() {
             return RollbackResult {
                 rolled_back_count: 0,
@@ -111,7 +186,8 @@ impl TransactionJournal {
     }
 
     pub fn create_checkpoint(&mut self, label: &str) -> String {
-        let id = format!("chk_{label}_{}", self.transactions.len());
+        self.seq += 1;
+        let id = format!("chk_{label}_{}", self.seq);
         self.checkpoints.insert(id.clone(), self.transactions.len());
         id
     }
@@ -132,6 +208,7 @@ impl TransactionJournal {
             };
         }
         let to_revert: Vec<MutationTransaction> = self.transactions.drain(idx..).collect();
+        self.checkpoints.retain(|_, v| *v <= idx);
         let (mut restored, mut errors) = (Vec::new(), Vec::new());
         for tx in to_revert.iter().rev() {
             Self::apply_revert(tx, &mut restored, &mut errors);
@@ -165,7 +242,9 @@ impl TransactionJournal {
                 .as_deref()
                 .map(|b| String::from_utf8_lossy(b).into_owned())
                 .unwrap_or_default();
-            let after_str = fs::read_to_string(&p).unwrap_or_default();
+            let after_str =
+                crate::infrastructure::search_tools::read_text_file_bounded(&p, 8 * 1024 * 1024)
+                    .unwrap_or_default();
             if before_str != after_str || !p.exists() {
                 let rel = p
                     .strip_prefix(cwd)
@@ -200,16 +279,18 @@ impl TransactionJournal {
             }
             restored.push(format!("[Deleted] {}", tx.target_path.display()));
         } else if let Some(ref prev) = tx.previous_content {
-            if let Some(parent) = tx.target_path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            match fs::write(&tx.target_path, prev) {
+            match crate::infrastructure::search_tools::atomic_write_file(&tx.target_path, prev) {
                 Ok(_) => restored.push(format!("[Restored] {}", tx.target_path.display())),
                 Err(e) => errors.push(format!(
                     "Failed to restore {}: {e}",
                     tx.target_path.display()
                 )),
             }
+        } else {
+            errors.push(format!(
+                "Cannot restore {}: prior content was not recorded",
+                tx.target_path.display()
+            ));
         }
     }
 }

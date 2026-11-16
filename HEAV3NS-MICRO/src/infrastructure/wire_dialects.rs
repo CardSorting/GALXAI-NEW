@@ -69,6 +69,9 @@ pub(crate) fn normalize_transcript_tool_continuity(raw: &[SessionMessage]) -> Ve
                         out.append(&mut deferred_system);
                     }
                 } else {
+                    if !pending_calls.is_empty() {
+                        flush_dangling(&mut out, &mut pending_calls, &mut deferred_system);
+                    }
                     let label = msg
                         .name
                         .as_deref()
@@ -93,17 +96,16 @@ pub(crate) fn normalize_transcript_tool_continuity(raw: &[SessionMessage]) -> Ve
                 if !pending_calls.is_empty() {
                     flush_dangling(&mut out, &mut pending_calls, &mut deferred_system);
                 }
-                if let Some(calls) = msg.tool_calls.as_ref().filter(|c| !c.is_empty()) {
-                    for (idx, tc) in calls.iter().enumerate() {
-                        let cid = if tc.id.trim().is_empty() {
-                            format!("call_{}", idx + 1)
-                        } else {
-                            tc.id.clone()
-                        };
-                        pending_calls.push((cid, tc.function.name.clone()));
+                let mut norm_msg = msg.clone();
+                if let Some(calls) = norm_msg.tool_calls.as_mut().filter(|c| !c.is_empty()) {
+                    for (idx, tc) in calls.iter_mut().enumerate() {
+                        if tc.id.trim().is_empty() {
+                            tc.id = format!("call_{}", idx + 1);
+                        }
+                        pending_calls.push((tc.id.clone(), tc.function.name.clone()));
                     }
                 }
-                out.push(msg.clone());
+                out.push(norm_msg);
             }
         }
     }
@@ -179,14 +181,15 @@ pub(crate) fn build_chat_completions_payload_with_endpoint(
     let is_o_series = model_lower.starts_with("o1")
         || model_lower.starts_with("o3")
         || model_lower.starts_with("o4");
-    let is_reasoning_or_modern = is_o_series
-        || model_lower.starts_with("gpt-6")
+    let is_heav3ns_sol = model_lower == "sol"
+        || model_lower.ends_with("-sol")
         || model_lower.starts_with("gpt-5")
+        || model_lower.starts_with("gpt-6");
+    let is_reasoning_or_modern = is_o_series
+        || is_heav3ns_sol
         || model_lower.contains("terra")
-        || model_lower.contains("sol")
         || model_lower.contains("luna")
-        || model_lower.contains("astra")
-        || model_lower.contains("reasoning");
+        || model_lower.contains("astra");
 
     let mut payload = json!({
         "model": req.model,
@@ -382,8 +385,10 @@ pub(crate) fn build_anthropic_messages_payload(
             }
             Role::User => {
                 conversation_started = true;
-                let text_block = json!({ "type": "text", "text": m.content });
-                push_or_coalesce_anthropic_user_block(&mut messages, text_block);
+                if !m.content.trim().is_empty() {
+                    let text_block = json!({ "type": "text", "text": m.content });
+                    push_or_coalesce_anthropic_user_block(&mut messages, text_block);
+                }
             }
             Role::Assistant => {
                 conversation_started = true;
@@ -393,8 +398,13 @@ pub(crate) fn build_anthropic_messages_payload(
                 }
                 if let Some(calls) = &m.tool_calls {
                     for tc in calls {
-                        let input: Value = serde_json::from_str(&tc.function.arguments)
+                        let parsed = serde_json::from_str::<Value>(&tc.function.arguments)
                             .unwrap_or_else(|_| json!({}));
+                        let input = if parsed.is_object() {
+                            parsed
+                        } else {
+                            json!({})
+                        };
                         blocks.push(json!({
                             "type": "tool_use",
                             "id": tc.id,
@@ -404,12 +414,10 @@ pub(crate) fn build_anthropic_messages_payload(
                     }
                 }
                 if !blocks.is_empty() {
-                    if messages.is_empty() && m.tool_calls.as_ref().is_some_and(|c| !c.is_empty()) {
+                    if messages.is_empty() {
                         messages.push(json!({ "role": "user", "content": [{ "type": "text", "text": "[resumed session context]" }] }));
                     }
-                    if !messages.is_empty() {
-                        push_or_coalesce_anthropic_assistant_blocks(&mut messages, blocks);
-                    }
+                    push_or_coalesce_anthropic_assistant_blocks(&mut messages, blocks);
                 }
             }
             Role::Tool => {
@@ -554,8 +562,13 @@ fn repair_dangling_anthropic_tool_uses(messages: &mut Vec<Value>) {
                         }
                     }
                     if !missing_blocks.is_empty() {
-                        missing_blocks.append(arr);
-                        *arr = missing_blocks;
+                        let insert_pos = arr
+                            .iter()
+                            .position(|b| {
+                                b.get("type").and_then(Value::as_str) != Some("tool_result")
+                            })
+                            .unwrap_or(arr.len());
+                        arr.splice(insert_pos..insert_pos, missing_blocks);
                     }
                 }
             } else {
@@ -610,8 +623,11 @@ fn apply_anthropic_reasoning_shaping(
         || prov_low == "anthropic"
         || prov_low.contains("claude"))
         && (model_low.contains("4.6")
+            || model_low.contains("4-6")
             || model_low.contains("4.7")
+            || model_low.contains("4-7")
             || model_low.contains("4.8")
+            || model_low.contains("4-8")
             || model_low.contains("-5")
             || model_low.contains("fable"));
     if is_adaptive_claude {
@@ -685,14 +701,26 @@ pub(crate) fn build_google_gemini_payload(req: &ProviderRequest) -> Value {
             }
             Role::Assistant => {
                 conversation_started = true;
+                if contents.is_empty() {
+                    push_gemini_parts(
+                        &mut contents,
+                        "user",
+                        vec![json!({ "text": "[resumed session context]" })],
+                    );
+                }
                 let mut parts = Vec::new();
                 if !m.content.is_empty() {
                     parts.push(json!({ "text": m.content }));
                 }
                 if let Some(calls) = &m.tool_calls {
                     for tc in calls {
-                        let args: Value = serde_json::from_str(&tc.function.arguments)
+                        let parsed = serde_json::from_str::<Value>(&tc.function.arguments)
                             .unwrap_or_else(|_| json!({}));
+                        let args = if parsed.is_object() {
+                            parsed
+                        } else {
+                            json!({})
+                        };
                         let mut fc_part =
                             json!({ "functionCall": { "name": tc.function.name, "args": args } });
                         if let Some(sig) = tc.thought_signature.as_deref().filter(|s| !s.is_empty())
@@ -741,8 +769,8 @@ pub(crate) fn build_google_gemini_payload(req: &ProviderRequest) -> Value {
         .filter(|s| !s.is_empty())
     {
         let eff = raw_eff.to_ascii_lowercase();
+        let model_low = req.model.to_ascii_lowercase();
         if matches!(eff.as_str(), "off" | "none" | "disabled") {
-            let model_low = req.model.to_ascii_lowercase();
             if !model_low.contains("2.5-pro") && !model_low.starts_with("gemini-3") {
                 gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
             }

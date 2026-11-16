@@ -3,19 +3,41 @@ use crate::core::engine::AgentEngine;
 use crate::core::session_store::SessionCompactor;
 use crate::domain::memory::MemoryEntry;
 use crate::domain::pricing_and_taxonomy::BillingMetering;
-use crate::plumbing::hash_and_math::now_ms;
+use crate::plumbing::hash_and_math::{lock_unpoison, now_ms};
 use crate::plumbing::secret_redactor::SafetyPolicy;
 use crate::plumbing::text_tokens::{encode_base64, render_unified_diff, safe_utf8_prefix};
 use crate::ui::worker_handlers::{build_sovereign_model_catalog, build_sovereign_model_discovery};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+fn validate_rpc_read_path(root: &Path, path: &str) -> Option<PathBuf> {
+    if path.is_empty()
+        || path.contains("..")
+        || path.starts_with('/')
+        || SafetyPolicy::check_path(Path::new(path)).is_err()
+    {
+        return None;
+    }
+    let full_path = root.join(path);
+    let (Ok(canon_root), Ok(canon_file)) = (root.canonicalize(), full_path.canonicalize()) else {
+        return None;
+    };
+    if !canon_file.starts_with(&canon_root) || SafetyPolicy::check_path(&canon_file).is_err() {
+        return None;
+    }
+    Some(canon_file)
+}
+
+pub fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
 
 pub fn sha256_hex(input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    format!("{:x}", hasher.finalize())
+    sha256_bytes_hex(input.as_bytes())
 }
 
 pub fn uuid_from_seed(seed: &str) -> String {
@@ -139,6 +161,7 @@ pub fn build_spider_check_multi_response(workspace_root: &Path, requested: &[Str
     } else {
         requested
             .iter()
+            .take(64)
             .map(|p| {
                 let t = p.trim();
                 if t.is_empty() || t.starts_with('/') || t.contains("..") {
@@ -157,8 +180,14 @@ pub fn build_spider_check_multi_response(workspace_root: &Path, requested: &[Str
     let mut seed_concat = String::new();
 
     for (idx, safe_file) in clean_paths.iter().enumerate() {
-        let full_path = workspace_root.join(safe_file);
-        let content = fs::read_to_string(&full_path).unwrap_or_default();
+        let content = validate_rpc_read_path(workspace_root, safe_file)
+            .filter(|p| {
+                fs::metadata(p)
+                    .map(|m| m.len() <= 2 * 1024 * 1024)
+                    .unwrap_or(false)
+            })
+            .and_then(|p| fs::read_to_string(&p).ok())
+            .unwrap_or_default();
         let hash_64 = sha256_hex(&content);
         seed_concat.push_str(&hash_64);
         files_meta.push(json!({ "path": safe_file, "hash": hash_64 }));
@@ -290,7 +319,7 @@ pub fn build_state_inspect_response(conversation: &str, session_runs: &[Value]) 
 pub fn build_context_inspect_response(conversation: &str, engine: &AgentEngine) -> Value {
     let now = now_ms() as f64;
     let (active_msgs, summaries) = {
-        let sess = engine.session().lock().unwrap();
+        let sess = lock_unpoison(&engine.session());
         let msgs = sess.messages();
         let sum_count = msgs
             .iter()
@@ -298,7 +327,7 @@ pub fn build_context_inspect_response(conversation: &str, engine: &AgentEngine) 
             .count();
         (msgs.len(), sum_count)
     };
-    let saved_memories = engine.memory().lock().unwrap().list_memories().len();
+    let saved_memories = lock_unpoison(&engine.memory()).list_memories().len();
     let q = engine.queue().snapshot();
     let snap = engine.inspect_context_snapshot("");
     let cfg = engine.config_snapshot();
@@ -362,7 +391,7 @@ pub fn build_context_history_response(
 ) -> Value {
     let now = now_ms() as f64;
     let full_text = {
-        let sess = engine.session().lock().unwrap();
+        let sess = lock_unpoison(&engine.session());
         sess.transcript()
             .iter()
             .map(|m| format!("[{}] {}\n", m.role.as_str().to_uppercase(), m.content))
@@ -372,15 +401,15 @@ pub fn build_context_history_response(
     let rev_uuid = uuid_from_seed(&full_text);
     let bytes = full_text.as_bytes();
     let total = bytes.len();
-    let mut safe_offset = offset.min(total);
-    while safe_offset > 0 && !full_text.is_char_boundary(safe_offset) {
-        safe_offset -= 1;
-    }
-    let mut end = (safe_offset + 16 * 1024).min(total);
-    while end > safe_offset && !full_text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let slice = &full_text[safe_offset..end];
+    let (slice, end, more) = if offset < total && full_text.is_char_boundary(offset) {
+        let mut end = offset.saturating_add(16 * 1024).min(total);
+        while end > offset && !full_text.is_char_boundary(end) {
+            end -= 1;
+        }
+        (&full_text[offset..end], end, end < total)
+    } else {
+        ("", offset.min(total), false)
+    };
     json!({
         "conversation": conversation,
         "revision": rev_uuid,
@@ -388,7 +417,7 @@ pub fn build_context_history_response(
         "text": slice,
         "size": total,
         "nextOffset": end,
-        "more": end < total
+        "more": more
     })
 }
 
@@ -424,7 +453,7 @@ pub fn handle_memory_rpc(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(default_conv);
-    let mut mem = engine.memory().lock().unwrap();
+    let mut mem = lock_unpoison(&engine.memory());
     match method {
         "memory.list" => {
             let query = params.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -454,19 +483,9 @@ pub fn handle_memory_rpc(
                 .into_iter()
                 .find(|e| sha256_hex(&e.key) == target_id || e.key == target_id);
             if let Some(entry) = found {
-                json!({ "conversation": conv, "entry": format_memory_entry(&entry) })
+                json!({ "found": true, "conversation": conv, "entry": format_memory_entry(&entry) })
             } else {
-                let fallback = MemoryEntry {
-                    key: "memory".to_string(),
-                    value: String::new(),
-                    category: "fact".to_string(),
-                    timestamp: now_ms(),
-                };
-                let mut f_json = format_memory_entry(&fallback);
-                if target_id.len() == 64 {
-                    f_json["id"] = json!(target_id);
-                }
-                json!({ "conversation": conv, "entry": f_json })
+                json!({ "found": false, "conversation": conv, "id": target_id, "entry": Value::Null })
             }
         }
         "memory.write" => {
@@ -481,6 +500,11 @@ pub fn handle_memory_rpc(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let threats =
+                crate::plumbing::secret_redactor::SafetyPolicy::scan_for_threats(&value, "all");
+            if !threats.is_empty() {
+                return json!({ "saved": false, "conversation": conv, "error": format!("Blocked memory write containing security threats: {:?}", threats) });
+            }
             let category = params
                 .get("category")
                 .and_then(|v| v.as_str())
@@ -537,10 +561,18 @@ pub fn handle_files_rpc(method: &str, params: &Value, engine: &AgentEngine) -> V
                 .trim()
                 .to_lowercase();
             let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let target_dir = if clean_rel.is_empty() || clean_rel.contains("..") {
+            let candidate_dir = if clean_rel.is_empty() || clean_rel.contains("..") {
                 root.to_path_buf()
             } else {
                 root.join(clean_rel)
+            };
+            let target_dir = match (root.canonicalize(), candidate_dir.canonicalize()) {
+                (Ok(cr), Ok(ct))
+                    if ct.starts_with(&cr) && SafetyPolicy::check_path(&ct).is_ok() =>
+                {
+                    ct
+                }
+                _ => return json!({ "entries": [], "total": 0, "offset": offset, "more": false }),
             };
             let mut all_entries = Vec::new();
             if let Ok(rd) = fs::read_dir(&target_dir) {
@@ -563,6 +595,9 @@ pub fn handle_files_rpc(method: &str, params: &Value, engine: &AgentEngine) -> V
                     let ft = entry.file_type();
                     let is_dir = ft.as_ref().map(|t| t.is_dir()).unwrap_or(false);
                     let is_symlink = ft.as_ref().map(|t| t.is_symlink()).unwrap_or(false);
+                    if is_symlink || SafetyPolicy::check_path(&entry.path()).is_err() {
+                        continue;
+                    }
                     let path_str = if clean_rel.is_empty() {
                         name.clone()
                     } else {
@@ -623,63 +658,55 @@ pub fn handle_files_rpc(method: &str, params: &Value, engine: &AgentEngine) -> V
                 "scope": "workspace"
             })
         }
-        "files.read" | "artifact.read" => {
+        "files.read" => {
             let path = params
                 .get("path")
                 .or_else(|| params.get("id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("README.md");
-            if path.contains("..")
-                || path.starts_with('/')
-                || SafetyPolicy::check_path(Path::new(path)).is_err()
-            {
-                return json!({
-                    "text": "",
-                    "revision": "rev-blocked",
-                    "offset": 0,
-                    "nextOffset": 0,
-                    "size": 0,
-                    "more": false
-                });
-            }
+            let Some(full_path) = validate_rpc_read_path(root, path) else {
+                return json!({ "text": "", "revision": "rev-blocked", "offset": 0, "nextOffset": 0, "size": 0, "more": false });
+            };
             let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let limit = params
+            let limit = (params
                 .get("limit")
                 .and_then(|v| v.as_u64())
-                .unwrap_or(65536) as usize;
-            let text_content = fs::read_to_string(root.join(path)).unwrap_or_default();
-            let total = text_content.len();
-            let mut safe_offset = offset.min(total);
-            while safe_offset > 0 && !text_content.is_char_boundary(safe_offset) {
-                safe_offset -= 1;
-            }
-            let mut end = (safe_offset + limit).min(total);
-            while end > safe_offset && !text_content.is_char_boundary(end) {
-                end -= 1;
-            }
-            let rev = format!("rev-{}", &sha256_hex(&text_content)[..12]);
-            json!({
-                "text": &text_content[safe_offset..end],
-                "revision": rev,
-                "offset": safe_offset,
-                "nextOffset": end,
-                "size": total,
-                "more": end < total
-            })
+                .unwrap_or(65536) as usize)
+                .clamp(1, 512 * 1024);
+            let text_content = if fs::metadata(&full_path)
+                .map(|m| m.len() <= 16 * 1024 * 1024)
+                .unwrap_or(false)
+            {
+                fs::read_to_string(&full_path).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            crate::ui::worker_handlers::paginate_text_response(&text_content, "rev", offset, limit)
         }
         "files.readBinary" => {
             let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(full_path) = validate_rpc_read_path(root, path) else {
+                return json!({ "data": "", "revision": "bin-blocked", "offset": 0, "nextOffset": 0, "size": 0, "more": false });
+            };
             let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let limit = params
+            let limit = (params
                 .get("limit")
                 .and_then(|v| v.as_u64())
-                .unwrap_or(65536) as usize;
-            let bytes = fs::read(root.join(path)).unwrap_or_default();
+                .unwrap_or(65536) as usize)
+                .clamp(1, 512 * 1024);
+            let bytes = if fs::metadata(&full_path)
+                .map(|m| m.len() <= 16 * 1024 * 1024)
+                .unwrap_or(false)
+            {
+                fs::read(&full_path).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let total = bytes.len();
             let safe_offset = offset.min(total);
-            let end = (safe_offset + limit).min(total);
+            let end = safe_offset.saturating_add(limit).min(total);
             let b64 = encode_base64(&bytes[safe_offset..end]);
-            let rev = format!("bin-{}", bytes.len());
+            let rev = sha256_bytes_hex(&bytes);
             json!({
                 "data": b64,
                 "revision": rev,
@@ -690,7 +717,7 @@ pub fn handle_files_rpc(method: &str, params: &Value, engine: &AgentEngine) -> V
             })
         }
         "changes.list" => {
-            let staged = engine.vfs().lock().unwrap().export_staged();
+            let staged = lock_unpoison(&engine.vfs()).export_staged();
             let mut entries: Vec<Value> = staged
                 .into_iter()
                 .map(|f| {
@@ -699,12 +726,9 @@ pub fn handle_files_rpc(method: &str, params: &Value, engine: &AgentEngine) -> V
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| f.path.clone());
                     json!({
-                        "path": f.path,
-                        "name": name,
+                        "path": f.path, "name": name,
                         "status": if f.is_deleted { "deleted" } else { "modified" },
-                        "staged": true,
-                        "unstaged": false,
-                        "untracked": false
+                        "staged": true, "unstaged": false, "untracked": false
                     })
                 })
                 .collect();
@@ -716,14 +740,9 @@ pub fn handle_files_rpc(method: &str, params: &Value, engine: &AgentEngine) -> V
                             .map(|n| n.to_string_lossy().to_string())
                             .unwrap_or_else(|| fc.path.clone());
                         entries.push(json!({
-                            "path": fc.path,
-                            "name": name,
-                            "status": fc.kind,
-                            "staged": false,
-                            "unstaged": true,
-                            "untracked": fc.kind == "created" || fc.kind == "added",
-                            "addedLines": fc.lines_added,
-                            "removedLines": fc.lines_removed
+                            "path": fc.path, "name": name, "status": fc.kind,
+                            "staged": false, "unstaged": true, "untracked": fc.kind == "created" || fc.kind == "added",
+                            "addedLines": fc.lines_added, "removedLines": fc.lines_removed
                         }));
                     }
                 }
@@ -732,29 +751,39 @@ pub fn handle_files_rpc(method: &str, params: &Value, engine: &AgentEngine) -> V
         }
         "changes.read" => {
             let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let staged = engine.vfs().lock().unwrap().export_staged();
+            let want_staged = params.get("staged").and_then(|v| v.as_bool());
+            let staged = if want_staged != Some(false) {
+                lock_unpoison(&engine.vfs()).export_staged()
+            } else {
+                Vec::new()
+            };
             let diff = if let Some(f) = staged.into_iter().find(|f| f.path == path) {
-                let old = fs::read_to_string(root.join(path)).unwrap_or_default();
-                let new = if f.is_deleted {
-                    String::new()
-                } else {
-                    f.content
-                };
-                render_unified_diff(path, &old, &new)
-            } else if let Some(last) = engine.latest_receipt() {
-                if let (Some(b), Some(a)) = (&last.snapshot_before, &last.snapshot_after) {
-                    engine
-                        .cas_diff_between(b, Some(a.as_str()))
-                        .map(|(_, full_diff)| filter_unified_diff_for_path(&full_diff, path))
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                }
+                let old = validate_rpc_read_path(root, path)
+                    .filter(|p| {
+                        fs::metadata(p)
+                            .map(|m| m.len() <= 2 * 1024 * 1024)
+                            .unwrap_or(false)
+                    })
+                    .and_then(|p| fs::read_to_string(p).ok())
+                    .unwrap_or_default();
+                render_unified_diff(path, &old, if f.is_deleted { "" } else { &f.content })
+            } else if want_staged != Some(true) {
+                engine
+                    .latest_receipt()
+                    .and_then(|last| last.snapshot_before.zip(last.snapshot_after))
+                    .and_then(|(b, a)| engine.cas_diff_between(&b, Some(a.as_str())).ok())
+                    .map(|(_, full_diff)| filter_unified_diff_for_path(&full_diff, path))
+                    .unwrap_or_default()
             } else {
                 String::new()
             };
-            let size = diff.len();
-            json!({ "text": diff, "revision": format!("diff-{size}"), "offset": 0, "nextOffset": size, "size": size, "more": false })
+            let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let limit = (params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(65536) as usize)
+                .clamp(1, 512 * 1024);
+            crate::ui::worker_handlers::paginate_text_response(&diff, "diff", offset, limit)
         }
         _ => json!({ "entries": [] }),
     }
@@ -776,7 +805,7 @@ fn filter_unified_diff_for_path(full_diff: &str, target_path: &str) -> String {
         }
     }
     if out.is_empty() {
-        full_diff.to_string()
+        String::new()
     } else {
         out.join("\n")
     }
@@ -808,6 +837,11 @@ fn collect_search_files(
             continue;
         }
         let path = entry.path();
+        if entry.file_type().map(|t| t.is_symlink()).unwrap_or(true)
+            || SafetyPolicy::check_path(&path).is_err()
+        {
+            continue;
+        }
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         if is_dir {
             collect_search_files(root, &path, query, out, depth + 1);

@@ -87,21 +87,36 @@ impl IProviderRouteResolver for ProviderChain {
 
 impl ProviderChain {
     pub fn new(primary: &str, fallbacks: &[String]) -> Self {
-        let canon_primary = canonicalize_provider_id(primary);
-        let mut providers = vec![canon_primary];
+        let mut providers = Vec::new();
+        let raw_prim = primary.trim();
+        if !raw_prim.is_empty() && !is_retired_provider(raw_prim) {
+            providers.push(canonicalize_provider_id(raw_prim));
+        }
         for fb in fallbacks {
             let trimmed = fb.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            let raw_prov = trimmed.split_once(':').map(|(p, _)| p).unwrap_or(trimmed);
+            let (raw_prov, model_override) = trimmed
+                .split_once(':')
+                .map(|(p, m)| (p, Some(m.trim())))
+                .unwrap_or((trimmed, None));
             if is_retired_provider(raw_prov) {
                 continue;
             }
             let canon = canonicalize_provider_id(raw_prov);
-            if !providers.iter().any(|existing| existing == &canon) {
-                providers.push(canon);
+            if !providers
+                .iter()
+                .any(|existing| existing.split(':').next().unwrap_or(existing) == canon)
+            {
+                providers.push(match model_override {
+                    Some(m) if !m.is_empty() => format!("{canon}:{m}"),
+                    _ => canon,
+                });
             }
+        }
+        if providers.is_empty() {
+            providers.push("openai".to_string());
         }
         Self {
             providers,
@@ -212,11 +227,16 @@ where
         .or_else(|| {
             saved_endpoints
                 .get(&provider_id)
-                .or_else(|| saved_endpoints.get(&secret_slot))
                 .cloned()
                 .filter(|s| !s.trim().is_empty())
         })
         .or_else(|| desc.map(|d| d.default_endpoint.to_string()))
+        .or_else(|| {
+            saved_endpoints
+                .get(&secret_slot)
+                .cloned()
+                .filter(|s| !s.trim().is_empty())
+        })
         .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
 
     let raw_model = explicit_model

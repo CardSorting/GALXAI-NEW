@@ -32,6 +32,18 @@ pub struct ArenaAllocator {
     reset_count: u64,
 }
 
+impl IArenaSlab for ArenaAllocator {
+    fn capacity_bytes(&self) -> usize {
+        self.capacity_bytes()
+    }
+    fn allocated_bytes(&self) -> usize {
+        self.allocated_bytes()
+    }
+    fn snapshot(&self) -> SlabBufferSnapshot {
+        self.snapshot()
+    }
+}
+
 impl Default for ArenaAllocator {
     fn default() -> Self {
         Self::new(DEFAULT_ARENA_CAPACITY_BYTES)
@@ -40,7 +52,7 @@ impl Default for ArenaAllocator {
 
 impl ArenaAllocator {
     pub fn new(capacity_bytes: usize) -> Self {
-        let aligned_cap = (capacity_bytes.max(64) + 3) & !3;
+        let aligned_cap = capacity_bytes.max(64).saturating_add(3) & !3;
         Self {
             buffer: vec![0u8; aligned_cap],
             offset_words: 0,
@@ -75,7 +87,7 @@ impl ArenaAllocator {
 
     pub fn allocate_node(&mut self, id: u32, flags: u32) -> Result<usize, String> {
         let ptr = self.offset_words;
-        if ptr + 2 > self.capacity_words() {
+        if ptr.checked_add(2).is_none_or(|p| p > self.capacity_words()) {
             return Err(format!(
                 "ArenaAllocator slab exhausted (capacity: {} bytes)",
                 self.capacity_bytes()
@@ -90,11 +102,15 @@ impl ArenaAllocator {
 
     pub fn allocate_raw_bytes(&mut self, byte_len: usize) -> Result<usize, String> {
         let byte_offset = self.offset_words * 4;
-        let words_needed = (byte_len + 3) / 4;
-        if self.offset_words + words_needed > self.capacity_words() {
+        let words_needed = byte_len.div_ceil(4);
+        let new_offset = self
+            .offset_words
+            .checked_add(words_needed)
+            .ok_or_else(|| "ArenaAllocator slab exhausted for raw bytes allocation".to_string())?;
+        if new_offset > self.capacity_words() {
             return Err("ArenaAllocator slab exhausted for raw bytes allocation".to_string());
         }
-        self.offset_words += words_needed;
+        self.offset_words = new_offset;
         Ok(byte_offset)
     }
 
@@ -106,12 +122,15 @@ impl ArenaAllocator {
     }
 
     pub fn read_str(&self, byte_offset: usize, byte_len: usize) -> Result<&str, String> {
-        if byte_offset + byte_len > self.buffer.len() {
+        let end = byte_offset.checked_add(byte_len).ok_or_else(|| {
+            format!("Out of bounds read_str: offset {byte_offset}, len {byte_len}")
+        })?;
+        if end > self.allocated_bytes() {
             return Err(format!(
                 "Out of bounds read_str: offset {byte_offset}, len {byte_len}"
             ));
         }
-        std::str::from_utf8(&self.buffer[byte_offset..byte_offset + byte_len])
+        std::str::from_utf8(&self.buffer[byte_offset..end])
             .map_err(|e| format!("Invalid UTF-8 in arena slab: {e}"))
     }
 

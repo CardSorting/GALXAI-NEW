@@ -1,8 +1,6 @@
 // [LAYER: INFRASTRUCTURE]
 use crate::domain::types::runtime::CancellationToken;
-use crate::plumbing::seatbelt_profile::{
-    build_linux_bwrap_args, build_macos_seatbelt_invocation, SeatbeltSandboxMode,
-};
+use crate::plumbing::seatbelt_profile::{build_macos_seatbelt_invocation, SeatbeltSandboxMode};
 use crate::plumbing::secret_redactor::SafetyPolicy;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -30,19 +28,22 @@ fn is_macos_seatbelt_available() -> bool {
     })
 }
 
-fn kill_process_tree(pid: Option<u32>) {
+async fn kill_process_tree(pid: Option<u32>) {
     #[cfg(unix)]
     if let Some(p) = pid {
-        let _ = std::process::Command::new("/bin/kill")
+        let _ = tokio::process::Command::new("/bin/kill")
             .args(["-TERM", "--", &format!("-{p}")])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
-        let _ = std::process::Command::new("/bin/kill")
+            .status()
+            .await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let _ = tokio::process::Command::new("/bin/kill")
             .args(["-KILL", "--", &format!("-{p}")])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .await;
     }
     #[cfg(not(unix))]
     let _ = pid;
@@ -71,24 +72,8 @@ async fn drain_pipe_bounded<R: tokio::io::AsyncRead + Unpin>(
     out
 }
 
-fn is_linux_bwrap_available() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        if !cfg!(target_os = "linux") {
-            return false;
-        }
-        std::process::Command::new("bwrap")
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    })
-}
-
 /// Executes a child shell command with concurrent pipe draining, process-group kill-tree cleanup,
-/// cooperative cancellation, and OS sandboxing (macOS Seatbelt or Linux Bubblewrap `bwrap`).
+/// cooperative cancellation, and optional macOS Seatbelt (`sandbox-exec`) confinement.
 pub async fn execute_shell_command_sandboxed(
     cmd_str: &str,
     cwd: &Path,
@@ -96,50 +81,23 @@ pub async fn execute_shell_command_sandboxed(
     sandbox_mode: SeatbeltSandboxMode,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<(Value, bool), String> {
-    execute_shell_command_with_policy(cmd_str, cwd, timeout_ms, sandbox_mode, cancel_token, false)
-        .await
-}
-
-/// Executes a child shell command with optional fail-closed sandbox enforcement (`require_sandbox`).
-pub async fn execute_shell_command_with_policy(
-    cmd_str: &str,
-    cwd: &Path,
-    timeout_ms: u64,
-    sandbox_mode: SeatbeltSandboxMode,
-    cancel_token: Option<&CancellationToken>,
-    require_sandbox: bool,
-) -> Result<(Value, bool), String> {
     let home_dir = std::env::var("HOME").ok().map(PathBuf::from);
     let seatbelt = if is_macos_seatbelt_available() {
         build_macos_seatbelt_invocation(sandbox_mode, cwd, home_dir.as_deref())
     } else {
-        None
-    };
-    let linux_bwrap = if seatbelt.is_none() && is_linux_bwrap_available() {
-        build_linux_bwrap_args(sandbox_mode, cwd, home_dir.as_deref())
-    } else {
+        if sandbox_mode != SeatbeltSandboxMode::Unrestricted {
+            return Err("OS sandbox isolation is unavailable; refusing to run sandboxed command unsandboxed".to_string());
+        }
         None
     };
 
-    let sandboxed = seatbelt.is_some() || linux_bwrap.is_some();
-    if require_sandbox && sandbox_mode != SeatbeltSandboxMode::Unrestricted && !sandboxed {
-        return Err(
-            "Fail-closed sandbox policy: neither macOS sandbox-exec nor Linux bwrap is available"
-                .to_string(),
-        );
-    }
-
+    let sandboxed = seatbelt.is_some();
     let mut cmd = if let Some(ref sb) = seatbelt {
         let mut c = Command::new("/usr/bin/sandbox-exec");
         c.arg("-p").arg(&sb.profile_sbpl);
         for (k, v) in &sb.parameters {
             c.arg(format!("-D{k}={v}"));
         }
-        c.arg("--").arg("/bin/sh").arg("-c").arg(cmd_str);
-        c
-    } else if let Some(ref bwrap_args) = linux_bwrap {
-        let mut c = Command::new("bwrap");
-        c.args(bwrap_args);
         c.arg("--").arg("/bin/sh").arg("-c").arg(cmd_str);
         c
     } else {
@@ -153,6 +111,9 @@ pub async fn execute_shell_command_with_policy(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for key in SafetyPolicy::sensitive_env_vars() {
+        cmd.env_remove(key);
+    }
 
     #[cfg(unix)]
     cmd.process_group(0);
@@ -162,70 +123,98 @@ pub async fn execute_shell_command_with_policy(
         .map_err(|e| format!("Failed to spawn shell command: {e}"))?;
 
     let child_pid = child.id();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    Box::pin(async move {
+        struct ProcessGroupGuard(Option<u32>);
+        impl Drop for ProcessGroupGuard {
+            fn drop(&mut self) {
+                #[cfg(unix)]
+                if let Some(pid) = self.0.take() {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-KILL", &format!("-{pid}")])
+                        .status();
+                }
+            }
+        }
+        let mut pg_guard = ProcessGroupGuard(child_pid);
+        let pipes_fut = async {
+            tokio::join!(
+                drain_pipe_bounded(stdout_pipe.take(), MAX_PIPE_CAPTURE_BYTES),
+                drain_pipe_bounded(stderr_pipe.take(), MAX_PIPE_CAPTURE_BYTES),
+            )
+        };
 
-    let read_fut = async {
-        let (out_buf, err_buf) = tokio::join!(
-            drain_pipe_bounded(stdout_pipe, MAX_PIPE_CAPTURE_BYTES),
-            drain_pipe_bounded(stderr_pipe, MAX_PIPE_CAPTURE_BYTES),
-        );
-        let status = child.wait().await;
-        (status, out_buf, err_buf)
-    };
+        let timeout_dur = Duration::from_millis(timeout_ms.clamp(100, 600_000));
+        let outcome = if let Some(tok) = cancel_token {
+            tokio::select! {
+                biased;
+                _ = tok.cancelled() => {
+                    Box::pin(kill_process_tree(child_pid)).await;
+                    let _ = child.wait().await;
+                    pg_guard.0 = None;
+                    return Err("Command execution cancelled by user".to_string());
+                }
+                res = tokio::time::timeout(timeout_dur, async {
+                    let (out_buf, err_buf) = pipes_fut.await;
+                    let status = child.wait().await;
+                    (status, out_buf, err_buf)
+                }) => res,
+            }
+        } else {
+            tokio::time::timeout(timeout_dur, async {
+                let (out_buf, err_buf) = pipes_fut.await;
+                let status = child.wait().await;
+                (status, out_buf, err_buf)
+            })
+            .await
+        };
 
-    let timeout_dur = Duration::from_millis(timeout_ms.clamp(100, 600_000));
-    let outcome = if let Some(tok) = cancel_token {
-        tokio::select! {
-            biased;
-            _ = tok.cancelled() => {
-                kill_process_tree(child_pid);
-                return Err("Command execution cancelled by user".to_string());
+        match outcome {
+            Ok((Ok(status), out_bytes, err_bytes)) => {
+                pg_guard.0 = None;
+                let exit_code = status.code().unwrap_or(-1);
+                let (cleaned_out, _pty_replies) =
+                    SafetyPolicy::strip_and_respond_pty_queries(&out_bytes, 24, 80);
+                let stdout = String::from_utf8_lossy(&cleaned_out).into_owned();
+                let stderr = String::from_utf8_lossy(&err_bytes).into_owned();
+                let mut advisories = Vec::new();
+                if let Some(adv) = SafetyPolicy::detect_heredoc_file_redirection(cmd_str) {
+                    advisories.push(adv);
+                }
+                if let Some(adv) = SafetyPolicy::detect_terminal_file_read(cmd_str) {
+                    advisories.push(adv);
+                }
+                if let Some(adv) = SafetyPolicy::detect_foreground_background_guidance(cmd_str) {
+                    advisories.push(adv);
+                }
+                let mut payload = json!({
+                    "exitCode": exit_code,
+                    "success": status.success(),
+                    "sandboxed": sandboxed,
+                    "stdout": stdout,
+                    "stderr": stderr
+                });
+                if !advisories.is_empty() {
+                    payload["ergonomicAdvisories"] = json!(advisories);
+                }
+                Ok((payload, false))
             }
-            res = tokio::time::timeout(timeout_dur, read_fut) => res,
+            Ok((Err(e), _, _)) => {
+                Box::pin(kill_process_tree(child_pid)).await;
+                let _ = child.wait().await;
+                pg_guard.0 = None;
+                Err(format!("Command execution failed: {e}"))
+            }
+            Err(_) => {
+                Box::pin(kill_process_tree(child_pid)).await;
+                let _ = child.wait().await;
+                pg_guard.0 = None;
+                Err(format!("Command timed out after {timeout_ms}ms"))
+            }
         }
-    } else {
-        tokio::time::timeout(timeout_dur, read_fut).await
-    };
-
-    match outcome {
-        Ok((Ok(status), out_bytes, err_bytes)) => {
-            let exit_code = status.code().unwrap_or(-1);
-            let (cleaned_out, _pty_replies) =
-                SafetyPolicy::strip_and_respond_pty_queries(&out_bytes, 24, 80);
-            let stdout = String::from_utf8_lossy(&cleaned_out).into_owned();
-            let stderr = String::from_utf8_lossy(&err_bytes).into_owned();
-            let mut advisories = Vec::new();
-            if let Some(adv) = SafetyPolicy::detect_heredoc_file_redirection(cmd_str) {
-                advisories.push(adv);
-            }
-            if let Some(adv) = SafetyPolicy::detect_terminal_file_read(cmd_str) {
-                advisories.push(adv);
-            }
-            if let Some(adv) = SafetyPolicy::detect_foreground_background_guidance(cmd_str) {
-                advisories.push(adv);
-            }
-            let mut payload = json!({
-                "exitCode": exit_code,
-                "success": status.success(),
-                "sandboxed": sandboxed,
-                "stdout": stdout,
-                "stderr": stderr
-            });
-            if !advisories.is_empty() {
-                payload["ergonomicAdvisories"] = json!(advisories);
-            }
-            Ok((payload, false))
-        }
-        Ok((Err(e), _, _)) => {
-            kill_process_tree(child_pid);
-            Err(format!("Command execution failed: {e}"))
-        }
-        Err(_) => {
-            kill_process_tree(child_pid);
-            Err(format!("Command timed out after {timeout_ms}ms"))
-        }
-    }
+    })
+    .await
 }
 
 /// Executes a child shell command without OS Seatbelt restriction (backwards-compatible entry point).

@@ -644,7 +644,7 @@ mod tests {
                 &ScheduledToolCall {
                     id: "h11".into(),
                     name: "computer_use".into(),
-                    args: json!({"action": "lease_release"}),
+                    args: json!({"action": "lease_release", "actor": "human"}),
                 },
                 &ws.path,
                 ExecutionAuthorityLevel::Autonomous,

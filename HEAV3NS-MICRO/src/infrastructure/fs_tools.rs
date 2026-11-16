@@ -1,8 +1,8 @@
 // [LAYER: INFRASTRUCTURE]
 use crate::infrastructure::search_tools::{
-    atomic_write_file, batch_replace_regex_files, build_directory_tree, collect_source_files,
-    execute_grep_search, extract_workspace_symbols, resolve_workspace_path, suggest_nearby_files,
-    verify_model_path_access, walk_find_files,
+    atomic_write_file, batch_replace_regex_files, build_directory_tree, execute_grep_search,
+    extract_workspace_symbols, read_text_file_bounded, resolve_and_verify_workspace_path,
+    suggest_nearby_files, verify_model_path_access, walk_find_files,
 };
 use crate::infrastructure::transaction_journal::TransactionJournal;
 use crate::infrastructure::vfs_store::SkillsIngestor;
@@ -18,6 +18,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 
+const MAX_FS_TEXT_READ_BYTES: usize = 8 * 1024 * 1024;
+
 /// Dispatches native filesystem, diff, symbol, grep, and skill tools against the workspace
 /// with dual-scope credential checks, UTF-8 safe offsets, atomic file writes, and complete journaling.
 pub fn dispatch_fs_tool(
@@ -32,25 +34,23 @@ pub fn dispatch_fs_tool(
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'path'")?;
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
-            let content = fs::read_to_string(&resolved).map_err(|e| {
-                let nearby = suggest_nearby_files(&resolved);
-                if nearby.is_empty() {
-                    format!("Failed to read '{}': {e}", resolved.display())
-                } else {
-                    format!(
-                        "Failed to read '{}': {e}. Nearby files: {:?}",
-                        resolved.display(),
-                        nearby
-                    )
-                }
-            })?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
+            let content =
+                read_text_file_bounded(&resolved, MAX_FS_TEXT_READ_BYTES).map_err(|e| {
+                    let nearby = suggest_nearby_files(&resolved);
+                    if nearby.is_empty() {
+                        e
+                    } else {
+                        format!("{e}. Nearby files: {nearby:?}")
+                    }
+                })?;
             let offset = args
                 .get("contentOffset")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as usize;
-            let sliced = if offset > 0 && offset < content.len() {
+            let sliced = if offset >= content.len() && offset > 0 {
+                ""
+            } else if offset > 0 {
                 safe_utf8_slice(&content, offset, content.len())
             } else {
                 content.as_str()
@@ -90,8 +90,7 @@ pub fn dispatch_fs_tool(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'path'")?;
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
             if let Ok(mut j) = journal.lock() {
                 j.record_mutation("write_file", &resolved);
             }
@@ -119,10 +118,8 @@ pub fn dispatch_fs_tool(
                 .get("replacement")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
-            let original = fs::read_to_string(&resolved)
-                .map_err(|e| format!("Failed to read '{}': {e}", resolved.display()))?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
+            let original = read_text_file_bounded(&resolved, MAX_FS_TEXT_READ_BYTES)?;
             let (eff_target, eff_replacement, drift_kind) =
                 maybe_correct_escape_drift(target, replacement, &original)?;
             let (matched_target, confidence) = heal_fuzzy_patch(&original, &eff_target).ok_or_else(|| {
@@ -156,10 +153,8 @@ pub fn dispatch_fs_tool(
             if chunks.is_empty() {
                 return Err("No replacement chunks provided".to_string());
             }
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
-            let mut current = fs::read_to_string(&resolved)
-                .map_err(|e| format!("Failed to read '{}': {e}", resolved.display()))?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
+            let mut current = read_text_file_bounded(&resolved, MAX_FS_TEXT_READ_BYTES)?;
             let mut applied = 0usize;
             for (idx, chunk) in chunks.iter().enumerate() {
                 let obj = chunk
@@ -211,10 +206,8 @@ pub fn dispatch_fs_tool(
                 .get("replacement")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
-            let original = fs::read_to_string(&resolved)
-                .map_err(|e| format!("Failed to read '{}': {e}", resolved.display()))?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
+            let original = read_text_file_bounded(&resolved, MAX_FS_TEXT_READ_BYTES)?;
             let mut lines: Vec<String> = original.lines().map(|s| s.to_string()).collect();
             if line_num == 0 || line_num > lines.len() {
                 return Err(format!(
@@ -253,39 +246,62 @@ pub fn dispatch_fs_tool(
             }
             let (mut modified, mut errors) = (Vec::new(), Vec::new());
             for op in &ops {
-                let resolved = resolve_workspace_path(cwd, &op.file_path);
-                if let Err(e) = verify_model_path_access(&resolved) {
-                    errors.push(e);
-                    continue;
-                }
+                let resolved = match resolve_and_verify_workspace_path(cwd, &op.file_path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        errors.push(e);
+                        continue;
+                    }
+                };
                 match op.op_type {
                     "delete" => {
-                        if let Ok(mut j) = journal.lock() {
-                            j.record_mutation("apply_unified_diff", &resolved);
+                        let tx = journal
+                            .lock()
+                            .ok()
+                            .map(|mut j| j.record_mutation("apply_unified_diff", &resolved));
+                        match fs::remove_file(&resolved) {
+                            Ok(_) => modified.push(op.file_path.clone()),
+                            Err(e) => {
+                                if let (Some(id), Ok(mut j)) = (tx, journal.lock()) {
+                                    j.discard_tx(&id);
+                                }
+                                errors.push(format!("Failed to delete '{}': {e}", op.file_path));
+                            }
                         }
-                        let _ = fs::remove_file(&resolved);
-                        modified.push(op.file_path.clone());
                     }
                     "add" => {
                         let content = op.add_content.clone().unwrap_or_default();
-                        if let Ok(mut j) = journal.lock() {
-                            j.record_mutation("apply_unified_diff", &resolved);
-                        }
+                        let tx = journal
+                            .lock()
+                            .ok()
+                            .map(|mut j| j.record_mutation("apply_unified_diff", &resolved));
                         match atomic_write_file(&resolved, content.as_bytes()) {
                             Ok(_) => modified.push(op.file_path.clone()),
-                            Err(e) => errors.push(format!("Failed to add '{}': {e}", op.file_path)),
+                            Err(e) => {
+                                if let (Some(id), Ok(mut j)) = (tx, journal.lock()) {
+                                    j.discard_tx(&id);
+                                }
+                                errors.push(format!("Failed to add '{}': {e}", op.file_path));
+                            }
                         }
                     }
-                    _ => match fs::read_to_string(&resolved) {
+                    _ => match read_text_file_bounded(&resolved, MAX_FS_TEXT_READ_BYTES) {
                         Ok(orig) => match DeterministicPatchEngine::apply_hunks(&orig, &op.hunks) {
                             Ok(updated) => {
-                                if let Ok(mut j) = journal.lock() {
-                                    j.record_mutation("apply_unified_diff", &resolved);
-                                }
+                                let tx = journal.lock().ok().map(|mut j| {
+                                    j.record_mutation("apply_unified_diff", &resolved)
+                                });
                                 match atomic_write_file(&resolved, updated.as_bytes()) {
                                     Ok(_) => modified.push(op.file_path.clone()),
-                                    Err(e) => errors
-                                        .push(format!("Failed to write '{}': {e}", op.file_path)),
+                                    Err(e) => {
+                                        if let (Some(id), Ok(mut j)) = (tx, journal.lock()) {
+                                            j.discard_tx(&id);
+                                        }
+                                        errors.push(format!(
+                                            "Failed to write '{}': {e}",
+                                            op.file_path
+                                        ));
+                                    }
                                 }
                             }
                             Err(e) => {
@@ -309,14 +325,19 @@ pub fn dispatch_fs_tool(
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'path'")?;
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
+            let canon_cwd = cwd
+                .canonicalize()
+                .map_err(|e| format!("Failed to resolve workspace root: {e}"))?;
+            if resolved == canon_cwd {
+                return Err("Access denied: cannot delete workspace root directory".to_string());
+            }
             if !resolved.exists() {
                 return Err(format!("File '{}' does not exist", resolved.display()));
             }
             if resolved.is_dir() {
                 let mut child_files = Vec::new();
-                collect_source_files(&resolved, &mut child_files);
+                collect_all_files_for_delete(&resolved, &mut child_files, 0, 1500)?;
                 if let Ok(mut j) = journal.lock() {
                     for f in &child_files {
                         j.record_mutation("delete_file", f);
@@ -325,10 +346,16 @@ pub fn dispatch_fs_tool(
                 fs::remove_dir_all(&resolved)
                     .map_err(|e| format!("Failed to remove directory: {e}"))?;
             } else {
-                if let Ok(mut j) = journal.lock() {
-                    j.record_mutation("delete_file", &resolved);
+                let tx = journal
+                    .lock()
+                    .ok()
+                    .map(|mut j| j.record_mutation("delete_file", &resolved));
+                if let Err(e) = fs::remove_file(&resolved) {
+                    if let (Some(id), Ok(mut j)) = (tx, journal.lock()) {
+                        j.discard_tx(&id);
+                    }
+                    return Err(format!("Failed to delete file: {e}"));
                 }
-                fs::remove_file(&resolved).map_err(|e| format!("Failed to delete file: {e}"))?;
             }
             Ok((
                 json!({ "success": true, "path": resolved.to_string_lossy() }),
@@ -344,24 +371,36 @@ pub fn dispatch_fs_tool(
                 .get("target")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'target'")?;
-            let src = resolve_workspace_path(cwd, src_raw);
-            let dst = resolve_workspace_path(cwd, dst_raw);
-            verify_model_path_access(&src)?;
-            verify_model_path_access(&dst)?;
-            if let Ok(mut j) = journal.lock() {
-                j.record_mutation("move_file", &src);
-                j.record_mutation("move_file", &dst);
+            let src = resolve_and_verify_workspace_path(cwd, src_raw)?;
+            let dst = resolve_and_verify_workspace_path(cwd, dst_raw)?;
+            if let Ok(canon_cwd) = cwd.canonicalize() {
+                if src == canon_cwd {
+                    return Err("Cannot move the workspace root directory".to_string());
+                }
             }
+            if src.is_dir() {
+                return Err(format!("Refusing move_file on directory '{}' because directory renames cannot be atomically journaled", src.display()));
+            }
+            let txs = journal.lock().ok().map(|mut j| {
+                (
+                    j.record_mutation("move_file", &src),
+                    j.record_mutation("move_file", &dst),
+                )
+            });
             if let Some(parent) = dst.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            fs::rename(&src, &dst).map_err(|e| {
-                format!(
+            if let Err(e) = fs::rename(&src, &dst) {
+                if let (Some((id1, id2)), Ok(mut j)) = (txs, journal.lock()) {
+                    j.discard_tx(&id2);
+                    j.discard_tx(&id1);
+                }
+                return Err(format!(
                     "Failed to move '{}' -> '{}': {e}",
                     src.display(),
                     dst.display()
-                )
-            })?;
+                ));
+            }
             Ok((
                 json!({
                     "success": true,
@@ -373,13 +412,17 @@ pub fn dispatch_fs_tool(
         }
         "list_dir" => {
             let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
             let rd = fs::read_dir(&resolved)
                 .map_err(|e| format!("Failed to list '{}': {e}", resolved.display()))?;
             let mut entries = Vec::new();
             for entry in rd.flatten() {
-                if verify_model_path_access(&entry.path()).is_err() {
+                let ep = entry.path();
+                if fs::symlink_metadata(&ep)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(true)
+                    || verify_model_path_access(&ep).is_err()
+                {
                     continue;
                 }
                 let meta = entry.metadata().ok();
@@ -408,8 +451,7 @@ pub fn dispatch_fs_tool(
                 .to_lowercase();
             let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
             let max_depth = args.get("maxDepth").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
             let mut matches = Vec::new();
             walk_find_files(&resolved, &resolved, &query, 0, max_depth, &mut matches);
             matches.sort();
@@ -423,8 +465,7 @@ pub fn dispatch_fs_tool(
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'path'")?;
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
             if !resolved.exists() {
                 return Ok((
                     json!({ "exists": false, "path": resolved.to_string_lossy() }),
@@ -435,11 +476,28 @@ pub fn dispatch_fs_tool(
             let mut sha256_hex = None;
             let mut lines_count = None;
             if meta.is_file() && meta.len() <= 10 * 1024 * 1024 {
-                if let Ok(bytes) = fs::read(&resolved) {
-                    let mut hasher = Sha256::new();
-                    hasher.update(&bytes);
-                    sha256_hex = Some(format!("{:x}", hasher.finalize()));
-                    lines_count = Some(bytes.iter().filter(|&&b| b == b'\n').count() + 1);
+                if let Ok(file) = fs::File::open(&resolved) {
+                    use std::io::Read;
+                    let mut bytes = Vec::new();
+                    if file
+                        .take(10 * 1024 * 1024 + 1)
+                        .read_to_end(&mut bytes)
+                        .is_ok()
+                        && bytes.len() <= 10 * 1024 * 1024
+                    {
+                        let mut hasher = Sha256::new();
+                        hasher.update(&bytes);
+                        sha256_hex = Some(format!("{:x}", hasher.finalize()));
+                        lines_count = Some(if bytes.is_empty() {
+                            0
+                        } else {
+                            let mut c = bytes.iter().filter(|&&b| b == b'\n').count();
+                            if bytes.last() != Some(&b'\n') {
+                                c += 1;
+                            }
+                            c
+                        });
+                    }
                 }
             }
             Ok((
@@ -457,8 +515,7 @@ pub fn dispatch_fs_tool(
         "directory_tree" => {
             let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
             let max_depth = args.get("maxDepth").and_then(|v| v.as_u64()).unwrap_or(3) as usize;
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
             let mut lines = vec![resolved
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -480,7 +537,7 @@ pub fn dispatch_fs_tool(
                 .get("maxResults")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(100) as usize;
-            let resolved = resolve_workspace_path(cwd, raw_path);
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
             let hits = execute_grep_search(&resolved, query, case_insensitive, max_results)?;
             Ok((
                 json!({ "query": query, "count": hits.len(), "matches": hits }),
@@ -499,8 +556,7 @@ pub fn dispatch_fs_tool(
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_lowercase());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(60) as usize;
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
             let symbols =
                 extract_workspace_symbols(&resolved, cwd, &query, kind_filter.as_deref(), limit);
             Ok((json!({ "count": symbols.len(), "symbols": symbols }), false))
@@ -519,8 +575,7 @@ pub fn dispatch_fs_tool(
                 .get("dryRun")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let resolved = resolve_workspace_path(cwd, raw_path);
-            verify_model_path_access(&resolved)?;
+            let resolved = resolve_and_verify_workspace_path(cwd, raw_path)?;
             batch_replace_regex_files(cwd, &resolved, find_pat, replace_with, dry_run, journal)
         }
         "list_skills" => {
@@ -557,4 +612,33 @@ pub fn dispatch_fs_tool(
         }
         other => Err(format!("Unsupported filesystem tool '{other}'")),
     }
+}
+
+fn collect_all_files_for_delete(
+    dir: &Path,
+    out: &mut Vec<std::path::PathBuf>,
+    depth: usize,
+    cap: usize,
+) -> Result<(), String> {
+    if depth > 32 {
+        return Err("Directory nesting exceeds safe delete journaling depth".to_string());
+    }
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed reading directory '{}': {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&p) {
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                collect_all_files_for_delete(&p, out, depth + 1, cap)?;
+            } else {
+                if out.len() >= cap {
+                    return Err(format!(
+                        "Refusing recursive delete exceeding {cap} journaled files"
+                    ));
+                }
+                out.push(p);
+            }
+        }
+    }
+    Ok(())
 }

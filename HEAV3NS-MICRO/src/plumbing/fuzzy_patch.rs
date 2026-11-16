@@ -143,19 +143,46 @@ pub fn heal_fuzzy_patch(file_content: &str, target_snippet: &str) -> Option<(Str
         }
     }
     let file_lines: Vec<&str> = file_content.lines().collect();
-    let target_lines: Vec<&str> = target_snippet
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
+    let raw_target_lines: Vec<&str> = target_snippet.lines().collect();
+    let sep = if file_content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    if !raw_target_lines.is_empty() && file_lines.len() >= raw_target_lines.len() {
+        for i in 0..=(file_lines.len() - raw_target_lines.len()) {
+            if (0..raw_target_lines.len())
+                .all(|j| file_lines[i + j].trim() == raw_target_lines[j].trim())
+            {
+                let matched = file_lines[i..i + raw_target_lines.len()].join(sep);
+                if file_content.contains(&matched) {
+                    return Some((matched, 0.90));
+                }
+            }
+        }
+    }
+    let mut target_lines = raw_target_lines;
+    while target_lines.first().is_some_and(|l| l.trim().is_empty()) {
+        target_lines.remove(0);
+    }
+    while target_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        target_lines.pop();
+    }
     if target_lines.is_empty() || file_lines.len() < target_lines.len() {
         return None;
     }
 
     for i in 0..=(file_lines.len() - target_lines.len()) {
         if (0..target_lines.len()).all(|j| file_lines[i + j].trim() == target_lines[j].trim()) {
-            let matched = file_lines[i..i + target_lines.len()].join("\n");
+            let matched = file_lines[i..i + target_lines.len()].join(sep);
             if file_content.contains(&matched) {
                 return Some((matched, 0.95));
+            }
+            if sep == "\r\n" {
+                let lf_matched = file_lines[i..i + target_lines.len()].join("\n");
+                if file_content.contains(&lf_matched) {
+                    return Some((lf_matched, 0.95));
+                }
             }
         }
     }
@@ -211,7 +238,11 @@ impl DeterministicPatchEngine {
             if let Some(t) = cur_type.take() {
                 if !cur_path.is_empty() {
                     let add_content = if t == "add" {
-                        Some(std::mem::take(add_lines).join("\n") + "\n")
+                        Some(if add_lines.is_empty() {
+                            String::new()
+                        } else {
+                            std::mem::take(add_lines).join("\n") + "\n"
+                        })
                     } else {
                         None
                     };
@@ -336,7 +367,9 @@ impl DeterministicPatchEngine {
             if !cur_hunk.is_empty() {
                 cur_hunks.push(std::mem::take(cur_hunk));
             }
-            if !cur_file.is_empty() && (!cur_hunks.is_empty() || *cur_type == "delete") {
+            if !cur_file.is_empty()
+                && (!cur_hunks.is_empty() || *cur_type == "delete" || *cur_type == "add")
+            {
                 let add_content = if *cur_type == "add" {
                     let lines: Vec<String> = cur_hunks
                         .iter()
@@ -344,7 +377,11 @@ impl DeterministicPatchEngine {
                         .filter(|l| l.prefix == '+')
                         .map(|l| l.content.clone())
                         .collect();
-                    Some(lines.join("\n") + "\n")
+                    Some(if lines.is_empty() {
+                        String::new()
+                    } else {
+                        lines.join("\n") + "\n"
+                    })
                 } else {
                     None
                 };
@@ -359,55 +396,84 @@ impl DeterministicPatchEngine {
             cur_hunks.clear();
         };
 
+        let (mut rem_old, mut rem_new) = (0usize, 0usize);
         for line in diff_text.lines() {
-            if let Some(rest) = line.strip_prefix("--- ") {
-                flush(
-                    &mut ops,
-                    &mut cur_file,
-                    &mut cur_type,
-                    &mut cur_hunks,
-                    &mut cur_hunk,
-                );
-                let p = rest.trim();
-                is_old_null = p == "/dev/null";
-                old_file = p
-                    .strip_prefix("a/")
-                    .or_else(|| p.strip_prefix("b/"))
-                    .unwrap_or(p)
-                    .to_string();
-                continue;
+            if rem_old == 0 && rem_new == 0 {
+                if let Some(rest) = line.strip_prefix("--- ") {
+                    flush(
+                        &mut ops,
+                        &mut cur_file,
+                        &mut cur_type,
+                        &mut cur_hunks,
+                        &mut cur_hunk,
+                    );
+                    let p = rest.split('\t').next().unwrap_or(rest).trim();
+                    is_old_null = p == "/dev/null";
+                    old_file = p
+                        .strip_prefix("a/")
+                        .or_else(|| p.strip_prefix("b/"))
+                        .unwrap_or(p)
+                        .to_string();
+                    continue;
+                }
+                if let Some(rest) = line.strip_prefix("+++ ") {
+                    let p = rest.split('\t').next().unwrap_or(rest).trim();
+                    let is_new_null = p == "/dev/null";
+                    let new_file = p
+                        .strip_prefix("b/")
+                        .or_else(|| p.strip_prefix("a/"))
+                        .unwrap_or(p)
+                        .to_string();
+                    cur_file = if is_new_null {
+                        old_file.clone()
+                    } else {
+                        new_file
+                    };
+                    cur_type = if is_old_null {
+                        "add"
+                    } else if is_new_null {
+                        "delete"
+                    } else {
+                        "update"
+                    };
+                    continue;
+                }
             }
-            if let Some(rest) = line.strip_prefix("+++ ") {
-                let p = rest.trim();
-                let is_new_null = p == "/dev/null";
-                let new_file = p
-                    .strip_prefix("b/")
-                    .or_else(|| p.strip_prefix("a/"))
-                    .unwrap_or(p)
-                    .to_string();
-                cur_file = if is_new_null {
-                    old_file.clone()
-                } else {
-                    new_file
-                };
-                cur_type = if is_old_null {
-                    "add"
-                } else if is_new_null {
-                    "delete"
-                } else {
-                    "update"
-                };
-                continue;
-            }
-            if line.starts_with("@@ ") {
+            if let Some(rest) = line.strip_prefix("@@ ") {
                 if !cur_hunk.is_empty() {
                     cur_hunks.push(std::mem::take(&mut cur_hunk));
                 }
+                let header = rest.split("@@").next().unwrap_or("");
+                rem_old = header
+                    .split_whitespace()
+                    .find_map(|t| t.strip_prefix('-'))
+                    .and_then(|s| s.split(',').nth(1))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1);
+                rem_new = header
+                    .split_whitespace()
+                    .find_map(|t| t.strip_prefix('+'))
+                    .and_then(|s| s.split(',').nth(1))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1);
                 continue;
             }
             if !cur_file.is_empty() {
                 if let Some(first) = line.chars().next() {
                     if matches!(first, ' ' | '-' | '+') {
+                        match first {
+                            ' ' => {
+                                rem_old = rem_old.saturating_sub(1);
+                                rem_new = rem_new.saturating_sub(1);
+                            }
+                            '-' => {
+                                rem_old = rem_old.saturating_sub(1);
+                            }
+                            '+' => {
+                                rem_new = rem_new.saturating_sub(1);
+                            }
+                            _ => {}
+                        }
                         cur_hunk.push(PatchHunkLine {
                             prefix: first,
                             content: line[first.len_utf8()..].to_string(),
@@ -440,12 +506,28 @@ impl DeterministicPatchEngine {
                 .map(|l| l.content.as_str())
                 .collect();
             let target_block = target_lines.join("\n");
-            let replacement_block = replacement_lines.join("\n");
-            if target_block.is_empty() {
-                current.push_str(&replacement_block);
-                continue;
+            if target_lines.is_empty() {
+                let replacement_block = replacement_lines.join(if current.contains("\r\n") {
+                    "\r\n"
+                } else {
+                    "\n"
+                });
+                if current.is_empty() {
+                    current.push_str(&replacement_block);
+                    continue;
+                }
+                return Err(format!(
+                    "Hunk #{} contains pure additions without context anchors",
+                    idx + 1
+                ));
             }
             if let Some((matched, _)) = heal_fuzzy_patch(&current, &target_block) {
+                let rep_sep = if matched.contains("\r\n") {
+                    "\r\n"
+                } else {
+                    "\n"
+                };
+                let replacement_block = replacement_lines.join(rep_sep);
                 current = current.replacen(&matched, &replacement_block, 1);
             } else {
                 return Err(format!("Hunk #{} failed to match in target file", idx + 1));

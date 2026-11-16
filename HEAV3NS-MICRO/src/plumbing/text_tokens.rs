@@ -357,9 +357,8 @@ pub fn canonical_tool_name(name: &str) -> &str {
         | "gui_action"
         | "computer_use" => "computer_use",
         "browser_navigate" | "browser_snapshot" | "browser_click" | "browser_type"
-        | "browser_dialog" | "browser_eval" | "cdp_navigate" | "cdp_snapshot" | "browser_use" => {
-            "browser_use"
-        }
+        | "browser_dialog" | "browser_eval" | "cdp_navigate" | "cdp_snapshot"
+        | "browser_action" | "browser_use" => "browser_use",
         "vision_describe" | "vision_generate" | "inspect_image" | "decode_image"
         | "vision_inspect" => "vision_inspect",
         "skill_forge_custom"

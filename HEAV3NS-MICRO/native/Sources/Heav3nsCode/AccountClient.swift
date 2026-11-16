@@ -29,7 +29,14 @@ final class AccountClient {
             try start()
             callbacks[id] = completion
             var data = try JSONSerialization.data(withJSONObject: params.merging(["v": 1, "id": id, "method": method]) { _, reserved in reserved }); data.append(10)
-            try input?.fileHandleForWriting.write(contentsOf: data)
+            do {
+                try input?.fileHandleForWriting.write(contentsOf: data)
+            } catch {
+                callbacks.removeValue(forKey: id)
+                stop(message: error.localizedDescription)
+                completion(.failure(error))
+                return
+            }
             deadlines[id] = .now() + (method == "signIn" ? 180 : 15)
             scheduleDeadline()
         } catch { callbacks.removeValue(forKey: id); completion(.failure(error)) }
@@ -75,7 +82,14 @@ final class AccountClient {
         child.environment = env.merging(["NO_COLOR": "1", "TERM": "dumb"]) { _, value in value }
         child.standardInput = writer; child.standardOutput = reader; child.standardError = FileHandle.nullDevice
         reader.fileHandleForReading.readabilityHandler = { [weak frames] handle in frames?.read(handle) }
-        try child.run(); process = child
+        do {
+            try child.run()
+            process = child
+        } catch {
+            try? writer.fileHandleForReading.close(); try? reader.fileHandleForWriting.close()
+            stop(message: error.localizedDescription)
+            throw error
+        }
         try? writer.fileHandleForReading.close(); try? reader.fileHandleForWriting.close()
     }
     private func receive(_ frame: [String: Any]) {
@@ -85,7 +99,8 @@ final class AccountClient {
         }
         guard let id = frame["id"] as? String, let callback = callbacks.removeValue(forKey: id) else { return }
         deadlines.removeValue(forKey: id); scheduleDeadline()
-        if let error = frame["error"] as? String { callback(.failure(BridgeError.message(error))) }
+        let explanation = (frame["error"] as? String) ?? ((frame["error"] as? [String: Any])?["message"] as? String)
+        if let explanation { callback(.failure(BridgeError.message(explanation))) }
         else if let result = frame["result"] as? [String: Any] { callback(.success(result)) }
         else { callback(.failure(BridgeError.message("The account service returned an invalid response."))) }
     }
@@ -114,5 +129,5 @@ final class AccountClient {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if child?.isRunning == true { child?.terminate() } }
         for callback in pending.values { callback(.failure(BridgeError.message(message))) }
     }
-    deinit { reader?.stop(); deadlineTimer?.cancel(); output?.fileHandleForReading.readabilityHandler = nil; try? input?.fileHandleForWriting.close(); if process?.isRunning == true { process?.terminate() } }
+    deinit { reader?.stop(); deadlineTimer?.cancel(); output?.fileHandleForReading.readabilityHandler = nil; try? output?.fileHandleForReading.close(); try? input?.fileHandleForWriting.close(); if process?.isRunning == true { process?.terminate() } }
 }

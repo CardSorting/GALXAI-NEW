@@ -29,6 +29,18 @@ pub struct Heav3nsUserConfig {
 }
 
 impl Heav3nsUserConfig {
+    pub fn redacted_for_display(&self) -> Self {
+        let mut out = self.clone();
+        out.api_key = out
+            .api_key
+            .as_deref()
+            .map(crate::plumbing::text_tokens::mask_secret_preview);
+        for v in out.provider_keys.values_mut() {
+            *v = crate::plumbing::text_tokens::mask_secret_preview(v);
+        }
+        out
+    }
+
     pub fn config_dir() -> PathBuf {
         if let Ok(home) = env::var("HOME") {
             PathBuf::from(home).join(".heav3ns")
@@ -43,8 +55,16 @@ impl Heav3nsUserConfig {
 
     pub fn load() -> Option<Self> {
         let path = Self::config_path();
-        let content = fs::read_to_string(path).ok()?;
-        serde_json::from_str(&content).ok()
+        let content = fs::read_to_string(&path).ok()?;
+        match serde_json::from_str(&content) {
+            Ok(cfg) => Some(cfg),
+            Err(_) => {
+                // Preserve corrupted config so subsequent saves do not silently destroy user keys.
+                let backup = path.with_extension(format!("json.corrupt.{}", std::process::id()));
+                let _ = fs::copy(&path, &backup);
+                None
+            }
+        }
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -58,11 +78,25 @@ impl Heav3nsUserConfig {
         let path = Self::config_path();
         let json_str = serde_json::to_string_pretty(self)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        fs::write(&path, json_str)?;
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            f.write_all(json_str.as_bytes())?;
+        }
+        #[cfg(not(unix))]
+        fs::write(&tmp, &json_str)?;
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
         }
         Ok(())
     }
@@ -80,7 +114,15 @@ impl Heav3nsUserConfig {
                 let stripped = trimmed.strip_prefix("export ").unwrap_or(trimmed).trim();
                 if let Some((k, v)) = stripped.split_once('=') {
                     let key = k.trim();
-                    let val = v.trim().trim_matches('"').trim_matches('\'');
+                    let raw_v = v.trim();
+                    let val = if raw_v.starts_with('"') || raw_v.starts_with('\'') {
+                        raw_v.trim_matches('"').trim_matches('\'')
+                    } else {
+                        raw_v
+                            .split_once('#')
+                            .map(|(a, _)| a.trim())
+                            .unwrap_or(raw_v)
+                    };
                     if !key.is_empty() && !val.is_empty() {
                         map.insert(key.to_string(), val.to_string());
                     }
@@ -286,9 +328,11 @@ pub fn parse_args_from(args: Vec<String>) -> CliOptions {
                             opts.mode = RunMode::ConfigShow;
                             i += 1;
                         }
-                    } else {
+                    } else if sub == "show" {
                         opts.mode = RunMode::ConfigShow;
                         i += 1;
+                    } else {
+                        opts.mode = RunMode::ConfigShow;
                     }
                 } else {
                     opts.mode = RunMode::ConfigShow;

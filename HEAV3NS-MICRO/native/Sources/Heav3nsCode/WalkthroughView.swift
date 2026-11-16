@@ -528,7 +528,7 @@ final class WalkthroughView: NSView, NSTableViewDataSource, NSTableViewDelegate,
                 let inserted = IndexSet(difference.insertions.compactMap { if case .insert(let index, _, _) = $0 { return index }; return nil })
                 table.beginUpdates(); table.removeRows(at: removed, withAnimation: []); table.insertRows(at: inserted, withAnimation: []); table.endUpdates()
             }
-            let previous = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
+            let previous = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             let changed = IndexSet(next.indices.filter { previous[next[$0].id] != next[$0] })
             if !changed.isEmpty {
                 for row in changed {
@@ -590,11 +590,13 @@ final class WalkthroughView: NSView, NSTableViewDataSource, NSTableViewDelegate,
     private func updateLatest() { latest.isHidden = visibleActivities.isEmpty || scroll.documentVisibleRect.maxY >= table.bounds.height - 35 }
     func numberOfRows(in tableView: NSTableView) -> Int { visibleActivities.count }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard visibleActivities.indices.contains(row) else { return 58 }
         let activity = visibleActivities[row]
         let extraLink = activity.preview != nil || activity.isIssue ? 1 : 0
         return expanded.contains(activity.id) ? 74 + ActivityCell.detailHeight(activity.presentedDetail(live: runIsLive, connected: connected, paused: selectedState == "awaiting_approval"), width: tableView.bounds.width) + CGFloat(activity.files.count + extraLink) * 27 + (activity.preview == nil ? 0 : 147) : 58
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard visibleActivities.indices.contains(row) else { return nil }
         let activity = visibleActivities[row]
         let cell = tableView.makeView(withIdentifier: .init("activity"), owner: self) as? ActivityCell ?? ActivityCell()
         cell.identifier = .init("activity")
@@ -615,5 +617,11 @@ final class WalkthroughView: NSView, NSTableViewDataSource, NSTableViewDelegate,
     var diagnostics: [String: Any] {
         ["progressSummary": progressSummary.stringValue, "filter": selectedFilter.rawValue, "coverage": coverage.stringValue, "selectedRun": selectedID ?? "", "pinnedRun": pinnedID ?? "", "stage": stage, "animating": isAnimating, "visibleActivities": visibleActivities.count, "expandedActivities": expanded.count, "reduceMotion": reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "continuationVisible": !resume.isHidden, "continuationEnabled": resume.isEnabled, "continuationTitle": resume.title]
     }
-    func dispose() {}
+    func dispose() {
+        if let preferenceObserver { NSWorkspace.shared.notificationCenter.removeObserver(preferenceObserver); self.preferenceObserver = nil }
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver); self.scrollObserver = nil }
+        onSelection = nil; onOpenFile = nil; onChanges = nil; onOutput = nil; onReview = nil
+        onRetryLoad = nil; onContinue = nil; onMoveProjectTask = nil; onPreviousTaskPage = nil
+        onNextTaskPage = nil; onProjectTaskFilters = nil
+    }
 }

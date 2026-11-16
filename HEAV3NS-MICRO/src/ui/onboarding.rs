@@ -693,7 +693,8 @@ pub fn run_init_wizard(cwd: &Path) -> io::Result<()> {
             io::stdout().flush()?;
             let mut confirm = String::new();
             io::stdin().read_line(&mut confirm)?;
-            if confirm.trim().eq_ignore_ascii_case("n") {
+            let c = confirm.trim();
+            if c.eq_ignore_ascii_case("n") || c.eq_ignore_ascii_case("no") {
                 print!("Enter API key: ");
                 io::stdout().flush()?;
                 let mut key_in = String::new();
@@ -739,10 +740,10 @@ pub fn run_init_wizard(cwd: &Path) -> io::Result<()> {
         new_cfg.set_provider_key(provider, k.clone());
     }
     if endpoint != default_endpoint {
-        let slot = desc.map(|d| d.secret_slot).unwrap_or(provider);
+        let canonical_id = desc.map(|d| d.id).unwrap_or(provider);
         new_cfg
             .provider_endpoints
-            .insert(slot.to_string(), endpoint.clone());
+            .insert(canonical_id.to_string(), endpoint.clone());
     }
 
     new_cfg.save()?;

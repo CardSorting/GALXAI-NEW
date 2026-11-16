@@ -28,8 +28,8 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSTableViewDa
     let attachmentBar = AttachmentTokenBar()
     let jumpBar = NSPathControl()
     let toolbarHistory = NSSegmentedControl(images: [
-        NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back in history")!,
-        NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Forward in history")!
+        NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back in history") ?? NSImage(),
+        NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Forward in history") ?? NSImage()
     ], trackingMode: .momentary, target: nil, action: nil)
     let transcript = NSTableView()
     let transcriptScroll = TranscriptScrollView()
@@ -83,12 +83,15 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSTableViewDa
     var switchingConversation = false
     var expectedConversation: String?
     var conversationGeneration = 0
+    var conversationSwitchGeneration = 0
     var draftByConversation = [String: String]()
     let approval = NSStackView()
     let approvalText = NSTextView()
     let reviewApprovalButton = NSButton(title: "Review Request…", target: nil, action: nil)
     let denyButton = NSButton(title: "Deny", target: nil, action: nil); let allowSessionButton = NSButton(title: "Allow for Session", target: nil, action: nil); let allowButton = NSButton(title: "Allow Once", target: nil, action: nil)
     var activePosture: ExecutionPostureStop = .autoReview
+    var postureGeneration = 0
+    var undoPending = false
     let postureButton = NSButton(title: "Posture: Auto-Review", target: nil, action: nil)
     let receiptBar = TurnReceiptSummaryBar()
     var pendingLineJump: (line: Int, column: Int)?
@@ -251,6 +254,12 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSTableViewDa
 
     /// Releases timers, observers, and auxiliary windows to ensure clean termination (`SPI-110`).
     func dispose() {
+        inspectionGeneration += 1
+        navigationGeneration += 1
+        conversationGeneration += 1
+        conversationSwitchGeneration += 1
+        walkthroughLoadGeneration += 1
+        viewportBranchGeneration += 1
         viewportBranchTimer?.invalidate(); viewportBranchTimer = nil
         viewportSaveTimer?.invalidate(); viewportSaveTimer = nil
         workspaceRefreshTimer?.invalidate(); workspaceRefreshTimer = nil
@@ -259,14 +268,20 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSTableViewDa
         layoutTimer?.invalidate(); layoutTimer = nil
         if let viewportObserver { NotificationCenter.default.removeObserver(viewportObserver); self.viewportObserver = nil }
         binaryDocumentLoader?.cancel(); binaryDocumentLoader = nil
+        approvalReview?.dispose(); approvalReview = nil
+        queueEditor?.dispose(); queueEditor = nil
+        if queuePopover.isShown { queuePopover.close() }
         memoryWindow?.dismiss(); memoryWindow = nil
-        palette?.cancelOperation(nil); palette = nil
+        palette?.dispose(); palette = nil
         quickOpen?.dispose(); quickOpen = nil
         receiptBar.dispose()
         composer.dispose()
         turnScrubber.dispose()
-        modelPicker?.dismiss(restoreFocus: false); modelPicker = nil
-        checkpointWindow?.close(); checkpointWindow = nil
+        documentView.dispose()
+        projectRun.setVisible(false)
+        projectRun.dispose()
+        modelPicker?.dispose(); modelPicker?.dismiss(restoreFocus: false); modelPicker = nil
+        checkpointWindow?.dispose(); checkpointWindow = nil
     }
 
     func button(_ title: String, _ action: Selector, symbol: String? = nil) -> NSButton {
@@ -521,6 +536,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSTableViewDa
         composerBottomBar.addArrangedSubview(queueButton)
         queuePopover.behavior = .transient; queuePopover.contentViewController = queueContent
         queueContent.onRemove = { [weak self] in self?.removeQueued($0) }
+        queueContent.onEdit = { [weak self] in self?.editQueued($0) }
         sendButton.target = self; sendButton.action = #selector(submit); sendButton.bezelStyle = .rounded
         sendButton.bezelColor = .controlAccentColor
         sendButton.keyEquivalent = "\r"
@@ -657,8 +673,9 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSTableViewDa
         let short = (window?.frame.height ?? 800) < 640
         navigation.previewsSelection = !short
         leftSidebar.isHidden = narrow ? !compactSidebarRevealed : !sidebarPreferred
-        conversations.isHidden = leftSidebar.isHidden || navigatorTabs.selectedSegment != 0
-        navigation.isHidden = leftSidebar.isHidden || navigatorTabs.selectedSegment == 0
+        let showNav = navigatorTabs.selectedSegment != 0 || navigation.destination == .sessions
+        conversations.isHidden = leftSidebar.isHidden || showNav
+        navigation.isHidden = leftSidebar.isHidden || !showNav
         surfaces.isHidden = !narrow
         contextPanel.isHidden = !showingInspector || (narrow && (surfaces.selectedSegment == 0 || compactSidebarRevealed))
         contextSeparator.isHidden = contextPanel.isHidden
@@ -723,9 +740,10 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSTableViewDa
     }
 
     func windowWillClose(_ notification: Notification) {
-        dispose()
+        closing = true
         saveViewport()
         saveDraft()
+        dispose()
         client.closeInput()
         onClosed?()
     }
@@ -738,6 +756,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSTableViewDa
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard rows.indices.contains(row) else { return nil }
         let value = rows[row]
         return TranscriptMessageCell(value, expanded: expandedActions.contains(value.id), toggle: { [weak self] in
             guard let self else { return }

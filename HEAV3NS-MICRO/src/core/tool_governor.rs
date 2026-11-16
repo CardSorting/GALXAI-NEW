@@ -61,6 +61,9 @@ impl FileReadTracker {
                 | "replace_file_content"
                 | "multi_replace_file_content"
                 | "edit_file_anchored"
+                | "move_file"
+                | "apply_unified_diff"
+                | "delete_file"
         );
         if !is_file_edit {
             return Ok(());
@@ -103,10 +106,36 @@ impl FileReadTracker {
     pub fn reset_stamps(&mut self) {
         self.stamps.clear();
     }
+
+    pub fn is_disk_fresh(&self, path: &Path) -> bool {
+        let key = normalize_tracker_key(path);
+        let Some(stamp) = self.stamps.get(&key) else {
+            return false;
+        };
+        let Ok(disk_bytes) = fs::read(&key) else {
+            return false;
+        };
+        fnv1a_32(&disk_bytes) == stamp.fnv1a_hash && disk_bytes.len() as u64 == stamp.byte_len
+    }
 }
 
-fn normalize_tracker_key(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+pub(crate) fn normalize_tracker_key(path: &Path) -> PathBuf {
+    if let Ok(c) = fs::canonicalize(path) {
+        return c;
+    }
+    let mut cur = path;
+    let mut tail = Vec::new();
+    while let (Some(parent), Some(name)) = (cur.parent(), cur.file_name()) {
+        tail.push(name);
+        if let Ok(mut c) = fs::canonicalize(parent) {
+            for seg in tail.into_iter().rev() {
+                c.push(seg);
+            }
+            return c;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
 }
 
 /// Deterministic SHA-256 keyed in-memory read cache with path invalidation.
@@ -184,6 +213,7 @@ impl ToolExecutionCache {
 #[derive(Debug, Default)]
 pub struct ToolOutputGovernor {
     spills: BTreeMap<String, Vec<String>>,
+    spill_order: VecDeque<String>,
     pub max_chars: usize,
     pub max_lines: usize,
     seq: u64,
@@ -193,6 +223,7 @@ impl ToolOutputGovernor {
     pub const fn new() -> Self {
         Self {
             spills: BTreeMap::new(),
+            spill_order: VecDeque::new(),
             max_chars: 16_000,
             max_lines: 250,
             seq: 0,
@@ -216,26 +247,46 @@ impl ToolOutputGovernor {
         self.seq += 1;
         let spill_id = format!("spill_{}", self.seq);
         let owned_lines: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
-        if self.spills.len() >= 64 {
-            self.spills.clear();
+        while self.spills.len() >= 64 {
+            if let Some(oldest_id) = self.spill_order.pop_front() {
+                self.spills.remove(&oldest_id);
+            } else {
+                break;
+            }
         }
+        self.spill_order.push_back(spill_id.clone());
         self.spills.insert(spill_id.clone(), owned_lines);
+
+        if lines.len() <= 1 && raw.len() > self.max_chars {
+            let notice = format!("\n... [output truncated; call retrieve_spill_content with spillId '{spill_id}'] ...");
+            let prefix = safe_utf8_prefix(&raw, self.max_chars.saturating_sub(notice.len()));
+            return GovernedOutput {
+                output_text: format!("{prefix}{notice}"),
+                was_truncated: true,
+                spill_id: Some(spill_id),
+            };
+        }
 
         let head_count = (self.max_lines / 2).max(20).min(lines.len());
         let tail_count = (self.max_lines / 4)
             .max(10)
             .min(lines.len().saturating_sub(head_count));
+        let notice = format!("... [output truncated; call retrieve_spill_content with spillId '{spill_id}' to inspect more] ...");
         let mut preview = Vec::with_capacity(head_count + tail_count + 1);
         preview.extend_from_slice(&lines[..head_count]);
-        preview.push(
-            "... [output truncated; call retrieve_spill_content with spillId to inspect more] ...",
-        );
+        preview.push(notice.as_str());
         if tail_count > 0 {
             preview.extend_from_slice(&lines[lines.len() - tail_count..]);
         }
         let mut joined = preview.join("\n");
         if joined.len() > self.max_chars {
-            joined = safe_utf8_prefix(&joined, self.max_chars).to_string();
+            let keep = self.max_chars.saturating_sub(notice.len() + 1);
+            let prefix = safe_utf8_prefix(&joined, keep);
+            joined = if prefix.is_empty() {
+                safe_utf8_prefix(&notice, self.max_chars).to_string()
+            } else {
+                format!("{prefix}\n{notice}")
+            };
         }
         GovernedOutput {
             output_text: joined,
@@ -252,9 +303,9 @@ impl ToolOutputGovernor {
     ) -> Option<Value> {
         let lines = self.spills.get(spill_id)?;
         let total = lines.len();
-        let start = start_line.max(1).min(total.max(1));
-        let end = end_line.unwrap_or(start + 150).min(total);
-        let slice = if start <= end && total > 0 {
+        let start = start_line.max(1);
+        let end = end_line.unwrap_or(start.saturating_add(150)).min(total);
+        let slice = if start <= total && start <= end && total > 0 {
             lines[start - 1..end].join("\n")
         } else {
             String::new()
@@ -271,6 +322,7 @@ impl ToolOutputGovernor {
 
     pub extern "Rust" fn clear(&mut self) {
         self.spills.clear();
+        self.spill_order.clear();
     }
 }
 

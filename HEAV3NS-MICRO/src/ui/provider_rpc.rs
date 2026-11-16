@@ -21,10 +21,42 @@ fn is_valid_ipc_model_id(raw: &str) -> bool {
     if !first.is_ascii_alphanumeric() {
         return false;
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '[' | ']' | '-'))
+    chars.all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '.' | '_' | ':' | '/' | '[' | ']' | '-' | '@' | '+')
+    })
+}
+
+/// Handles ChatGPT multi-account mutations (`switch`, `rename`, `remove`, `signOut`, `clearLimit`, `setAuto`).
+pub fn handle_account_mutation_rpc(method: &str, params: &Value) -> Result<Value, String> {
+    let store = AgentEngine::default_account_store();
+    let target = params.get("account").and_then(Value::as_str).unwrap_or("");
+    match method {
+        "switch" => store.switch_account(target),
+        "rename" => {
+            let label = params.get("label").and_then(Value::as_str).unwrap_or("");
+            store.rename_account(target, label)
+        }
+        "remove" => store.remove_account(target),
+        "signOut" => {
+            let all = params.get("all").and_then(Value::as_bool).unwrap_or(true);
+            store.sign_out(all)
+        }
+        "clearLimit" => store.clear_limit(target),
+        "setAuto" => {
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            store.set_auto_switch(enabled)
+        }
+        _ => Ok(store.rpc_snapshot()),
+    }
 }
 
 /// Handles `<provider>.{status,saveKey,clearKey}` and `provider.{status,saveKey,clearKey}` RPCs across all 43+ providers.
+pub(crate) static USER_CONFIG_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn handle_provider_credential_rpc(
     method: &str,
     params: &Value,
@@ -44,9 +76,21 @@ pub fn handle_provider_credential_rpc(
         raw_prefix
     };
     let desc = lookup_provider_descriptor(target_raw);
+    if desc.is_none()
+        && (target_raw.is_empty()
+            || target_raw.len() > 64
+            || !target_raw
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
+    {
+        return json!({ "error": "Invalid provider identifier." });
+    }
     let slot = desc
         .map(|d| d.secret_slot.to_string())
         .unwrap_or_else(|| canonicalize_provider_id(target_raw));
+    if slot.is_empty() || slot.len() > 64 {
+        return json!({ "error": "Invalid provider slot." });
+    }
     let canon_id = desc
         .map(|d| d.id.to_string())
         .unwrap_or_else(|| slot.clone());
@@ -62,20 +106,41 @@ pub fn handle_provider_credential_rpc(
         keys.remove(&slot);
         keys.remove(raw_prefix);
         keys.remove(&canon_id);
+        keys.retain(|k, _| {
+            lookup_provider_descriptor(k)
+                .map(|d| !d.secret_slot.eq_ignore_ascii_case(&slot))
+                .unwrap_or(true)
+        });
         if persist {
+            let _cfg_guard = USER_CONFIG_IO_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(mut ucfg) = Heav3nsUserConfig::load() {
                 ucfg.set_provider_key(&slot, String::new());
+                let cfg_matches = ucfg.provider.as_deref().is_some_and(|p| {
+                    lookup_provider_descriptor(p)
+                        .map(|d| d.secret_slot.eq_ignore_ascii_case(&slot))
+                        .unwrap_or_else(|| {
+                            p.eq_ignore_ascii_case(&slot) || p.eq_ignore_ascii_case(&canon_id)
+                        })
+                });
+                if cfg_matches {
+                    ucfg.api_key = None;
+                }
                 let _ = ucfg.save();
             }
         }
         if affects_active {
+            let endpoints = Heav3nsUserConfig::load()
+                .map(|c| c.provider_endpoints)
+                .unwrap_or_default();
             engine.switch_http_provider_with_vault(
                 active_provider,
                 active_model,
                 None,
                 Some(String::new()),
                 keys,
-                &BTreeMap::new(),
+                &endpoints,
             );
         }
     };
@@ -88,24 +153,35 @@ pub fn handle_provider_credential_rpc(
                 .and_then(Value::as_str)
             {
                 let clean = raw_k.trim().to_string();
+                if clean.len() > 4096 {
+                    return json!({ "error": "API key exceeds 4096-byte safety limit." });
+                }
                 if clean.is_empty() {
                     apply_clear(provider_keys);
                 } else {
                     provider_keys.insert(slot.clone(), clean.clone());
-                    provider_keys.insert(raw_prefix.to_string(), clean.clone());
+                    if raw_prefix != "provider" {
+                        provider_keys.insert(raw_prefix.to_string(), clean.clone());
+                    }
                     if persist {
+                        let _cfg_guard = USER_CONFIG_IO_LOCK
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         let mut ucfg = Heav3nsUserConfig::load().unwrap_or_default();
                         ucfg.set_provider_key(&slot, clean.clone());
                         let _ = ucfg.save();
                     }
                     if affects_active {
+                        let endpoints = Heav3nsUserConfig::load()
+                            .map(|c| c.provider_endpoints)
+                            .unwrap_or_default();
                         engine.switch_http_provider_with_vault(
                             active_provider,
                             active_model,
                             None,
                             Some(clean),
                             provider_keys,
-                            &BTreeMap::new(),
+                            &endpoints,
                         );
                     }
                 }
@@ -117,7 +193,13 @@ pub fn handle_provider_credential_rpc(
 
     let saved_val = provider_keys
         .get(&slot)
-        .or_else(|| provider_keys.get(raw_prefix))
+        .or_else(|| {
+            if raw_prefix != "provider" {
+                provider_keys.get(raw_prefix)
+            } else {
+                None
+            }
+        })
         .cloned();
     let env_val = desc.and_then(|d| {
         d.env_vars
@@ -125,11 +207,13 @@ pub fn handle_provider_credential_rpc(
             .find_map(|ev| std::env::var(ev).ok().filter(|v| !v.trim().is_empty()))
     });
     let effective = saved_val.clone().or(env_val);
+    let has_oauth =
+        canon_id == "openai-codex" && AgentEngine::default_account_store().has_active_account();
     json!({
-        "provider": raw_prefix,
+        "provider": if raw_prefix == "provider" && !target_raw.is_empty() { target_raw } else { raw_prefix },
         "canonicalProvider": canon_id,
-        "configured": effective.is_some(),
-        "saved": saved_val.is_some(),
+        "configured": effective.is_some() || has_oauth,
+        "saved": saved_val.is_some() || has_oauth,
         "maskedKey": effective.as_deref().map(mask_secret_preview),
         "updatedAt": now_ms() as f64
     })

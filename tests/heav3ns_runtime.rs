@@ -458,3 +458,103 @@ fn test_r2_shared_directory_read_through_across_instances() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_heav3ns_micro_in_stream_sse_error_triggers_cooldown_and_redacts_secret() {
+    let sse_body = concat!(
+        "event: error\n",
+        "data: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Rate limit for sk-live-secret-tenant-key-9999\"}}\n\n"
+    );
+    let http_resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        sse_body.len(),
+        sse_body
+    );
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = spawn_mock_sse_server(http_resp, Arc::clone(&hits), 0).await;
+
+    let fabric = build_production_fabric("test-master-secret-v1", None, true).unwrap();
+    setup_tenant_pool(
+        &fabric,
+        "tenant_sse_err",
+        "tok_sse_err",
+        &endpoint,
+        HashMap::new(),
+    );
+
+    let sub = fabric
+        .submit_run(
+            "tenant_sse_err",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![],
+                input: vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: "Trigger in-stream SSE error".to_string(),
+                }],
+                stream: true,
+            },
+        )
+        .unwrap();
+
+    let err = fabric
+        .process_next_queue_item_async()
+        .await
+        .expect_err("in-stream SSE error should fail run");
+    assert!(err.to_string().contains("SSE stream error"));
+
+    let run = fabric
+        .ledger
+        .get_run_for_tenant("tenant_sse_err", &sub.run_id)
+        .unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    let err_msg = run.error_message.unwrap_or_default();
+    assert!(
+        !err_msg.contains("sk-live-secret-tenant-key-9999"),
+        "secret leaked in SSE error: {err_msg}"
+    );
+
+    let shard = fabric
+        .ledger
+        .get_shard_for_tenant("tenant_sse_err", "shard_live_1")
+        .unwrap();
+    assert_eq!(
+        shard.availability,
+        galxai::domain::ShardAvailability::Cooldown
+    );
+}
+
+#[tokio::test]
+async fn test_heav3ns_micro_blocks_loopback_default_endpoint_when_disallowed() {
+    let fabric = build_production_fabric("test-master-secret-v1", None, false).unwrap();
+    let mut cfg = HashMap::new();
+    cfg.insert("provider_id".to_string(), "ollama".to_string());
+    setup_tenant_pool(&fabric, "tenant_ssrf", "tok_ssrf", "", cfg);
+
+    let _sub = fabric
+        .submit_run(
+            "tenant_ssrf",
+            None,
+            RunSubmissionRequest {
+                model: "gpt-4o".to_string(),
+                provider: Some(ProviderKind::OpenAI),
+                pool_id: None,
+                required_capabilities: vec![],
+                input: vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: "Probe loopback".to_string(),
+                }],
+                stream: true,
+            },
+        )
+        .unwrap();
+
+    let err = fabric
+        .process_next_queue_item_async()
+        .await
+        .expect_err("loopback default endpoint must be rejected when allow_loopback_http=false");
+    assert!(err.to_string().contains("cleartext http://"));
+}

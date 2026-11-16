@@ -122,21 +122,9 @@ impl SpatialActionMediator {
             );
         }
 
-        if candidates.len() > 1
-            && contract.som_id.is_none()
-            && !contract
-                .target_selector
-                .as_deref()
-                .unwrap_or("")
-                .starts_with('s')
-        {
+        if candidates.len() > 1 && contract.som_id.is_none() {
             let candidate_ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
-            // If candidates share identical bounds or overlap, flag ambiguity unless disambiguated
-            if candidate_ids.len() > 1
-                && candidates[0].to_spatial_rect().area() == candidates[1].to_spatial_rect().area()
-            {
-                return SpatialGroundingResult::ambiguous(candidate_ids);
-            }
+            return SpatialGroundingResult::ambiguous(candidate_ids);
         }
 
         let target = &candidates[0];
@@ -267,10 +255,14 @@ impl SpatialActionMediator {
         if let Some(ref sel) = contract.target_selector {
             let trimmed = sel.trim();
             if let Some(tok) = trimmed.strip_prefix('s') {
-                if let Some((_, sid_str)) = tok.split_once(':') {
-                    if let Ok(sid) = sid_str.parse::<u32>() {
-                        if let Some(t) = self.active_scene.find_by_som(sid) {
-                            return vec![t];
+                if let Some((seq_str, sid_str)) = tok.split_once(':') {
+                    if let (Ok(seq), Ok(sid)) =
+                        (u64::from_str_radix(seq_str, 16), sid_str.parse::<u32>())
+                    {
+                        if seq == self.active_scene.frame_seq {
+                            if let Some(t) = self.active_scene.find_by_som(sid) {
+                                return vec![t];
+                            }
                         }
                     }
                 }
@@ -388,7 +380,8 @@ impl SpatialActionMediator {
         after: &SpatialScene,
         duration_ms: u64,
     ) -> SpatialExecutionReceipt {
-        let (verdict, postconditions_met, recovery_suggestion) = match action {
+        let lower_action = action.trim().to_ascii_lowercase();
+        let (verdict, postconditions_met, recovery_suggestion) = match lower_action.as_str() {
             "click" | "double_click" => {
                 if let Some(g) = grounded {
                     let target_focused_after = after
@@ -397,9 +390,20 @@ impl SpatialActionMediator {
                         .find(|t| t.id == g.target.id)
                         .map(|t| t.focused)
                         .unwrap_or(false);
-                    let url_changed =
-                        before.window_id != after.window_id || before.frame_seq != after.frame_seq;
-                    if target_focused_after || url_changed {
+                    let state_changed = before.window_id != after.window_id
+                        || before.targets.len() != after.targets.len()
+                        || before
+                            .targets
+                            .iter()
+                            .zip(after.targets.iter())
+                            .any(|(b, a)| {
+                                b.id != a.id
+                                    || b.bounds != a.bounds
+                                    || b.value != a.value
+                                    || b.focused != a.focused
+                                    || b.enabled != a.enabled
+                            });
+                    if target_focused_after || state_changed {
                         (AssuranceVerdict::Confirmed, true, None)
                     } else {
                         (
@@ -426,7 +430,7 @@ impl SpatialActionMediator {
                         .find(|t| t.id == g.target.id)
                         .map(|t| t.value.as_str())
                         .unwrap_or("");
-                    if new_val != old_val || !new_val.is_empty() {
+                    if new_val != old_val {
                         (AssuranceVerdict::Confirmed, true, None)
                     } else {
                         (
@@ -486,7 +490,8 @@ impl SpatialActionMediator {
                     ..SpatialActionContract::default()
                 });
             }
-            if contract.action_name == "type" && !g.target.focused {
+            let lower_action = contract.action_name.to_ascii_lowercase();
+            if matches!(lower_action.as_str(), "type" | "set_value" | "fill") && !g.target.focused {
                 steps.push(SpatialActionContract {
                     action_name: "click".into(),
                     target_selector: Some(g.target.id.clone()),

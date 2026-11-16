@@ -506,7 +506,7 @@ final class ModelPicker: NSWindowController, NSWindowDelegate, NSTextFieldDelega
         keyStatus.stringValue = "Checking saved key…"
         let token = loadID
         request("\(spec.rpcPrefix).status", [:]) { [weak self] result in
-            guard let self, self.loadID == token, !self.dismissed else { return }
+            guard let self, self.loadID == token, !self.dismissed, self.displayedProvider == id else { return }
             self.installKeyStatus(result)
         }
     }
@@ -584,9 +584,9 @@ final class ModelPicker: NSWindowController, NSWindowDelegate, NSTextFieldDelega
     /// A reconnect replaces the runtime and its revision space, never the user's draft.
     /// Invalidate in-flight callbacks before allowing the new client to reconcile.
     func connectionChanged() {
-        if connected() { load(); return }
         loadID = UUID(); pending = false; keyPending = false; apiKey.stringValue = ""; reconciled = false; resetRevision = true
         discoveryRequests.removeAll(); discoveries.removeAll()
+        if connected() { load(); return }
         refreshAvailability()
     }
     func dismiss(restoreFocus: Bool = true) {
@@ -628,11 +628,20 @@ final class ModelPicker: NSWindowController, NSWindowDelegate, NSTextFieldDelega
          "applyEnabled": apply.isEnabled, "status": status.stringValue, "availability": availability.stringValue,
          "catalogStatus": catalogStatus.stringValue, "modelInformation": modelInformation.stringValue, "modelSuggestions": suggestions, "customVisible": !customRow.isHidden, "list": modelChoice.diagnostics]
     }
+    deinit {
+        if let obs = accountsObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
     func dispose() {
+        dismissed = true; loadID = UUID(); pending = false; keyPending = false; discoveryRequests.removeAll()
         if let obs = accountsObserver {
             NotificationCenter.default.removeObserver(obs)
             accountsObserver = nil
         }
-        window?.orderOut(nil)
+        if let window {
+            window.parent?.removeChildWindow(window)
+            window.orderOut(nil)
+        }
     }
 }

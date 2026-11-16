@@ -2,43 +2,44 @@
 use crate::core::engine::AgentEngine;
 use crate::core::flight_runner::run_agent_flight_test;
 use crate::domain::compaction::CompactionPolicy;
+use crate::domain::interfaces::IProjectRunner;
 use crate::domain::swarm::{classify_task_for_legion, SwarmAssignment};
 use crate::domain::types::provider_registry::{
     canonicalize_provider_id, lookup_provider_descriptor, retired_provider_remediation,
     ReasoningEffortLevel, PROVIDER_DESCRIPTORS,
 };
-use crate::domain::types::runtime::{
-    CancellationToken, EngineTickInput, ExecutionAuthorityLevel, ExecutionPosture,
-    UserApprovalChoice,
-};
-use crate::plumbing::hash_and_math::{fnv1a_32, now_ms};
+use crate::domain::types::runtime::{CancellationToken, ExecutionPosture, UserApprovalChoice};
+use crate::plumbing::hash_and_math::{fnv1a_32, lock_unpoison, now_ms};
 use crate::ui::cli_presenter::Heav3nsUserConfig;
+use crate::ui::provider_rpc::handle_account_mutation_rpc;
 use crate::ui::rpc_dispatch::{
     build_context_history_response, build_context_inspect_response, build_hello_response,
     build_model_selection, build_prompt_inspect_response, build_spider_check_multi_response,
     build_state_inspect_response, handle_files_rpc, handle_memory_rpc, sha256_hex,
 };
 use crate::ui::worker_handlers::{
-    build_sovereign_model_catalog_with_recent, build_sovereign_model_discovery,
-    discover_project_targets, emit_jsonl_line, execute_multiplexed_submit,
-    handle_posture_and_receipts_rpc, handle_provider_credential_rpc, switch_worker_conversation,
-    WorkerSharedState,
+    build_artifact_run_response, build_sovereign_model_catalog_with_recent,
+    build_sovereign_model_discovery, emit_jsonl_line, emit_seq_event, execute_multiplexed_submit,
+    handle_automation_rpc, handle_posture_and_receipts_rpc, handle_provider_credential_rpc,
+    read_bounded_stdin_line, resolve_worker_run, switch_worker_conversation, WorkerSharedState,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::io;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::task::JoinHandle;
 
-pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
+pub async fn run_stdio_worker(engine: Arc<AgentEngine>, project_runner: Arc<dyn IProjectRunner>) {
     let stdout_lock = Arc::new(Mutex::new(io::stdout()));
     let state = Arc::new(Mutex::new(WorkerSharedState::from_engine_config(
         &engine.config_snapshot(),
     )));
     let event_seq = Arc::new(AtomicI64::new(0));
+    let legacy_turn_gate = Arc::new(tokio::sync::Mutex::new(()));
+    let pending_submits = Arc::new(AtomicUsize::new(0));
     let mut spawned_turns: Vec<JoinHandle<()>> = Vec::new();
+    let mut active_signin_cancel: Option<CancellationToken> = None;
 
     let root_bytes = engine
         .workspace_root()
@@ -59,8 +60,22 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
         }),
     );
 
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Ok(Some(raw)) = lines.next_line().await {
+    let mut reader = BufReader::new(tokio::io::stdin());
+    loop {
+        let raw = match read_bounded_stdin_line(&mut reader, 4 * 1024 * 1024).await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(e) => {
+                emit_jsonl_line(
+                    &stdout_lock,
+                    &json!({ "v": 1, "type": "error", "code": "STDIN_READ_ERROR", "message": e.to_string() }),
+                );
+                if e.kind() == io::ErrorKind::InvalidData {
+                    continue;
+                }
+                break;
+            }
+        };
         spawned_turns.retain(|h| !h.is_finished());
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -124,7 +139,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
             }
             "snapshot" => {
                 let resp = {
-                    let st = state.lock().unwrap();
+                    let st = lock_unpoison(&state);
                     let active_id = st
                         .session_runs
                         .iter()
@@ -144,7 +159,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                         "conversation": st.current_conversation,
                         "posture": engine.current_posture().slug(),
                         "seq": event_seq.load(Ordering::SeqCst),
-                        "runs": st.session_runs,
+                        "runs": st.session_runs.iter().filter(|r| r.get("conversation").and_then(|v| v.as_str()).is_none_or(|c| c == st.current_conversation)).cloned().collect::<Vec<_>>(),
                         "modelSelection": build_model_selection(&st.active_provider, &st.active_model, &st.active_reasoning, st.model_revision),
                         "active": active_id,
                         "queued": []
@@ -163,20 +178,33 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 }
             }
             "models.list" => {
-                let local_ollama = AgentEngine::probe_ollama_models().await;
-                let st = state.lock().unwrap();
-                let resp = build_sovereign_model_catalog_with_recent(
-                    &st.active_provider,
-                    &st.active_model,
-                    &st.active_reasoning,
-                    st.model_revision,
-                    &local_ollama,
-                    &st.recent_selections,
-                );
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": resp }),
-                );
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                    );
+                    continue;
+                }
+                let (st, out) = (Arc::clone(&state), Arc::clone(&stdout_lock));
+                spawned_turns.push(tokio::spawn(async move {
+                    let local_ollama = AgentEngine::probe_ollama_models().await;
+                    let resp = {
+                        let st = lock_unpoison(&st);
+                        build_sovereign_model_catalog_with_recent(
+                            &st.active_provider,
+                            &st.active_model,
+                            &st.active_reasoning,
+                            st.model_revision,
+                            &local_ollama,
+                            &st.recent_selections,
+                        )
+                    };
+                    emit_jsonl_line(
+                        &out,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "result": resp }),
+                    );
+                }));
             }
             "models.select" => {
                 if let Some(p_raw) = params
@@ -192,165 +220,111 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                         continue;
                     }
                 }
-                let local_ollama = AgentEngine::probe_ollama_models().await;
-                let catalog = {
-                    let mut st = state.lock().unwrap();
-                    if let Some(p) = params
-                        .get("provider")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        st.active_provider = canonicalize_provider_id(p);
-                    }
-                    if let Some(m) = params
-                        .get("model")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        st.active_model = m.to_string();
-                    }
-                    if let Some(r) = params
-                        .get("reasoningEffort")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        match ReasoningEffortLevel::parse_flexible(r) {
-                            Ok(None) => {
-                                st.active_reasoning = "default".to_string();
-                                engine.set_reasoning_effort(None);
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                    );
+                    continue;
+                }
+                static MODEL_SELECT_SEQ: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let select_seq =
+                    MODEL_SELECT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let (eng, st, out, seq, ws, sess) = (
+                    Arc::clone(&engine),
+                    Arc::clone(&state),
+                    Arc::clone(&stdout_lock),
+                    Arc::clone(&event_seq),
+                    ws_id.clone(),
+                    sess_id.clone(),
+                );
+                spawned_turns.push(tokio::spawn(async move {
+                    let local_ollama = AgentEngine::probe_ollama_models().await;
+                    let (stale, catalog) = {
+                        let mut st = lock_unpoison(&st);
+                        if MODEL_SELECT_SEQ.load(std::sync::atomic::Ordering::SeqCst) != select_seq {
+                            (true, build_sovereign_model_catalog_with_recent(&st.active_provider, &st.active_model, &st.active_reasoning, st.model_revision, &local_ollama, &st.recent_selections))
+                        } else {
+                            if let Some(p) = params.get("provider").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) { st.active_provider = canonicalize_provider_id(p); }
+                            if let Some(m) = params.get("model").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) { st.active_model = m.to_string(); }
+                            if let Some(r) = params.get("reasoningEffort").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                                match ReasoningEffortLevel::parse_flexible(r) {
+                                    Ok(None) => { st.active_reasoning = "default".to_string(); eng.set_reasoning_effort(None); }
+                                    Ok(Some(lvl)) => { st.active_reasoning = lvl.as_str().to_string(); eng.set_reasoning_effort(Some(lvl.as_str().to_string())); }
+                                    Err(_) => {}
+                                }
                             }
-                            Ok(Some(lvl)) => {
-                                st.active_reasoning = lvl.as_str().to_string();
-                                engine.set_reasoning_effort(Some(lvl.as_str().to_string()));
+                            let slot = lookup_provider_descriptor(&st.active_provider).map(|d| d.secret_slot).unwrap_or(st.active_provider.as_str());
+                            let key_override = st.provider_keys.get(slot).or_else(|| st.provider_keys.get(&st.active_provider)).cloned();
+                            let endpoints = Heav3nsUserConfig::load().map(|c| c.provider_endpoints).unwrap_or_default();
+                            eng.switch_http_provider_with_vault(&st.active_provider, &st.active_model, None, key_override, &st.provider_keys, &endpoints);
+                            st.active_model = eng.config_snapshot().model_name;
+                            let (rp, rm, rr) = (st.active_provider.clone(), st.active_model.clone(), st.active_reasoning.clone());
+                            st.record_recent(&rp, &rm, &rr);
+                            if params.get("persist").and_then(|v| v.as_bool()) == Some(true) {
+                                let _g = crate::ui::provider_rpc::USER_CONFIG_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut ucfg = Heav3nsUserConfig::load().unwrap_or_default();
+                                ucfg.record_recent_selection(&rp, &rm, &rr); let _ = ucfg.save();
                             }
-                            Err(_) => {}
+                            st.model_revision += 1;
+                            (false, build_sovereign_model_catalog_with_recent(&st.active_provider, &st.active_model, &st.active_reasoning, st.model_revision, &local_ollama, &st.recent_selections))
                         }
-                    }
-                    let slot = lookup_provider_descriptor(&st.active_provider)
-                        .map(|d| d.secret_slot)
-                        .unwrap_or(st.active_provider.as_str());
-                    let key_override = st
-                        .provider_keys
-                        .get(slot)
-                        .or_else(|| st.provider_keys.get(&st.active_provider))
-                        .cloned();
-                    let empty_ep = BTreeMap::new();
-                    engine.switch_http_provider_with_vault(
-                        &st.active_provider,
-                        &st.active_model,
-                        None,
-                        key_override,
-                        &st.provider_keys,
-                        &empty_ep,
-                    );
-                    st.active_model = engine.config_snapshot().model_name;
-                    let (rp, rm, rr) = (
-                        st.active_provider.clone(),
-                        st.active_model.clone(),
-                        st.active_reasoning.clone(),
-                    );
-                    st.record_recent(&rp, &rm, &rr);
-                    if params.get("persist").and_then(|v| v.as_bool()) == Some(true) {
-                        let mut ucfg = Heav3nsUserConfig::load().unwrap_or_default();
-                        ucfg.record_recent_selection(&rp, &rm, &rr);
-                        let _ = ucfg.save();
-                    }
-                    st.model_revision += 1;
-                    build_sovereign_model_catalog_with_recent(
-                        &st.active_provider,
-                        &st.active_model,
-                        &st.active_reasoning,
-                        st.model_revision,
-                        &local_ollama,
-                        &st.recent_selections,
-                    )
-                };
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": catalog }),
-                );
-                let seq = event_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "event", "workspace": ws_id, "session": sess_id, "runtime": "heav3ns-micro", "seq": seq, "type": "models.changed", "payload": catalog }),
-                );
+                    };
+                    emit_jsonl_line(&out, &json!({ "v": 1, "kind": "response", "id": req_id, "result": catalog }));
+                    if !stale { emit_seq_event(&out, &seq, json!({ "v": 1, "kind": "event", "workspace": ws, "session": sess, "runtime": "heav3ns-micro", "type": "models.changed", "payload": catalog })); }
+                }));
             }
             "models.discover" | "models.refresh" => {
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                    );
+                    continue;
+                }
                 let want_live = method == "models.refresh"
                     || params.get("refresh").and_then(|v| v.as_bool()) == Some(true);
-                if want_live {
-                    let _ = AgentEngine::refresh_model_catalog().await;
-                } else {
-                    AgentEngine::trigger_model_catalog_auto_refresh();
-                }
-                let (prov, keys_snap) = {
-                    let st = state.lock().unwrap();
-                    (
-                        params
-                            .get("provider")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&st.active_provider)
-                            .to_string(),
-                        st.provider_keys.clone(),
-                    )
-                };
-                let live_models = engine
-                    .probe_provider_models_live(&prov, &keys_snap, want_live)
-                    .await;
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": build_sovereign_model_discovery(&prov, &live_models) }),
+                let (eng, st, out) = (
+                    Arc::clone(&engine),
+                    Arc::clone(&state),
+                    Arc::clone(&stdout_lock),
                 );
+                spawned_turns.push(tokio::spawn(async move {
+                    if want_live { let _ = AgentEngine::refresh_model_catalog().await; } else { AgentEngine::trigger_model_catalog_auto_refresh(); }
+                    let (prov, keys_snap) = { let st = lock_unpoison(&st); (params.get("provider").and_then(|v| v.as_str()).unwrap_or(&st.active_provider).to_string(), st.provider_keys.clone()) };
+                    let live_models = eng.probe_provider_models_live(&prov, &keys_snap, want_live).await;
+                    emit_jsonl_line(&out, &json!({ "v": 1, "kind": "response", "id": req_id, "result": build_sovereign_model_discovery(&prov, &live_models) }));
+                }));
             }
             "providers.list" => {
-                let items: Vec<Value> = PROVIDER_DESCRIPTORS
-                    .iter()
-                    .filter(|d| !d.retired)
-                    .map(|d| {
-                        json!({
-                            "id": d.id,
-                            "label": d.display_name,
-                            "wireDialect": d.wire_dialect.as_str(),
-                            "defaultModel": d.default_model,
-                            "requiresApiKey": d.requires_api_key,
-                            "envVars": d.env_vars,
-                            "credentialUrl": d.credential_url
-                        })
-                    })
-                    .collect();
+                let items: Vec<Value> = PROVIDER_DESCRIPTORS.iter().filter(|d| !d.retired).map(|d| json!({
+                    "id": d.id, "label": d.display_name, "wireDialect": d.wire_dialect.as_str(), "defaultModel": d.default_model, "requiresApiKey": d.requires_api_key, "envVars": d.env_vars, "credentialUrl": d.credential_url
+                })).collect();
                 emit_jsonl_line(
                     &stdout_lock,
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "count": items.len(), "providers": items } }),
                 );
             }
-            m if m.ends_with(".status") || m.ends_with(".saveKey") || m.ends_with(".clearKey") => {
-                let resp = {
-                    let mut st = state.lock().unwrap();
-                    let active_prov = st.active_provider.clone();
-                    let active_mod = st.active_model.clone();
-                    handle_provider_credential_rpc(
-                        m,
-                        &params,
-                        &mut st.provider_keys,
-                        &active_prov,
-                        &active_mod,
-                        &engine,
-                    )
-                };
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": resp }),
-                );
-            }
             "posture.get" | "posture.set" | "posture.step" | "receipts.list" | "turn.undo"
             | "request.preview" => {
-                let resp = handle_posture_and_receipts_rpc(method, &params, &engine);
+                emit_jsonl_line(
+                    &stdout_lock,
+                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": handle_posture_and_receipts_rpc(method, &params, &engine) }),
+                );
+            }
+            "artifact.read" => {
+                let resp =
+                    build_artifact_run_response(&lock_unpoison(&state).session_runs, &params)
+                        .unwrap_or_else(|| handle_files_rpc("files.read", &params, &engine));
                 emit_jsonl_line(
                     &stdout_lock,
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": resp }),
                 );
             }
-            "workspace.branch" | "files.list" | "files.search" | "files.read" | "artifact.read"
+            "workspace.branch" | "files.list" | "files.search" | "files.read"
             | "files.readBinary" | "changes.list" | "changes.read" => {
                 let resp = handle_files_rpc(method, &params, &engine);
                 emit_jsonl_line(
@@ -359,12 +333,27 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 );
             }
             "task.submit" => {
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending turns." } }),
+                    );
+                    continue;
+                }
                 let prompt = params
                     .get("text")
                     .or_else(|| parsed.get("prompt"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                if prompt.chars().count() > 16_000 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": -32602, "message": "Instruction exceeds 16000 character limit." } }),
+                    );
+                    continue;
+                }
                 let posture_override = params
                     .get("posture")
                     .or_else(|| params.get("mode"))
@@ -374,11 +363,23 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     .get("interactiveApproval")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-                let eng = Arc::clone(&engine);
-                let st = Arc::clone(&state);
-                let out = Arc::clone(&stdout_lock);
-                let seq = Arc::clone(&event_seq);
+                pending_submits.fetch_add(1, Ordering::SeqCst);
+                let (eng, st, out, seq, gate, pending) = (
+                    Arc::clone(&engine),
+                    Arc::clone(&state),
+                    Arc::clone(&stdout_lock),
+                    Arc::clone(&event_seq),
+                    Arc::clone(&legacy_turn_gate),
+                    Arc::clone(&pending_submits),
+                );
                 let handle = tokio::spawn(async move {
+                    struct PendingGuard(Arc<AtomicUsize>);
+                    impl Drop for PendingGuard {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                    let _pg = PendingGuard(pending);
                     execute_multiplexed_submit(
                         eng,
                         st,
@@ -391,14 +392,34 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                         prompt,
                         posture_override,
                         interactive_approval,
+                        gate,
                     )
                     .await;
                 });
                 spawned_turns.push(handle);
             }
             "task.cancel" | "task.cancelAll" => {
-                if let Some(ref tok) = state.lock().unwrap().active_cancel {
-                    tok.cancel();
+                let target_run = params
+                    .get("run")
+                    .or_else(|| params.get("id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let guard = lock_unpoison(&state);
+                if method == "task.cancel" {
+                    if let Some(id) = target_run {
+                        if let Some(tok) = guard.active_cancels.get(id) {
+                            tok.cancel();
+                        }
+                    } else {
+                        for tok in guard.active_cancels.values() {
+                            tok.cancel();
+                        }
+                    }
+                } else {
+                    for tok in guard.active_cancels.values() {
+                        tok.cancel();
+                    }
                 }
                 if is_rpc {
                     emit_jsonl_line(
@@ -418,7 +439,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     .or_else(|| params.get("id"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let mut st = state.lock().unwrap();
+                let mut st = lock_unpoison(&state);
                 if let Some(r) = st
                     .session_runs
                     .iter_mut()
@@ -446,7 +467,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     .or_else(|| params.get("id"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let mut st = state.lock().unwrap();
+                let mut st = lock_unpoison(&state);
                 let before = st.session_runs.len();
                 st.session_runs
                     .retain(|r| r.get("id").and_then(|s| s.as_str()) != Some(rm_id));
@@ -461,7 +482,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     .or_else(|| params.get("request"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let st = state.lock().unwrap();
+                let st = lock_unpoison(&state);
                 let found_run = st.session_runs.iter().find(|r| {
                     r.get("id").and_then(|s| s.as_str()) == Some(lookup_id)
                         || r.get("requestId").and_then(|s| s.as_str()) == Some(lookup_id)
@@ -490,7 +511,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 );
             }
             "history.list" => {
-                let runs = state.lock().unwrap().session_runs.clone();
+                let runs = lock_unpoison(&state).session_runs.clone();
                 emit_jsonl_line(
                     &stdout_lock,
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "runs": runs } }),
@@ -502,12 +523,8 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     .or_else(|| params.get("run"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let st = state.lock().unwrap();
-                if let Some(r) = st
-                    .session_runs
-                    .iter()
-                    .find(|r| r.get("id").and_then(|s| s.as_str()) == Some(h_id))
-                {
+                let st = lock_unpoison(&state);
+                if let Some(r) = resolve_worker_run(&st.session_runs, h_id) {
                     emit_jsonl_line(
                         &stdout_lock,
                         &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "run": r, "outputAvailable": true } }),
@@ -521,13 +538,22 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 }
             }
             "conversation.list" => {
-                let convs = state.lock().unwrap().conversations.clone();
+                let convs = lock_unpoison(&state).conversations.clone();
                 emit_jsonl_line(
                     &stdout_lock,
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "conversations": convs } }),
                 );
             }
             "conversation.select" | "conversation.create" => {
+                if pending_submits.load(Ordering::SeqCst) > 0
+                    || legacy_turn_gate.try_lock().is_err()
+                {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "TURN_IN_PROGRESS", "message": "Cannot switch conversations while a turn is active." } }),
+                    );
+                    continue;
+                }
                 let cid = params
                     .get("id")
                     .or_else(|| params.get("conversation"))
@@ -540,7 +566,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                     .map(String::from);
-                let mut st = state.lock().unwrap();
+                let mut st = lock_unpoison(&state);
                 if !st
                     .conversations
                     .iter()
@@ -557,12 +583,21 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 );
             }
             "conversation.delete" => {
+                if pending_submits.load(Ordering::SeqCst) > 0
+                    || legacy_turn_gate.try_lock().is_err()
+                {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "TURN_IN_PROGRESS", "message": "Cannot delete conversations while a turn is active." } }),
+                    );
+                    continue;
+                }
                 let del_opt = params
                     .get("id")
                     .or_else(|| params.get("conversation"))
                     .and_then(|v| v.as_str())
                     .map(String::from);
-                let mut st = state.lock().unwrap();
+                let mut st = lock_unpoison(&state);
                 if let Some(ref del_id) = del_opt {
                     st.conversations
                         .retain(|c| c.get("id").and_then(|v| v.as_str()) != Some(del_id.as_str()));
@@ -577,6 +612,11 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     .and_then(|v| v.as_str())
                     .unwrap_or("default-conv")
                     .to_string();
+                if del_opt.as_deref() == Some(st.current_conversation.as_str())
+                    && next_conv == st.current_conversation
+                {
+                    st.current_conversation.clear();
+                }
                 switch_worker_conversation(&mut st, &engine, &next_conv);
                 emit_jsonl_line(
                     &stdout_lock,
@@ -585,7 +625,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
             }
             "activity.list" => {
                 let run_arg = params.get("run").and_then(|v| v.as_str()).unwrap_or("");
-                let st = state.lock().unwrap();
+                let st = lock_unpoison(&state);
                 if let Some(r) = st
                     .session_runs
                     .iter()
@@ -610,7 +650,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
             }
             "checkpoint.list" => {
                 let snaps = engine.snapshots_list();
-                let flagged = state.lock().unwrap().flagged_checkpoints.clone();
+                let flagged = lock_unpoison(&state).flagged_checkpoints.clone();
                 let cps: Vec<Value> = snaps
                     .iter()
                     .rev()
@@ -660,22 +700,33 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 let cid = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let snaps = engine.snapshots_list();
                 if let Some(idx) = snaps.iter().position(|s| s.snapshot_id == cid) {
-                    let _ = engine.rewind_to_snapshot(idx);
+                    if let Err(e) = engine.rewind_to_snapshot(idx) {
+                        emit_jsonl_line(
+                            &stdout_lock,
+                            &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "REWIND_FAILED", "message": e } }),
+                        );
+                    } else {
+                        let conv = lock_unpoison(&state).current_conversation.clone();
+                        emit_jsonl_line(
+                            &stdout_lock,
+                            &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "conversation": conv } }),
+                        );
+                    }
+                } else {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "NOT_FOUND", "message": format!("Checkpoint '{cid}' not found") } }),
+                    );
                 }
-                let conv = state.lock().unwrap().current_conversation.clone();
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "conversation": conv } }),
-                );
             }
             "checkpoint.flag" => {
+                let flagged = params
+                    .get("flagged")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
                 if let Some(cid) = params.get("id").and_then(|v| v.as_str()) {
-                    let mut st = state.lock().unwrap();
-                    if params
-                        .get("flagged")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true)
-                    {
+                    let mut st = lock_unpoison(&state);
+                    if flagged {
                         st.flagged_checkpoints.insert(cid.to_string());
                     } else {
                         st.flagged_checkpoints.remove(cid);
@@ -683,22 +734,56 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 }
                 emit_jsonl_line(
                     &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "flagged": true } }),
+                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "flagged": flagged } }),
                 );
             }
             "project.discover" => {
-                let targets = discover_project_targets(engine.workspace_root());
+                let targets = project_runner.discover(engine.workspace_root());
                 emit_jsonl_line(
                     &stdout_lock,
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": targets }),
                 );
             }
-            "project.status" | "project.healing" | "project.start" | "project.stop"
-            | "project.configure" => {
+            "project.status" | "project.healing" => {
                 emit_jsonl_line(
                     &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "state": "idle", "output": "", "revision": 1, "healing": { "enabled": true } } }),
+                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": project_runner.status() }),
                 );
+            }
+            "project.start" => {
+                let target_id = params.get("id").and_then(Value::as_str).unwrap_or("");
+                let rev = params.get("revision").and_then(Value::as_str);
+                match project_runner.start(engine.workspace_root(), target_id, rev) {
+                    Ok(snap) => emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "result": snap }),
+                    ),
+                    Err(msg) => emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "PROJECT_START_FAILED", "message": msg } }),
+                    ),
+                }
+            }
+            "project.stop" => {
+                emit_jsonl_line(
+                    &stdout_lock,
+                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": project_runner.stop() }),
+                );
+            }
+            "project.configure" => {
+                let cmd = params.get("command").and_then(Value::as_str).unwrap_or("");
+                let cwd = params.get("cwd").and_then(Value::as_str).unwrap_or(".");
+                let preview = params.get("preview").and_then(Value::as_str);
+                match project_runner.configure(engine.workspace_root(), cmd, cwd, preview) {
+                    Ok(res) => emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "result": res }),
+                    ),
+                    Err(msg) => emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "PROJECT_CONFIG_FAILED", "message": msg } }),
+                    ),
+                }
             }
             "project.tasks.list" => {
                 emit_jsonl_line(
@@ -765,148 +850,45 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": legion_plan }),
                 );
             }
-            "computer.action" | "computer.capture" | "computer.health" => {
-                let mut req = params.clone();
-                if method == "computer.capture" && req.get("action").is_none() {
-                    req["action"] = json!("capture");
-                }
-                if method == "computer.health" && req.get("action").is_none() {
-                    req["action"] = json!("audit_health");
-                }
-                let out = engine
-                    .tools()
-                    .display_state
-                    .lock()
-                    .unwrap()
-                    .execute_action(&req)
-                    .unwrap_or_else(|e| json!({"error": e}));
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": out }),
-                );
-            }
-            "computer.observe"
+            "computer.action"
+            | "computer.capture"
+            | "computer.health"
+            | "computer.observe"
             | "computer.interpret"
             | "computer.consult"
-            | "computer.orchestrate" => {
-                let action = match method {
-                    "computer.observe" => "observe",
-                    "computer.interpret" => "interpret",
-                    "computer.consult" => "consult_swarm",
-                    _ => "orchestrate",
-                };
-                let mut req = params.clone();
-                req["action"] = json!(action);
-                let call = crate::domain::types::tool_schedule::ScheduledToolCall {
-                    id: format!("req-{req_id}"),
-                    name: "computer_use".into(),
-                    args: req,
-                };
-                let res = engine
-                    .tools()
-                    .execute_single(
-                        &call,
-                        engine.workspace_root(),
-                        ExecutionAuthorityLevel::Autonomous,
-                        None,
-                    )
-                    .await;
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": if res.success { res.output } else { json!({"error": res.error}) } }),
-                );
-            }
-            "computer.patterns" => {
-                let kstore = engine
-                    .tools()
-                    .computer_orchestrator
-                    .knowledge_store
-                    .lock()
-                    .unwrap();
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "patterns": kstore.list_patterns(), "procedures": kstore.list_procedures() } }),
-                );
-            }
-            "browser.action" | "browser.snapshot" | "browser.navigate" => {
-                let mut req = params.clone();
-                if method == "browser.snapshot" && req.get("action").is_none() {
-                    req["action"] = json!("snapshot");
+            | "computer.orchestrate"
+            | "computer.patterns"
+            | "browser.action"
+            | "browser.snapshot"
+            | "browser.navigate"
+            | "spatial.ground"
+            | "spatial.execute"
+            | "spatial.health"
+            | "spatial.query"
+            | "skills.dag"
+            | "skills.forge"
+            | "skills.lint"
+            | "soul.status" => {
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                    );
+                    continue;
                 }
-                if method == "browser.navigate" && req.get("action").is_none() {
-                    req["action"] = json!("navigate");
-                }
-                let out = engine
-                    .tools()
-                    .display_state
-                    .lock()
-                    .unwrap()
-                    .execute_browser_action(&req)
-                    .unwrap_or_else(|e| json!({"error": e}));
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": out }),
+                let (m, eng, out) = (
+                    method.to_string(),
+                    Arc::clone(&engine),
+                    Arc::clone(&stdout_lock),
                 );
-            }
-            "spatial.ground" | "spatial.execute" | "spatial.health" | "spatial.query" => {
-                let action = match method {
-                    "spatial.ground" => "ground",
-                    "spatial.query" => "query",
-                    "spatial.health" => "audit",
-                    _ => "execute",
-                };
-                let mut req = params.clone();
-                req["action"] = json!(action);
-                let call = crate::domain::types::tool_schedule::ScheduledToolCall {
-                    id: format!("req-{req_id}"),
-                    name: "spatial_interact".into(),
-                    args: req,
-                };
-                let res = engine
-                    .tools()
-                    .execute_single(
-                        &call,
-                        engine.workspace_root(),
-                        ExecutionAuthorityLevel::Autonomous,
-                        None,
-                    )
-                    .await;
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": if res.success { res.output } else { json!({"error": res.error}) } }),
-                );
-            }
-            "skills.dag" | "skills.forge" | "skills.lint" | "soul.status" => {
-                let out = {
-                    let mut cat = engine.tools().skill_catalog.lock().unwrap();
-                    match method {
-                        "skills.forge" => cat
-                            .forge_skill(&params)
-                            .unwrap_or_else(|e| json!({"error": e})),
-                        "skills.lint" => {
-                            let id = params
-                                .get("id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("computer-use-operator");
-                            cat.lint_and_autofix_skill(
-                                id,
-                                params
-                                    .get("autofix")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false),
-                            )
-                            .unwrap_or_else(|e| json!({"error": e}))
-                        }
-                        "soul.status" => {
-                            json!({ "activeSoul": cat.active_soul, "competencies": cat.competency_scores })
-                        }
-                        _ => cat.evaluate_dag(),
-                    }
-                };
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": out }),
-                );
+                spawned_turns.push(tokio::spawn(async move {
+                    let out_res = handle_automation_rpc(&m, &req_id, &params, &eng).await;
+                    emit_jsonl_line(
+                        &out,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "result": out_res }),
+                    );
+                }));
             }
             "agentSwarm.form" | "agentSwarm.formResume" => {
                 let objective = params
@@ -928,44 +910,48 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     .get("live")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let rec = if execute_live && !assignments.is_empty() {
-                    let swarm_res = engine
-                        .run_swarm(objective.clone(), assignments.clone(), None, None)
-                        .await;
-                    let form_id = format!(
-                        "formation-{}",
-                        state.lock().unwrap().saved_formations.len() + 1
+                if execute_live && !assignments.is_empty() {
+                    spawned_turns.retain(|h| !h.is_finished());
+                    if spawned_turns.len() >= 32 {
+                        emit_jsonl_line(
+                            &stdout_lock,
+                            &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                        );
+                        continue;
+                    }
+                    let (eng, st, out) = (
+                        Arc::clone(&engine),
+                        Arc::clone(&state),
+                        Arc::clone(&stdout_lock),
                     );
-                    json!({
-                        "id": form_id,
-                        "objective": objective,
-                        "status": format!("{:?}", swarm_res.outcome).to_ascii_lowercase(),
-                        "reports": swarm_res.reports,
-                        "assignments": assignments
-                    })
-                } else {
-                    let form_id = format!(
-                        "formation-{}",
-                        state.lock().unwrap().saved_formations.len() + 1
-                    );
-                    let rep_items: Vec<Value> = assignments
-                        .iter()
-                        .map(|a| json!({ "id": a.id, "role": a.role, "status": "completed", "response": format!("Planned specialist scope: {}", a.objective) }))
-                        .collect();
-                    let assign_items: Vec<Value> = assignments
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, a)| json!({ "id": a.id, "role": a.role, "status": "completed", "summary": a.objective, "childSessionId": format!("cs-{}", idx + 1) }))
-                        .collect();
-                    json!({
-                        "id": form_id,
-                        "objective": objective,
-                        "status": "completed",
-                        "reports": rep_items,
-                        "assignments": assign_items
-                    })
-                };
-                state.lock().unwrap().saved_formations.push(rec.clone());
+                    spawned_turns.push(tokio::spawn(async move {
+                        let swarm_res = eng.run_swarm(objective.clone(), assignments.clone(), None, None).await;
+                        let rec = {
+                            let mut s = lock_unpoison(&st);
+                            let form_id = format!("formation-{}", s.saved_formations.len() + 1);
+                            let r = json!({ "id": form_id, "objective": objective, "status": format!("{:?}", swarm_res.outcome).to_ascii_lowercase(), "reports": swarm_res.reports, "assignments": assignments });
+                            s.saved_formations.push(r.clone());
+                            r
+                        };
+                        emit_jsonl_line(&out, &json!({ "v": 1, "kind": "response", "id": req_id, "result": rec }));
+                    }));
+                    continue;
+                }
+                let form_id = format!(
+                    "formation-{}",
+                    lock_unpoison(&state).saved_formations.len() + 1
+                );
+                let rep_items: Vec<Value> = assignments.iter().map(|a| json!({ "id": a.id, "role": a.role, "status": "completed", "response": format!("Planned specialist scope: {}", a.objective) })).collect();
+                let assign_items: Vec<Value> = assignments.iter().enumerate().map(|(idx, a)| json!({ "id": a.id, "role": a.role, "status": "completed", "summary": a.objective, "childSessionId": format!("cs-{}", idx + 1) })).collect();
+                let rec = json!({ "id": form_id, "objective": objective, "status": "completed", "reports": rep_items, "assignments": assign_items });
+                {
+                    let mut st = lock_unpoison(&state);
+                    st.saved_formations.push(rec.clone());
+                    if st.saved_formations.len() > 64 {
+                        let excess = st.saved_formations.len() - 64;
+                        st.saved_formations.drain(0..excess);
+                    }
+                }
                 emit_jsonl_line(
                     &stdout_lock,
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": rec }),
@@ -982,7 +968,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 );
             }
             "agentSwarm.formStatus" => {
-                let last = state.lock().unwrap().saved_formations.last().cloned();
+                let last = lock_unpoison(&state).saved_formations.last().cloned();
                 if let Some(l) = last {
                     emit_jsonl_line(
                         &stdout_lock,
@@ -996,7 +982,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 }
             }
             "agentSwarm.formHistory" => {
-                let forms = state.lock().unwrap().saved_formations.clone();
+                let forms = lock_unpoison(&state).saved_formations.clone();
                 emit_jsonl_line(
                     &stdout_lock,
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "formations": forms } }),
@@ -1044,7 +1030,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                     .or_else(|| params.get("approvalId"))
                     .and_then(|v| v.as_str());
                 let delivered = {
-                    let mut st = state.lock().unwrap();
+                    let mut st = lock_unpoison(&state);
                     let tx_opt = if let Some(tid) = target_id {
                         st.pending_approvals.remove(tid)
                     } else {
@@ -1083,7 +1069,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 );
             }
             "state.inspect" => {
-                let st = state.lock().unwrap();
+                let st = lock_unpoison(&state);
                 let conv = params
                     .get("conversation")
                     .and_then(|v| v.as_str())
@@ -1095,7 +1081,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
             }
             "context.inspect" => {
                 let conv = {
-                    let st = state.lock().unwrap();
+                    let st = lock_unpoison(&state);
                     params
                         .get("conversation")
                         .and_then(|v| v.as_str())
@@ -1116,7 +1102,7 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
             }
             "context.history" => {
                 let conv = {
-                    let st = state.lock().unwrap();
+                    let st = lock_unpoison(&state);
                     params
                         .get("conversation")
                         .and_then(|v| v.as_str())
@@ -1131,14 +1117,14 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
             }
             "context.compact" => {
                 let conv = {
-                    let st = state.lock().unwrap();
+                    let st = lock_unpoison(&state);
                     params
                         .get("conversation")
                         .and_then(|v| v.as_str())
                         .unwrap_or(&st.current_conversation)
                         .to_string()
                 };
-                let report = engine.session().lock().unwrap().compact_session(
+                let report = lock_unpoison(&engine.session()).compact_session(
                     engine.compactor(),
                     &CompactionPolicy {
                         force: true,
@@ -1158,8 +1144,16 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 );
             }
             "side.query" => {
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                    );
+                    continue;
+                }
                 let conv = {
-                    let st = state.lock().unwrap();
+                    let st = lock_unpoison(&state);
                     params
                         .get("conversation")
                         .and_then(|v| v.as_str())
@@ -1169,73 +1163,100 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 let q = params
                     .get("question")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let ans = engine.ask_side_question(q).await.unwrap_or_else(|_| {
-                    format!("HEAV3NS-MICRO side query processed ({} chars).", q.len())
-                });
-                let reply = if ans.trim().is_empty() {
-                    "HEAV3NS-MICRO side query verified.".to_string()
-                } else {
-                    ans
-                };
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "conversation": conv, "response": reply, "contextLimited": false } }),
-                );
+                    .unwrap_or("")
+                    .to_string();
+                let (eng, out) = (Arc::clone(&engine), Arc::clone(&stdout_lock));
+                spawned_turns.push(tokio::spawn(async move {
+                    match eng.ask_side_question(&q).await {
+                        Ok(ans) if !ans.trim().is_empty() => emit_jsonl_line(&out, &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "conversation": conv, "response": ans, "contextLimited": false } })),
+                        Ok(_) => emit_jsonl_line(&out, &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "SIDE_QUERY_EMPTY", "message": "Provider returned an empty response." } })),
+                        Err(err) => emit_jsonl_line(&out, &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "SIDE_QUERY_FAILED", "message": err.to_string() } })),
+                    }
+                }));
             }
             "memory.list" | "memory.read" | "memory.write" | "memory.remove" => {
-                let conv = state.lock().unwrap().current_conversation.clone();
+                let conv = lock_unpoison(&state).current_conversation.clone();
                 let resp = handle_memory_rpc(method, &params, &conv, &engine);
                 emit_jsonl_line(
                     &stdout_lock,
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": resp }),
                 );
             }
-            "status" | "accounts" | "signIn" | "signOut" | "cancel" | "switch" | "rename"
-            | "remove" | "clearLimit" | "setAuto" => {
-                let resp = {
-                    let mut st = state.lock().unwrap();
-                    if method == "signOut" || method == "remove" {
-                        st.account_signed_in = false;
-                    }
-                    if method == "signIn" {
-                        st.account_signed_in = true;
-                    }
-                    if method == "rename" {
-                        if let Some(lbl) = params
-                            .get("label")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                        {
-                            st.account_label = lbl.to_string();
-                        }
-                    }
-                    if method == "setAuto" {
-                        if let Some(en) = params.get("enabled").and_then(|v| v.as_bool()) {
-                            st.account_auto_switch = en;
-                        }
-                    }
-                    let acc_list = if st.account_signed_in {
-                        vec![
-                            json!({ "id": "acc-default", "label": st.account_label, "planType": "pro", "active": true, "limited": false, "canRefresh": true }),
-                        ]
-                    } else {
-                        Vec::new()
-                    };
-                    json!({
-                        "saved": st.account_signed_in,
-                        "created": true,
-                        "accessChecked": true,
-                        "modelCount": 3,
-                        "account": { "id": "acc-default", "label": st.account_label },
-                        "accounts": acc_list,
-                        "autoSwitch": st.account_auto_switch
-                    })
-                };
+            "status" | "accounts" => {
+                let resp = AgentEngine::default_account_store().rpc_snapshot();
                 emit_jsonl_line(
                     &stdout_lock,
                     &json!({ "v": 1, "kind": "response", "id": req_id, "result": resp }),
                 );
+            }
+            "signIn" => {
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                    );
+                    continue;
+                }
+                if let Some(prev) = active_signin_cancel.take() {
+                    prev.cancel();
+                }
+                let cancel = CancellationToken::new();
+                active_signin_cancel = Some(cancel.clone());
+                let out_task = Arc::clone(&stdout_lock);
+                let req_id_task = req_id.clone();
+                let handle = tokio::spawn(async move {
+                    let out_browser = Arc::clone(&out_task);
+                    let store = AgentEngine::default_account_store();
+                    let res = store
+                        .sign_in_async(
+                            cancel,
+                            Box::new(move |url| {
+                                emit_jsonl_line(
+                                    &out_browser,
+                                    &json!({ "v": 1, "event": "browser", "url": url }),
+                                );
+                            }),
+                        )
+                        .await;
+                    match res {
+                        Ok(result) => {
+                            emit_jsonl_line(
+                                &out_task,
+                                &json!({ "v": 1, "kind": "response", "id": req_id_task, "result": result }),
+                            );
+                        }
+                        Err(err) => {
+                            emit_jsonl_line(
+                                &out_task,
+                                &json!({ "v": 1, "kind": "response", "id": req_id_task, "error": { "code": -32000, "message": err } }),
+                            );
+                        }
+                    }
+                });
+                spawned_turns.push(handle);
+            }
+            "cancel" => {
+                if let Some(tok) = active_signin_cancel.take() {
+                    tok.cancel();
+                }
+                let resp = AgentEngine::default_account_store().rpc_snapshot();
+                emit_jsonl_line(
+                    &stdout_lock,
+                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": resp }),
+                );
+            }
+            "switch" | "rename" | "remove" | "signOut" | "clearLimit" | "setAuto" => {
+                match handle_account_mutation_rpc(method, &params) {
+                    Ok(result) => emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "result": result }),
+                    ),
+                    Err(err) => emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": -32000, "message": err } }),
+                    ),
+                }
             }
             "ping" | "health" => {
                 let q = engine.queue().snapshot();
@@ -1245,37 +1266,79 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 );
             }
             "flight" => {
-                let report = run_agent_flight_test().await;
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "id": req_id, "type": "result", "report": report }),
-                );
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                    );
+                    continue;
+                }
+                let gate = Arc::clone(&legacy_turn_gate);
+                let out = Arc::clone(&stdout_lock);
+                let handle = tokio::spawn(async move {
+                    let _guard = gate.lock().await;
+                    let report = run_agent_flight_test().await;
+                    emit_jsonl_line(
+                        &out,
+                        &json!({ "v": 1, "id": req_id, "type": "result", "report": report }),
+                    );
+                });
+                spawned_turns.push(handle);
             }
             "swarm" => {
-                let objective = parsed
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                    );
+                    continue;
+                }
+                let objective = params
                     .get("objective")
                     .and_then(|v| v.as_str())
                     .unwrap_or("Swarm execution")
                     .to_string();
-                let assignments: Vec<SwarmAssignment> = parsed
+                let assignments: Vec<SwarmAssignment> = params
                     .get("assignments")
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
                 let token = CancellationToken::new();
-                state.lock().unwrap().active_cancel = Some(token.clone());
-                let res = engine
-                    .run_swarm(objective, assignments, Some(token), None)
-                    .await;
-                state.lock().unwrap().active_cancel = None;
-                emit_jsonl_line(
-                    &stdout_lock,
-                    &json!({ "v": 1, "id": req_id, "type": "result", "swarm": res }),
-                );
+                lock_unpoison(&state)
+                    .active_cancels
+                    .insert(req_id.clone(), token.clone());
+                let gate = Arc::clone(&legacy_turn_gate);
+                let eng = Arc::clone(&engine);
+                let st = Arc::clone(&state);
+                let out = Arc::clone(&stdout_lock);
+                let handle = tokio::spawn(async move {
+                    let _guard = gate.lock().await;
+                    let res = eng
+                        .run_swarm(objective, assignments, Some(token), None)
+                        .await;
+                    lock_unpoison(&st).active_cancels.remove(&req_id);
+                    emit_jsonl_line(
+                        &out,
+                        &json!({ "v": 1, "id": req_id, "type": "result", "swarm": res }),
+                    );
+                });
+                spawned_turns.push(handle);
             }
             "shutdown" | "exit" => {
-                for handle in spawned_turns.drain(..) {
-                    let _ = handle.await;
+                if let Some(tok) = active_signin_cancel.take() {
+                    tok.cancel();
                 }
+                for tok in lock_unpoison(&state).active_cancels.values() {
+                    tok.cancel();
+                }
+                let _ = project_runner.stop();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                    for handle in spawned_turns.drain(..) {
+                        let _ = handle.await;
+                    }
+                })
+                .await;
                 if is_rpc {
                     emit_jsonl_line(
                         &stdout_lock,
@@ -1289,38 +1352,87 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
                 }
                 break;
             }
+            // Deprecated legacy turn methods: migrated onto `execute_multiplexed_submit` with strict FIFO response ordering.
             "tick" | "chat" | "slash" => {
-                let prompt = parsed
+                spawned_turns.retain(|h| !h.is_finished());
+                if spawned_turns.len() >= 32 {
+                    emit_jsonl_line(
+                        &stdout_lock,
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "RUNTIME_QUEUE_FULL", "message": "Too many pending tasks." } }),
+                    );
+                    continue;
+                }
+                emit_seq_event(
+                    &stdout_lock,
+                    &event_seq,
+                    json!({
+                        "v": 1, "kind": "event", "workspace": ws_id, "session": sess_id,
+                        "runtime": "heav3ns-micro", "type": "deprecation.notice",
+                        "payload": { "method": method, "replacement": "task.submit", "message": format!("Method '{method}' is deprecated; migrate to 'task.submit'.") }
+                    }),
+                );
+                let prompt = params
                     .get("prompt")
-                    .or_else(|| parsed.get("command"))
+                    .or_else(|| params.get("command"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let token = CancellationToken::new();
-                state.lock().unwrap().active_cancel = Some(token.clone());
-                let req_id_progress = req_id.clone();
-                let out_prog = Arc::clone(&stdout_lock);
-                let mut input = EngineTickInput::new(prompt);
-                input.execution_authority = Some(ExecutionAuthorityLevel::Autonomous);
-                input.cancel_token = Some(token);
-                input.on_progress = Some(Arc::new(move |ev| {
+                if prompt.chars().count() > 16_000 {
                     emit_jsonl_line(
-                        &out_prog,
-                        &json!({ "v": 1, "id": req_id_progress, "type": "progress", "event": ev }),
+                        &stdout_lock,
+                        &json!({ "v": 1, "id": req_id, "type": "error", "code": "INVALID_PARAMS", "message": "Instruction exceeds 16000 character limit." }),
                     );
-                }));
-                let result = engine.tick(input).await;
-                state.lock().unwrap().active_cancel = None;
+                    continue;
+                }
+                pending_submits.fetch_add(1, Ordering::SeqCst);
+                let (eng, st, out, seq, gate, pending) = (
+                    Arc::clone(&engine),
+                    Arc::clone(&state),
+                    Arc::clone(&stdout_lock),
+                    Arc::clone(&event_seq),
+                    Arc::clone(&legacy_turn_gate),
+                    Arc::clone(&pending_submits),
+                );
+                let handle = tokio::spawn(async move {
+                    struct LegacyPendingGuard(Arc<AtomicUsize>);
+                    impl Drop for LegacyPendingGuard {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                    let _pg = LegacyPendingGuard(pending);
+                    execute_multiplexed_submit(
+                        eng, st, out, seq, req_id, ws_id, sess_id, is_rpc, prompt, None, false,
+                        gate,
+                    )
+                    .await;
+                });
+                spawned_turns.push(handle);
+            }
+            m if m.ends_with(".status") || m.ends_with(".saveKey") || m.ends_with(".clearKey") => {
+                let resp = {
+                    let mut st = lock_unpoison(&state);
+                    let active_prov = st.active_provider.clone();
+                    let active_mod = st.active_model.clone();
+                    handle_provider_credential_rpc(
+                        m,
+                        &params,
+                        &mut st.provider_keys,
+                        &active_prov,
+                        &active_mod,
+                        &engine,
+                    )
+                };
                 emit_jsonl_line(
                     &stdout_lock,
-                    &json!({ "v": 1, "id": req_id, "type": "result", "result": result }),
+                    &json!({ "v": 1, "kind": "response", "id": req_id, "result": resp }),
                 );
             }
             other => {
                 if is_rpc {
                     emit_jsonl_line(
                         &stdout_lock,
-                        &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "status": "ok", "unhandled": other } }),
+                        &json!({ "v": 1, "kind": "response", "id": req_id, "error": { "code": "UNKNOWN_METHOD", "message": format!("Unsupported method: {other}") } }),
                     );
                 } else {
                     emit_jsonl_line(
@@ -1332,7 +1444,17 @@ pub async fn run_stdio_worker(engine: Arc<AgentEngine>) {
         }
     }
 
-    for handle in spawned_turns {
-        let _ = handle.await;
+    if let Some(tok) = active_signin_cancel.take() {
+        tok.cancel();
     }
+    for tok in lock_unpoison(&state).active_cancels.values() {
+        tok.cancel();
+    }
+    let _ = project_runner.stop();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        for handle in spawned_turns {
+            let _ = handle.await;
+        }
+    })
+    .await;
 }

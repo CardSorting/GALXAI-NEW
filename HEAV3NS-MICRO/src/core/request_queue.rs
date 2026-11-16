@@ -36,7 +36,10 @@ pub struct QueuePermit {
 
 impl Drop for QueuePermit {
     fn drop(&mut self) {
-        let mut st = self.queue.state.lock().unwrap();
+        let mut st = match self.queue.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
         st.pending_count = st.pending_count.saturating_sub(1);
         st.pending_bytes = st.pending_bytes.saturating_sub(self.bytes);
         if st.pending_count == 0 {
@@ -66,7 +69,10 @@ impl RuntimeRequestQueue {
     }
 
     pub fn try_acquire(self: &Arc<Self>, prompt_bytes: usize) -> Result<QueuePermit, String> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
         if prompt_bytes > st.max_prompt_bytes {
             return Err(format!(
                 "RUNTIME_REQUEST_TOO_LARGE: prompt is {} bytes (max {} bytes)",
@@ -74,7 +80,7 @@ impl RuntimeRequestQueue {
             ));
         }
         if st.pending_count >= st.max_pending
-            || st.pending_bytes + prompt_bytes > st.max_total_bytes
+            || st.pending_bytes.saturating_add(prompt_bytes) > st.max_total_bytes
         {
             return Err(format!(
                 "RUNTIME_QUEUE_FULL: {} pending requests ({} bytes queued)",
@@ -83,7 +89,7 @@ impl RuntimeRequestQueue {
         }
         st.active = true;
         st.pending_count += 1;
-        st.pending_bytes += prompt_bytes;
+        st.pending_bytes = st.pending_bytes.saturating_add(prompt_bytes);
         Ok(QueuePermit {
             queue: Arc::clone(self),
             bytes: prompt_bytes,
@@ -91,7 +97,10 @@ impl RuntimeRequestQueue {
     }
 
     pub extern "Rust" fn snapshot(&self) -> QueueState {
-        self.state.lock().unwrap().clone()
+        match self.state.lock() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
     }
 }
 
@@ -195,12 +204,16 @@ impl PromptComposer {
             spec.render(config, workspace_root, &facts, &skills)
         };
 
+        let mem_env = memory.format_memory_envelope();
+        let ctx_block = format_append_only_context_update(mem_env.as_deref(), posture);
+        let ctx_tokens = ctx_block.as_deref().map(estimate_text_tokens).unwrap_or(0);
+
         let system_tokens = estimate_text_tokens(&sys_content);
         let budget =
             ContextBudgetInfo::calculate(config.context_window_tokens, config.max_output_tokens);
         let available_history_tokens = budget
             .available_input_tokens
-            .saturating_sub(system_tokens + tool_defs_tokens)
+            .saturating_sub(system_tokens + tool_defs_tokens + ctx_tokens)
             .max(512);
 
         let mut raw_messages = vec![SessionMessage::new(Role::System, sys_content)];
@@ -217,8 +230,7 @@ impl PromptComposer {
 
         // Append-only volatile context delta (`LUMI-MEMORY/1` + `ExecutionPosture`) on the final User turn
         // so index 0 (`Role::System`) stays byte-pinned AND index 1 is NEVER an orphaned `Role::Assistant`!
-        let mem_env = memory.format_memory_envelope();
-        if let Some(ctx_block) = format_append_only_context_update(mem_env.as_deref(), posture) {
+        if let Some(ctx_block) = ctx_block {
             if let Some(last_user) = composed.iter_mut().rev().find(|m| m.role == Role::User) {
                 last_user.content = format!("{}\n\n{}", last_user.content, ctx_block);
             }

@@ -196,22 +196,20 @@ pub fn decode_image_metadata(bytes: &[u8]) -> Result<Value, String> {
     }
 
     // 6. SVG: XML/SVG text header
-    if let Ok(text) = std::str::from_utf8(&bytes[..bytes.len().min(4096)]) {
-        let trimmed = text.trim_start();
-        if trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
-        {
-            let (w, h) = parse_svg_dimensions(trimmed);
-            return Ok(build_img_meta(
-                "svg",
-                "image/svg+xml",
-                w,
-                h,
-                bytes.len(),
-                true,
-                8,
-                false,
-            ));
-        }
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    let trimmed = text.trim_start();
+    if trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg")) {
+        let (w, h) = parse_svg_dimensions(trimmed);
+        return Ok(build_img_meta(
+            "svg",
+            "image/svg+xml",
+            w,
+            h,
+            bytes.len(),
+            true,
+            8,
+            false,
+        ));
     }
 
     Err("Unrecognized binary image header (expected PNG, JPEG, GIF, WebP, BMP, or SVG)".to_string())
@@ -230,20 +228,14 @@ fn build_img_meta(
     let aspect = calculate_aspect_ratio(width, height);
     let megapixels = ((width as f64 * height as f64) / 1_000_000.0 * 1000.0).round() / 1000.0;
     // Vision token heuristic (~85 base + 170 per 512x512 tile)
-    let tiles_x = ((width.max(1) + 511) / 512).max(1);
-    let tiles_y = ((height.max(1) + 511) / 512).max(1);
-    let estimated_vision_tokens = 85 + (tiles_x * tiles_y * 170);
+    let tiles_x = ((width.max(1) as u64).saturating_add(511) / 512).max(1);
+    let tiles_y = ((height.max(1) as u64).saturating_add(511) / 512).max(1);
+    let estimated_vision_tokens =
+        85u64.saturating_add(tiles_x.saturating_mul(tiles_y).saturating_mul(170));
     json!({
-        "format": fmt,
-        "mimeType": mime,
-        "width": width,
-        "height": height,
-        "aspectRatio": aspect,
-        "megapixels": megapixels,
-        "byteSize": byte_size,
-        "hasAlpha": has_alpha,
-        "bitDepth": bit_depth,
-        "animated": animated,
+        "format": fmt, "mimeType": mime, "width": width, "height": height,
+        "aspectRatio": aspect, "megapixels": megapixels, "byteSize": byte_size,
+        "hasAlpha": has_alpha, "bitDepth": bit_depth, "animated": animated,
         "estimatedVisionTokens": estimated_vision_tokens
     })
 }
@@ -251,8 +243,11 @@ fn build_img_meta(
 fn parse_svg_dimensions(svg: &str) -> (u32, u32) {
     let extract_attr = |attr: &str| -> Option<u32> {
         let pat = format!("{}=\"", attr);
-        let start = svg.find(&pat)? + pat.len();
-        let rest = &svg[start..];
+        let pos = svg
+            .match_indices(&pat)
+            .find(|(p, _)| *p == 0 || svg.as_bytes()[p - 1].is_ascii_whitespace())?
+            .0;
+        let rest = &svg[pos + pat.len()..];
         let end = rest.find('"')?;
         let digits: String = rest[..end]
             .chars()
@@ -375,6 +370,14 @@ pub fn validate_navigation_url(url: &str) -> Result<String, String> {
         }
     }
     if lower.starts_with("file://") {
+        let decoded = percent_decode_ascii(&lower).replace('\\', "/");
+        if decoded.contains("/../") || decoded.ends_with("/..") {
+            return Err("Blocked path traversal in file:// URL".to_string());
+        }
+        let path_part = decoded
+            .strip_prefix("file://localhost")
+            .or_else(|| decoded.strip_prefix("file://"))
+            .unwrap_or(&decoded);
         let sensitive = [
             "/etc/",
             "/root/",
@@ -382,12 +385,18 @@ pub fn validate_navigation_url(url: &str) -> Result<String, String> {
             "/proc/",
             "/sys/",
             "/private/etc/",
-            ".ssh",
-            ".aws",
-            ".env",
-            "id_rsa",
         ];
-        if sensitive.iter().any(|s| lower.contains(s)) {
+        let cred_hit =
+            crate::plumbing::secret_redactor::DeterministicSecretRedactor::classify_sensitive_path(
+                path_part,
+                crate::plumbing::secret_redactor::CredentialDenyScope::ModelContext,
+            )
+            .is_some();
+        if path_part == "/etc"
+            || path_part == "/private/etc"
+            || sensitive.iter().any(|s| decoded.contains(s))
+            || cred_hit
+        {
             return Err("Blocked sensitive local file:// path".to_string());
         }
         return Ok(trimmed.to_string());
@@ -422,6 +431,13 @@ pub fn validate_navigation_url(url: &str) -> Result<String, String> {
                 "Blocked URL with percent-encoded hostname (SSRF obfuscation guard)".to_string(),
             );
         }
+        let host = extract_authority_host(authority);
+        if is_blocked_ssrf_host(host) {
+            return Err(format!(
+                "Blocked cloud metadata / private / loopback SSRF endpoint: {}",
+                host
+            ));
+        }
     }
     // Cloud metadata & SSRF protection (AWS/GCP/Alibaba/Azure IMDSv1/v2 + IPv4-mapped IPv6 + CGNAT)
     let ssrf_hosts = [
@@ -445,6 +461,140 @@ pub fn validate_navigation_url(url: &str) -> Result<String, String> {
         }
     }
     Ok(trimmed.to_string())
+}
+
+fn percent_decode_ascii(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extract_authority_host(authority: &str) -> &str {
+    if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    }
+}
+
+fn parse_nonstandard_octet(part: &str) -> Option<u64> {
+    if part.is_empty() {
+        return None;
+    }
+    if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+        return u64::from_str_radix(hex, 16).ok();
+    }
+    if part.len() > 1 && part.starts_with('0') {
+        return u64::from_str_radix(part, 8).ok();
+    }
+    part.parse::<u64>().ok()
+}
+
+fn parse_nonstandard_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut vals = Vec::with_capacity(parts.len());
+    for p in &parts {
+        vals.push(parse_nonstandard_octet(p)?);
+    }
+    for &v in &vals[..vals.len() - 1] {
+        if v > 255 {
+            return None;
+        }
+    }
+    let last = vals[vals.len() - 1];
+    let addr = match vals.len() {
+        1 => u32::try_from(last).ok()?,
+        2 => {
+            if last > 0x00FF_FFFF {
+                return None;
+            }
+            ((vals[0] as u32) << 24) | (last as u32)
+        }
+        3 => {
+            if last > 0xFFFF {
+                return None;
+            }
+            ((vals[0] as u32) << 24) | ((vals[1] as u32) << 16) | (last as u32)
+        }
+        4 => {
+            if last > 255 {
+                return None;
+            }
+            ((vals[0] as u32) << 24)
+                | ((vals[1] as u32) << 16)
+                | ((vals[2] as u32) << 8)
+                | (last as u32)
+        }
+        _ => return None,
+    };
+    Some(std::net::Ipv4Addr::from(addr))
+}
+
+fn is_blocked_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || o[0] == 0
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+}
+
+fn is_blocked_ssrf_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    if host.is_empty()
+        || matches!(
+            host,
+            "localhost" | "metadata.google.internal" | "metadata.goog"
+        )
+        || host.ends_with(".localhost")
+        || host.ends_with(".internal")
+    {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => is_blocked_ipv4(v4),
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                    return is_blocked_ipv4(mapped);
+                }
+                let seg = v6.segments();
+                if matches!(
+                    seg[0..6],
+                    [0, 0, 0, 0, 0xffff, 0] | [0x0064, 0xff9b, 0, 0, 0, 0]
+                ) {
+                    return is_blocked_ipv4(std::net::Ipv4Addr::from(
+                        ((seg[6] as u32) << 16) | (seg[7] as u32),
+                    ));
+                }
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (seg[0] & 0xfe00 == 0xfc00)
+                    || (seg[0] & 0xffc0 == 0xfe80)
+            }
+        };
+    }
+    parse_nonstandard_ipv4(host).is_some_and(is_blocked_ipv4)
 }
 
 /// Pre-screens JavaScript expressions for embedded URLs targeting cloud metadata, private networks,
@@ -504,13 +654,19 @@ pub fn redact_cdp_url(url: &str) -> String {
     ] {
         for sep in ["?", "&"] {
             let pat = format!("{}{}=", sep, key);
-            if let Some(pos) = out.to_ascii_lowercase().find(&pat) {
-                let val_start = pos + pat.len();
+            let mut search_from = 0usize;
+            while let Some(rel_pos) = out[search_from..]
+                .as_bytes()
+                .windows(pat.len())
+                .position(|w| w.eq_ignore_ascii_case(pat.as_bytes()))
+            {
+                let val_start = search_from + rel_pos + pat.len();
                 let val_end = out[val_start..]
-                    .find('&')
+                    .find(|c| c == '&' || c == '#')
                     .map(|i| val_start + i)
                     .unwrap_or(out.len());
                 out.replace_range(val_start..val_end, "[REDACTED]");
+                search_from = val_start + "[REDACTED]".len();
             }
         }
     }
@@ -533,7 +689,8 @@ pub fn sanitize_trojan_unicode(text: &str) -> String {
 }
 
 pub fn snapshot_html_dom(html: &str, url: &str, max_elements: usize) -> Value {
-    let sanitized = strip_heavy_html_blocks(html);
+    let bounded_html = crate::plumbing::text_tokens::safe_utf8_prefix(html, MAX_DOM_SNAPSHOT_BYTES);
+    let sanitized = strip_heavy_html_blocks(bounded_html);
     let title =
         extract_tag_inner(&sanitized, "title").unwrap_or_else(|| "Untitled Document".to_string());
     let mut interactive = Vec::new();
@@ -545,7 +702,21 @@ pub fn snapshot_html_dom(html: &str, url: &str, max_elements: usize) -> Value {
     let mut i = 0usize;
     while i < bytes.len() && interactive.len() < limit {
         if bytes[i] == b'<' {
-            if let Some(rel_end) = sanitized[i..].find('>') {
+            let mut quote: Option<u8> = None;
+            let rel_end = bytes[i..].iter().position(|&b| match quote {
+                Some(q) => {
+                    if b == q {
+                        quote = None;
+                    }
+                    false
+                }
+                None if b == b'"' || b == b'\'' => {
+                    quote = Some(b);
+                    false
+                }
+                None => b == b'>',
+            });
+            if let Some(rel_end) = rel_end {
                 let tag_slice = &sanitized[i + 1..i + rel_end];
                 let trimmed = tag_slice.trim();
                 if !trimmed.starts_with('/')
@@ -618,6 +789,7 @@ pub fn snapshot_html_dom(html: &str, url: &str, max_elements: usize) -> Value {
                 i += rel_end + 1;
                 continue;
             }
+            break;
         }
         i += 1;
     }
@@ -640,16 +812,22 @@ fn strip_heavy_html_blocks(html: &str) -> String {
     for tag in ["script", "style", "svg", "noscript"] {
         let open_pat = format!("<{}", tag);
         let close_pat = format!("</{}>", tag);
-        loop {
-            let lower = current.to_ascii_lowercase();
-            if let Some(start) = lower.find(&open_pat) {
-                if let Some(end_rel) = lower[start..].find(&close_pat) {
-                    let end = start + end_rel + close_pat.len();
-                    current.replace_range(start..end, " ");
-                    continue;
-                }
+        let lower = current.to_ascii_lowercase();
+        let mut out = String::with_capacity(current.len());
+        let mut cursor = 0usize;
+        while let Some(rel_start) = lower[cursor..].find(&open_pat) {
+            let start = cursor + rel_start;
+            if let Some(rel_end) = lower[start..].find(&close_pat) {
+                out.push_str(&current[cursor..start]);
+                out.push(' ');
+                cursor = start + rel_end + close_pat.len();
+            } else {
+                break;
             }
-            break;
+        }
+        if cursor > 0 {
+            out.push_str(&current[cursor..]);
+            current = out;
         }
     }
     current
@@ -669,9 +847,11 @@ fn extract_html_attr(tag_body: &str, attr_name: &str) -> Option<String> {
     let lower = tag_body.to_ascii_lowercase();
     for quote in ['"', '\''] {
         let pat = format!("{}={}", attr_name.to_ascii_lowercase(), quote);
-        if let Some(pos) = lower.find(&pat) {
-            let start = pos + pat.len();
-            let rest = &tag_body[start..];
+        if let Some((pos, _)) = lower
+            .match_indices(&pat)
+            .find(|(p, _)| *p == 0 || lower.as_bytes()[p - 1].is_ascii_whitespace())
+        {
+            let rest = &tag_body[pos + pat.len()..];
             if let Some(end) = rest.find(quote) {
                 return Some(rest[..end].trim().to_string());
             }
@@ -735,9 +915,9 @@ pub fn parse_coordinate_value(
 
     match parsed {
         Some(f) if f.is_finite() => {
-            if f > 0.0 && f <= 1.0 {
+            if !is_norm_1000 && f > 0.0 && f <= 1.0 {
                 (f * (dim as f64)).round() as i32
-            } else if is_norm_1000 && f > 1.0 && f <= 1000.0 {
+            } else if is_norm_1000 && f > 0.0 && f <= 1000.0 {
                 ((f * (dim as f64)) / 1000.0).round() as i32
             } else {
                 f.round() as i32
@@ -760,8 +940,9 @@ pub fn parse_scroll_deltas(args: &Value) -> (i32, i32) {
             v.as_i64()
                 .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
         })
-        .unwrap_or(2) as i32;
-    let step = amount * 120;
+        .unwrap_or(2)
+        .clamp(-100, 100) as i32;
+    let step = amount.saturating_mul(120);
     if let Some(d) = dir {
         match d.as_str() {
             "up" => (0, step),
@@ -814,35 +995,42 @@ pub fn parse_drag_points(
         )
     };
 
+    let max_w = width.min(i32::MAX as u32) as i32;
+    let max_h = height.min(i32::MAX as u32) as i32;
+    let fx_clamped = fx.clamp(0, max_w);
+    let fy_clamped = fy.clamp(0, max_h);
+    let def_tx = fx_clamped.saturating_add(100);
+    let def_ty = fy_clamped.saturating_add(100);
+
     let (tx, ty) = if let Some(arr) = args.get("to").and_then(|v| v.as_array()) {
         if arr.len() >= 2 {
             (
-                parse_coordinate_value(arr.get(0), width, fx + 100, is_norm_1000),
-                parse_coordinate_value(arr.get(1), height, fy + 100, is_norm_1000),
+                parse_coordinate_value(arr.get(0), width, def_tx, is_norm_1000),
+                parse_coordinate_value(arr.get(1), height, def_ty, is_norm_1000),
             )
         } else {
-            (fx + 100, fy + 100)
+            (def_tx, def_ty)
         }
     } else {
         (
             parse_coordinate_value(
                 args.get("to_x").or_else(|| args.get("x")),
                 width,
-                fx + 100,
+                def_tx,
                 is_norm_1000,
             ),
             parse_coordinate_value(
                 args.get("to_y").or_else(|| args.get("y")),
                 height,
-                fy + 100,
+                def_ty,
                 is_norm_1000,
             ),
         )
     };
 
     (
-        [fx.clamp(0, width as i32), fy.clamp(0, height as i32)],
-        [tx.clamp(0, width as i32), ty.clamp(0, height as i32)],
+        [fx_clamped, fy_clamped],
+        [tx.clamp(0, max_w), ty.clamp(0, max_h)],
     )
 }
 

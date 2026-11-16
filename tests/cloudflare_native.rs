@@ -344,13 +344,37 @@ async fn test_internal_execute_endpoint_for_cloudflare_container() {
         .unwrap();
     assert_eq!(claimed.status, RunStatus::Streaming);
 
+    std::env::set_var("GALXAI_INTERNAL_SECRET", "test-internal-secret");
     let app = build_router(fabric.clone());
+    let unauth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/internal/execute")
+                .header("content-type", "application/json")
+                .header("x-galxai-internal-secret", "wrong-secret")
+                .body(Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "tenant_id": "tenant_c",
+                        "run_id": sub.run_id,
+                        "attempt_id": att_id
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), 401);
+
     let resp = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/internal/execute")
                 .header("content-type", "application/json")
+                .header("x-galxai-internal-secret", "test-internal-secret")
                 .body(Body::from(
                     serde_json::to_vec(&serde_json::json!({
                         "tenant_id": "tenant_c",
@@ -649,6 +673,7 @@ async fn test_cold_container_hydrates_from_cloudflare_d1_and_executes_via_intern
         .get_run_for_tenant("tenant_cold", &sub.run_id)
         .is_err());
 
+    std::env::set_var("GALXAI_INTERNAL_SECRET", "test-internal-secret");
     let app_b = build_router(fabric_b.clone());
     let resp = app_b
         .oneshot(
@@ -656,6 +681,7 @@ async fn test_cold_container_hydrates_from_cloudflare_d1_and_executes_via_intern
                 .method("POST")
                 .uri("/internal/execute")
                 .header("content-type", "application/json")
+                .header("x-galxai-internal-secret", "test-internal-secret")
                 .body(Body::from(
                     serde_json::to_vec(&serde_json::json!({
                         "tenant_id": "tenant_cold",

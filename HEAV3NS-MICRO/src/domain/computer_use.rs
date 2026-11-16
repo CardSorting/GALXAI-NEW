@@ -183,9 +183,13 @@ impl VirtualDisplayState {
     }
 
     fn save_undo_checkpoint(&mut self) {
-        if let Ok(snap) =
-            serde_json::to_string(&(&self.windows, &self.cursor, &self.active_window_id))
-        {
+        if let Ok(snap) = serde_json::to_string(&(
+            &self.windows,
+            &self.cursor,
+            &self.active_window_id,
+            &self.last_target_app,
+            &self.scroll_offset,
+        )) {
             if self.undo_stack.len() >= 32 {
                 self.undo_stack.remove(0);
             }
@@ -199,16 +203,27 @@ impl VirtualDisplayState {
             .undo_stack
             .pop()
             .ok_or_else(|| "Undo stack is empty".to_string())?;
-        if let Ok(cur) =
-            serde_json::to_string(&(&self.windows, &self.cursor, &self.active_window_id))
-        {
+        if let Ok(cur) = serde_json::to_string(&(
+            &self.windows,
+            &self.cursor,
+            &self.active_window_id,
+            &self.last_target_app,
+            &self.scroll_offset,
+        )) {
             self.redo_stack.push(cur);
         }
-        let (wins, cursor, active): (Vec<VirtualWindow>, [i32; 2], String) =
-            serde_json::from_str(&prev).map_err(|e| format!("Undo error: {e}"))?;
+        let (wins, cursor, active, target_app, scroll): (
+            Vec<VirtualWindow>,
+            [i32; 2],
+            String,
+            String,
+            [i32; 2],
+        ) = serde_json::from_str(&prev).map_err(|e| format!("Undo error: {e}"))?;
         self.windows = wins;
         self.cursor = cursor;
         self.active_window_id = active;
+        self.last_target_app = target_app;
+        self.scroll_offset = scroll;
         self.frame_seq += 1;
         self.record_action(
             "undo",
@@ -224,16 +239,27 @@ impl VirtualDisplayState {
             .redo_stack
             .pop()
             .ok_or_else(|| "Redo stack is empty".to_string())?;
-        if let Ok(cur) =
-            serde_json::to_string(&(&self.windows, &self.cursor, &self.active_window_id))
-        {
+        if let Ok(cur) = serde_json::to_string(&(
+            &self.windows,
+            &self.cursor,
+            &self.active_window_id,
+            &self.last_target_app,
+            &self.scroll_offset,
+        )) {
             self.undo_stack.push(cur);
         }
-        let (wins, cursor, active): (Vec<VirtualWindow>, [i32; 2], String) =
-            serde_json::from_str(&next).map_err(|e| format!("Redo error: {e}"))?;
+        let (wins, cursor, active, target_app, scroll): (
+            Vec<VirtualWindow>,
+            [i32; 2],
+            String,
+            String,
+            [i32; 2],
+        ) = serde_json::from_str(&next).map_err(|e| format!("Redo error: {e}"))?;
         self.windows = wins;
         self.cursor = cursor;
         self.active_window_id = active;
+        self.last_target_app = target_app;
+        self.scroll_offset = scroll;
         self.frame_seq += 1;
         self.record_action(
             "redo",
@@ -245,7 +271,16 @@ impl VirtualDisplayState {
     }
 
     fn record_action(&mut self, action: &str, status: &str, duration_ms: u64, detail: Value) {
-        let seq = self.action_ledger.len() + 1;
+        let seq = self
+            .action_ledger
+            .last()
+            .and_then(|v| v.get("seq"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            + 1;
+        if self.action_ledger.len() >= 512 {
+            self.action_ledger.remove(0);
+        }
         self.action_ledger.push(json!({
             "seq": seq, "action": action, "window": self.active_window_id, "status": status,
             "durationMs": duration_ms, "timestampMs": now_ms(), "cursor": self.cursor, "detail": detail
@@ -285,7 +320,12 @@ impl VirtualDisplayState {
                 .unwrap_or_default()
         };
         let max_x = active_win
-            .and_then(|w| w.elements.iter().map(|e| e.bounds[0] + e.bounds[2]).max())
+            .and_then(|w| {
+                w.elements
+                    .iter()
+                    .map(|e| e.bounds[0].saturating_add(e.bounds[2]).max(0))
+                    .max()
+            })
             .unwrap_or(0) as u32;
         let eff_scale = if scale > 1 {
             scale
@@ -395,6 +435,7 @@ impl VirtualDisplayState {
         match action.as_str() {
             "lease_acquire" | "lease_release" | "lease_status" => {
                 if action == "lease_acquire" {
+                    self.assert_agent_may_act(args)?;
                     self.lease_holder = args
                         .get("holder")
                         .and_then(|v| v.as_str())
@@ -406,6 +447,7 @@ impl VirtualDisplayState {
                         .map(|s| s.to_string());
                     self.lease_epoch += 1;
                 } else if action == "lease_release" {
+                    self.assert_agent_may_act(args)?;
                     self.lease_holder = "agent".into();
                     self.lease_viewer_id = None;
                     self.lease_epoch += 1;
@@ -470,7 +512,10 @@ impl VirtualDisplayState {
                     .find(|w| w.app.eq_ignore_ascii_case(app_name))
                     .map(|w| w.id.clone())
                     .ok_or_else(|| format!("App '{app_name}' not found"))?;
-                self.execute_action(&json!({"action": "focus_window", "window_id": win_id}))
+                self.execute_action(&forward_cua_context(
+                    json!({"action": "focus_window", "window_id": win_id}),
+                    args,
+                ))
             }
             "read_window_below" => {
                 let win_id = args
@@ -563,7 +608,10 @@ impl VirtualDisplayState {
                         continue;
                     }
                     for el in &mut win.elements {
-                        if el.matches_selector(target_elem, som_id, Some(click_xy)) {
+                        if resolved_id.is_empty()
+                            && disabled_id.is_empty()
+                            && el.matches_selector(target_elem, som_id, Some(click_xy))
+                        {
                             let (pt, ok) = el.apply_click_interaction();
                             click_xy = pt;
                             if ok {
@@ -577,8 +625,8 @@ impl VirtualDisplayState {
                     }
                 }
                 self.cursor = [
-                    click_xy[0].clamp(0, self.width as i32),
-                    click_xy[1].clamp(0, self.height as i32),
+                    click_xy[0].clamp(0, self.width.min(i32::MAX as u32) as i32),
+                    click_xy[1].clamp(0, self.height.min(i32::MAX as u32) as i32),
                 ];
                 self.frame_seq += 1;
                 let verdict = if !disabled_id.is_empty() {
@@ -682,9 +730,9 @@ impl VirtualDisplayState {
                     .and_then(|w| {
                         w.elements.iter().find(|e| {
                             self.cursor[0] >= e.bounds[0]
-                                && self.cursor[0] <= e.bounds[0] + e.bounds[2]
+                                && self.cursor[0] <= e.bounds[0].saturating_add(e.bounds[2])
                                 && self.cursor[1] >= e.bounds[1]
-                                && self.cursor[1] <= e.bounds[1] + e.bounds[3]
+                                && self.cursor[1] <= e.bounds[1].saturating_add(e.bounds[3])
                         })
                     })
                     .map(|e| json!({"id": e.id, "role": e.role, "label": e.label}));
@@ -725,10 +773,20 @@ impl VirtualDisplayState {
                         .iter()
                         .position(|w| w.id != "win-main-1" && w.is_modal_window())
                     {
-                        self.windows.remove(pos);
+                        let removed_id = self.windows.remove(pos).id;
                         if let Some(main) = self.windows.iter_mut().find(|w| w.id == "win-main-1") {
                             main.focused = true;
                             self.active_window_id = "win-main-1".into();
+                            self.last_target_app = main.app.clone();
+                        } else if self.active_window_id == removed_id {
+                            if let Some(first) = self.windows.first_mut() {
+                                first.focused = true;
+                                self.active_window_id = first.id.clone();
+                                self.last_target_app = first.app.clone();
+                            } else {
+                                self.active_window_id.clear();
+                                self.last_target_app.clear();
+                            }
                         }
                     } else if let Some(win) = self
                         .windows
@@ -765,6 +823,7 @@ impl VirtualDisplayState {
                 )
             }
             "clipboard_write" | "copy_to_clipboard" => {
+                self.assert_agent_may_act(args)?;
                 let text = args
                     .get("text")
                     .or_else(|| args.get("value"))
@@ -880,8 +939,8 @@ impl VirtualDisplayState {
                     ];
                 }
                 let (delta_x, delta_y) = parse_scroll_deltas(args);
-                self.scroll_offset[0] += delta_x;
-                self.scroll_offset[1] += delta_y;
+                self.scroll_offset[0] = self.scroll_offset[0].saturating_add(delta_x);
+                self.scroll_offset[1] = self.scroll_offset[1].saturating_add(delta_y);
                 self.frame_seq += 1;
                 self.record_action("scroll", "success", 2, json!({"delta": [delta_x, delta_y], "scrollOffset": self.scroll_offset, "cursor": self.cursor}));
                 Ok(
@@ -903,7 +962,10 @@ impl VirtualDisplayState {
                         switched = true;
                     }
                 }
-                if switched {
+                if switched && win_id == self.active_window_id {
+                    for w in &mut self.windows {
+                        w.focused = false;
+                    }
                     if let Some(other) = self.windows.iter_mut().find(|w| w.id != win_id) {
                         other.focused = true;
                         other.z_order += 1;
@@ -911,6 +973,7 @@ impl VirtualDisplayState {
                         self.last_target_app = other.app.clone();
                     }
                 }
+                self.frame_seq += 1;
                 self.record_action(
                     "window_minimize",
                     "success",
@@ -928,6 +991,7 @@ impl VirtualDisplayState {
                 if let Some(win) = self.windows.iter_mut().find(|w| w.id == win_id) {
                     win.bounds = [0, 0, self.width as i32, self.height as i32];
                 }
+                self.frame_seq += 1;
                 self.record_action("window_maximize", "success", 1, json!({"windowId": win_id}));
                 Ok(self.capture_frame())
             }
@@ -936,11 +1000,18 @@ impl VirtualDisplayState {
                 let win_id = args
                     .get("window_id")
                     .and_then(|v| v.as_str())
-                    .unwrap_or(&self.active_window_id);
+                    .unwrap_or(&self.active_window_id)
+                    .to_string();
+                for w in &mut self.windows {
+                    w.focused = false;
+                }
                 if let Some(win) = self.windows.iter_mut().find(|w| w.id == win_id) {
                     win.bounds = [120, 120, 1024, 640];
                     win.focused = true;
+                    self.active_window_id = win.id.clone();
+                    self.last_target_app = win.app.clone();
                 }
+                self.frame_seq += 1;
                 self.record_action("window_restore", "success", 1, json!({"windowId": win_id}));
                 Ok(self.capture_frame())
             }
@@ -950,12 +1021,21 @@ impl VirtualDisplayState {
                     .get("window_id")
                     .and_then(|v| v.as_str())
                     .unwrap_or(&self.active_window_id);
-                let nw = args.get("width").and_then(|v| v.as_i64()).unwrap_or(800) as i32;
-                let nh = args.get("height").and_then(|v| v.as_i64()).unwrap_or(600) as i32;
+                let nw = args
+                    .get("width")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(800)
+                    .clamp(1, i32::MAX as i64) as i32;
+                let nh = args
+                    .get("height")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(600)
+                    .clamp(1, i32::MAX as i64) as i32;
                 if let Some(win) = self.windows.iter_mut().find(|w| w.id == win_id) {
                     win.bounds[2] = nw;
                     win.bounds[3] = nh;
                 }
+                self.frame_seq += 1;
                 self.record_action(
                     "window_resize",
                     "success",
@@ -970,12 +1050,21 @@ impl VirtualDisplayState {
                     .get("window_id")
                     .and_then(|v| v.as_str())
                     .unwrap_or(&self.active_window_id);
-                let nx = args.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                let ny = args.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let nx = args
+                    .get("x")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                let ny = args
+                    .get("y")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
                 if let Some(win) = self.windows.iter_mut().find(|w| w.id == win_id) {
                     win.bounds[0] = nx;
                     win.bounds[1] = ny;
                 }
+                self.frame_seq += 1;
                 self.record_action(
                     "window_move",
                     "success",
@@ -1002,6 +1091,7 @@ impl VirtualDisplayState {
                         self.last_target_app.clear();
                     }
                 }
+                self.frame_seq += 1;
                 self.record_action(
                     "window_close",
                     "success",
@@ -1011,6 +1101,7 @@ impl VirtualDisplayState {
                 Ok(self.capture_frame())
             }
             "register_window" => {
+                self.assert_agent_may_act(args)?;
                 self.save_undo_checkpoint();
                 let id = args
                     .get("window_id")
@@ -1031,17 +1122,29 @@ impl VirtualDisplayState {
                 for w in &mut self.windows {
                     w.focused = false;
                 }
-                self.windows.push(VirtualWindow {
-                    id: id.clone(),
-                    title,
-                    app: app.clone(),
-                    bounds: [120, 120, 1024, 640],
-                    focused: true,
-                    z_order: (self.windows.len() + 1) as u32,
-                    url: "about:blank".into(),
-                    html: "<html><body></body></html>".into(),
-                    elements: Vec::new(),
-                });
+                let z = (self.windows.len() + 1) as u32;
+                if let Some(existing) = self.windows.iter_mut().find(|w| w.id == id) {
+                    existing.title = title;
+                    existing.app = app.clone();
+                    existing.focused = true;
+                    existing.z_order = z;
+                } else {
+                    if self.windows.len() >= 32 {
+                        self.windows
+                            .retain(|w| w.focused || w.id == self.active_window_id);
+                    }
+                    self.windows.push(VirtualWindow {
+                        id: id.clone(),
+                        title,
+                        app: app.clone(),
+                        bounds: [120, 120, 1024, 640],
+                        focused: true,
+                        z_order: z,
+                        url: "about:blank".into(),
+                        html: "<html><body></body></html>".into(),
+                        elements: Vec::new(),
+                    });
+                }
                 self.active_window_id = id.clone();
                 self.last_target_app = app;
                 self.frame_seq += 1;
@@ -1052,8 +1155,14 @@ impl VirtualDisplayState {
                 Ok(self.search_dsl(args.get("query").and_then(|v| v.as_str()).unwrap_or("")))
             }
             "audit_health" | "health" | "metrics" => Ok(self.audit_health()),
-            "undo" => self.undo(),
-            "redo" => self.redo(),
+            "undo" => {
+                self.assert_agent_may_act(args)?;
+                self.undo()
+            }
+            "redo" => {
+                self.assert_agent_may_act(args)?;
+                self.redo()
+            }
             other => Err(format!("Unsupported computer_use action '{other}'.")),
         }
     }
@@ -1075,13 +1184,14 @@ impl VirtualDisplayState {
                 }
                 Ok(compute_preview_delta(&current, &mut self.preview_inventory, full))
             }
-            "click" => self.execute_action(&json!({"action": "click", "ref": args.get("ref").or_else(|| args.get("element_id"))})),
-            "fill" => self.execute_action(&json!({"action": "set_value", "ref": args.get("ref").or_else(|| args.get("element_id")), "value": args.get("value").or_else(|| args.get("text"))})),
+            "click" => self.execute_action(&forward_cua_context(json!({"action": "click", "ref": args.get("ref").or_else(|| args.get("element_id"))}), args)),
+            "fill" => self.execute_action(&forward_cua_context(json!({"action": "set_value", "ref": args.get("ref").or_else(|| args.get("element_id")), "value": args.get("value").or_else(|| args.get("text"))}), args)),
             _ => Ok(self.capture_frame()),
         }
     }
 
     fn execute_annotate_preview(&mut self, args: &Value) -> Result<Value, String> {
+        self.assert_agent_may_act(args)?;
         let op = args
             .get("sub_action")
             .or_else(|| args.get("op"))
@@ -1115,14 +1225,16 @@ impl VirtualDisplayState {
             .to_ascii_lowercase();
         match action.as_str() {
             "navigate" | "goto" | "open" => {
+                self.assert_agent_may_act(args)?;
                 let url = args.get("url").and_then(|v| v.as_str()).ok_or_else(|| "Missing 'url' for browser navigate".to_string())?;
                 let validated = validate_navigation_url(url)?;
                 self.save_undo_checkpoint();
                 self.annotations.clear();
                 self.preview_inventory.clear();
                 let safe_u = redact_cdp_url(&validated);
+                let escaped_u = safe_u.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;");
                 let html = args.get("html").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| {
-                    format!("<html><head><title>Page: {safe_u}</title></head><body><main><h1>Navigated to {safe_u}</h1><button id=\"nav-cta\" role=\"button\" aria-label=\"Continue\">Continue</button><input id=\"search-box\" type=\"search\" placeholder=\"Search page...\"/></main></body></html>")
+                    format!("<html><head><title>Page: {escaped_u}</title></head><body><main><h1>Navigated to {escaped_u}</h1><button id=\"nav-cta\" role=\"button\" aria-label=\"Continue\">Continue</button><input id=\"search-box\" type=\"search\" placeholder=\"Search page...\"/></main></body></html>")
                 });
                 let dom_snap = snapshot_html_dom(&html, &validated, 64);
                 let sync_dom = args.get("sync_elements").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1150,15 +1262,17 @@ impl VirtualDisplayState {
                 let max_el = args.get("max_elements").and_then(|v| v.as_u64()).unwrap_or(64) as usize;
                 Ok(snapshot_html_dom(html, url, max_el))
             }
-            "click" => self.execute_action(&json!({ "action": "click", "element_id": args.get("selector").or_else(|| args.get("element_id")).and_then(|v| v.as_str()).unwrap_or(""), "som_id": args.get("som_id") })),
-            "type" | "fill" => self.execute_action(&json!({ "action": "set_value", "element_id": args.get("selector").or_else(|| args.get("element_id")).and_then(|v| v.as_str()).unwrap_or(""), "som_id": args.get("som_id"), "text": args.get("text").or_else(|| args.get("value")).and_then(|v| v.as_str()).unwrap_or("") })),
+            "click" => self.execute_action(&forward_cua_context(json!({ "action": "click", "element_id": args.get("selector").or_else(|| args.get("element_id")).and_then(|v| v.as_str()).unwrap_or(""), "som_id": args.get("som_id") }), args)),
+            "type" | "fill" => self.execute_action(&forward_cua_context(json!({ "action": "set_value", "element_id": args.get("selector").or_else(|| args.get("element_id")).and_then(|v| v.as_str()).unwrap_or(""), "som_id": args.get("som_id"), "text": args.get("text").or_else(|| args.get("value")).and_then(|v| v.as_str()).unwrap_or("") }), args)),
             "dialog" => {
+                self.assert_agent_may_act(args)?;
                 let accept = args.get("accept").and_then(|v| v.as_bool()).unwrap_or(true);
                 let prev = self.pending_dialog.take();
                 self.record_action("browser_dialog", "success", 1, json!({"accepted": accept, "dialog": prev}));
                 Ok(json!({ "handled": true, "accepted": accept, "previousDialog": prev }))
             }
             "eval" | "evaluate" => {
+                self.assert_agent_may_act(args)?;
                 let expr = args.get("expression").or_else(|| args.get("script")).and_then(|v| v.as_str()).unwrap_or("document.title");
                 if let Some(blocked_reason) = expression_targets_blocked_url(expr) {
                     return Err(format!("Blocked unsafe URL literal in browser eval: {blocked_reason}"));
@@ -1199,4 +1313,15 @@ impl VirtualDisplayState {
             self.lease_epoch,
         )
     }
+}
+
+fn forward_cua_context(mut base: Value, args: &Value) -> Value {
+    if let Some(obj) = base.as_object_mut() {
+        for key in ["actor", "expected_epoch", "delivery_mode"] {
+            if let Some(v) = args.get(key) {
+                obj.insert(key.to_string(), v.clone());
+            }
+        }
+    }
+    base
 }

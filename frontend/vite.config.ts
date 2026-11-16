@@ -15,7 +15,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/v1": {
-        target: process.env.VITE_GALXAI_API_URL || "http://127.0.0.1:3000",
+        target: process.env.VITE_GALXAI_API_URL || "http://127.0.0.1:8080",
         changeOrigin: true,
       },
     },

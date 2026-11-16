@@ -42,9 +42,8 @@ impl ModelPricingRegistry {
     }
 
     pub fn update_in_memory(&self, next: ModelPricingCatalog) {
-        if let Ok(mut guard) = self.catalog.write() {
-            *guard = next;
-        }
+        let mut guard = self.catalog.write().unwrap_or_else(|p| p.into_inner());
+        *guard = next;
     }
 
     /// Non-blocking auto-refresh hook called on live provider startup / turn orchestration.
@@ -66,10 +65,16 @@ impl ModelPricingRegistry {
         {
             return;
         }
+        struct RefreshInFlightGuard<'a>(&'a AtomicBool);
+        impl Drop for RefreshInFlightGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
+                let _guard = RefreshInFlightGuard(&self.refresh_in_flight);
                 let _ = self.refresh_now().await;
-                self.refresh_in_flight.store(false, Ordering::Release);
             });
         } else {
             self.refresh_in_flight.store(false, Ordering::Release);
@@ -106,10 +111,24 @@ impl ModelPricingRegistry {
             ));
         }
 
-        let body = resp
-            .text()
+        const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
+        let mut resp = resp;
+        let mut body_bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|e| format!("Failed reading model catalog payload: {e}"))?;
+            .map_err(|e| format!("Failed reading model catalog payload: {e}"))?
+        {
+            if body_bytes.len().saturating_add(chunk.len()) > MAX_CATALOG_BYTES {
+                return Err(format!(
+                    "Model catalog payload from {url} exceeded {} byte cap",
+                    MAX_CATALOG_BYTES
+                ));
+            }
+            body_bytes.extend_from_slice(&chunk);
+        }
+        let body = String::from_utf8(body_bytes)
+            .map_err(|e| format!("Model catalog payload was not valid UTF-8: {e}"))?;
 
         let refreshed = ModelPricingCatalog::parse_openrouter_models_json(&body, now_ms())?;
         let _ = persist_catalog_atomic(&self.cache_path, &refreshed);
@@ -127,9 +146,7 @@ impl IModelPricingRegistry for ModelPricingRegistry {
     }
 
     fn is_stale(&self, current_ms: u64) -> bool {
-        let Ok(guard) = self.catalog.read() else {
-            return true;
-        };
+        let guard = self.catalog.read().unwrap_or_else(|p| p.into_inner());
         if guard.fetched_at_ms == 0 {
             return true;
         }
@@ -151,7 +168,16 @@ fn default_pricing_cache_path() -> PathBuf {
 }
 
 fn load_cached_catalog(path: &Path) -> Option<ModelPricingCatalog> {
-    let raw = fs::read_to_string(path).ok()?;
+    use std::io::Read;
+    const MAX_CACHED_CATALOG_BYTES: usize = 4 * 1024 * 1024;
+    let file = fs::File::open(path).ok()?;
+    let mut raw = String::new();
+    file.take(MAX_CACHED_CATALOG_BYTES as u64 + 1)
+        .read_to_string(&mut raw)
+        .ok()?;
+    if raw.len() > MAX_CACHED_CATALOG_BYTES {
+        return None;
+    }
     let disk: ModelPricingCatalog = serde_json::from_str(&raw).ok()?;
     if disk.entries.is_empty() {
         return None;
@@ -179,12 +205,22 @@ fn persist_catalog_atomic(path: &Path, catalog: &ModelPricingCatalog) -> Result<
         }
     }
     let serialized = serde_json::to_string(catalog).map_err(|e| format!("Serialize error: {e}"))?;
-    let tmp_path = path.with_extension("json.tmp");
+    static PRICING_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = PRICING_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = path.with_extension(format!(
+        "json.tmp.{}.{}.{}",
+        std::process::id(),
+        now_ms(),
+        seq
+    ));
     fs::write(&tmp_path, serialized).map_err(|e| format!("Write temp catalog failed: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&tmp_path, path).map_err(|e| format!("Atomic rename catalog failed: {e}"))
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Atomic rename catalog failed: {e}")
+    })
 }

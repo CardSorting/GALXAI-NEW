@@ -12,6 +12,7 @@ use heav3ns_micro::domain::types::runtime::{
     AgentConfig, CancellationToken, EngineTickInput, EngineTickOutcome,
 };
 use heav3ns_micro::infrastructure::http_provider::{probe_local_ollama_model, HttpProvider};
+use heav3ns_micro::infrastructure::project_runner::ProjectRunner;
 use heav3ns_micro::ui::cli_presenter::{
     parse_args, print_help, CliOptions, Heav3nsUserConfig, RunMode,
 };
@@ -69,11 +70,9 @@ async fn build_engine(opts: &CliOptions) -> (Arc<AgentEngine>, AgentConfig) {
         user_cfg.as_ref().and_then(|c| c.provider.as_deref()),
         user_cfg.as_ref().and_then(|c| c.endpoint.as_deref()),
     ) {
-        let slot = lookup_provider_descriptor(p)
-            .map(|d| d.secret_slot)
-            .unwrap_or(p);
+        let canonical_id = lookup_provider_descriptor(p).map(|d| d.id).unwrap_or(p);
         saved_endpoints
-            .entry(slot.to_string())
+            .entry(canonical_id.to_string())
             .or_insert_with(|| ep.to_string());
     }
 
@@ -362,7 +361,10 @@ async fn main() {
             println!("heav3ns-micro {}", env!("CARGO_PKG_VERSION"));
         }
         RunMode::ConfigShow => match Heav3nsUserConfig::load() {
-            Some(cfg) => println!("{}", serde_json::to_string_pretty(&cfg).unwrap_or_default()),
+            Some(cfg) => println!(
+                "{}",
+                serde_json::to_string_pretty(&cfg.redacted_for_display()).unwrap_or_default()
+            ),
             None => println!(
                 "No configuration file found at {}",
                 Heav3nsUserConfig::config_path().display()
@@ -374,10 +376,11 @@ async fn main() {
             if let Some(prov_slot) = low.strip_prefix("key.") {
                 cfg.set_provider_key(prov_slot, value);
             } else if let Some(prov_slot) = low.strip_prefix("endpoint.") {
-                let slot = lookup_provider_descriptor(prov_slot)
-                    .map(|d| d.secret_slot)
+                let canonical_id = lookup_provider_descriptor(prov_slot)
+                    .map(|d| d.id)
                     .unwrap_or(prov_slot);
-                cfg.provider_endpoints.insert(slot.to_string(), value);
+                cfg.provider_endpoints
+                    .insert(canonical_id.to_string(), value);
             } else {
                 match low.as_str() {
                     "provider" => {
@@ -506,7 +509,7 @@ async fn main() {
         }
         RunMode::StdioWorker => {
             let (engine, _) = build_engine(&opts).await;
-            run_stdio_worker(engine).await;
+            run_stdio_worker(engine, Arc::new(ProjectRunner::create_runner())).await;
         }
         RunMode::SinglePrompt => {
             let (engine, cfg) = build_engine(&opts).await;
@@ -537,8 +540,15 @@ async fn main() {
                 "{}",
                 format_turn_summary(&res.active_model, res.duration_ms, res.tool_results.len())
             );
-            if res.outcome == EngineTickOutcome::Failed {
-                std::process::exit(1);
+            if matches!(
+                res.outcome,
+                EngineTickOutcome::Failed | EngineTickOutcome::Cancelled
+            ) {
+                std::process::exit(if res.outcome == EngineTickOutcome::Cancelled {
+                    130
+                } else {
+                    1
+                });
             }
         }
         RunMode::Interactive => {

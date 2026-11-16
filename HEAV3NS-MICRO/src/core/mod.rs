@@ -3,6 +3,8 @@ pub mod batch_executor;
 pub mod benchmark_runner;
 #[cfg(test)]
 pub mod codewhale_zenith_tests;
+#[cfg(test)]
+pub mod codex_oauth_e2e_tests;
 pub mod computer_use_orchestrator;
 #[cfg(test)]
 pub mod computer_use_tests;
@@ -23,6 +25,8 @@ pub mod tool_governor;
 pub mod tool_registry;
 pub mod tool_specs;
 pub mod turn_orchestrator;
+#[cfg(test)]
+pub mod zenith_hardening_tests;
 #[cfg(test)]
 pub mod zenith_tests;
 

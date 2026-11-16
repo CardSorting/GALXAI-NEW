@@ -57,13 +57,21 @@ pub fn build_macos_seatbelt_invocation(
     }
 
     let mut params = Vec::new();
-    let ws_str = workspace_root.to_string_lossy().to_string();
+    let canon_ws = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let ws_str = canon_ws.to_string_lossy().to_string();
     params.push(("WORKSPACE_ROOT".to_string(), ws_str.clone()));
 
     let mut ro_carveouts = Vec::new();
     for (idx, sub) in READONLY_CARVEOUT_SUBDIRS.iter().enumerate() {
         let key = format!("RO_CARVEOUT_{idx}");
-        let full = workspace_root.join(sub).to_string_lossy().to_string();
+        let joined = canon_ws.join(sub);
+        let full = joined
+            .canonicalize()
+            .unwrap_or(joined)
+            .to_string_lossy()
+            .to_string();
         params.push((key.clone(), full));
         ro_carveouts.push(key);
     }
@@ -72,12 +80,16 @@ pub fn build_macos_seatbelt_invocation(
         "(version 1)\n\
          (allow default)\n\
          (deny file-write*)\n\
-         (allow file-write* (subpath \"/dev\"))\n\
-         (allow file-write* (subpath \"/private/tmp\"))\n\
-         (allow file-write* (subpath \"/tmp\"))\n\
-         (allow file-write* (subpath \"/private/var/folders\"))\n\
-         (allow file-write* (subpath \"/var/folders\"))\n",
+         (allow file-write* (subpath \"/dev\"))\n",
     );
+    if mode != SeatbeltSandboxMode::ReadOnly {
+        sbpl.push_str(
+            "(allow file-write* (subpath \"/private/tmp\"))\n\
+             (allow file-write* (subpath \"/tmp\"))\n\
+             (allow file-write* (subpath \"/private/var/folders\"))\n\
+             (allow file-write* (subpath \"/var/folders\"))\n",
+        );
+    }
 
     if let SeatbeltSandboxMode::WorkspaceWrite { allow_network } = mode {
         sbpl.push_str("(allow file-write* (require-all (subpath (param \"WORKSPACE_ROOT\"))");
@@ -85,6 +97,9 @@ pub fn build_macos_seatbelt_invocation(
             sbpl.push_str(&format!(" (require-not (subpath (param \"{key}\")))"));
         }
         sbpl.push_str("))\n");
+        for key in &ro_carveouts {
+            sbpl.push_str(&format!("(deny file-write* (subpath (param \"{key}\")))\n"));
+        }
         if !allow_network {
             sbpl.push_str(
                 "(deny network-outbound)\n(allow network-outbound (local ip \"localhost:*\"))\n",
@@ -96,18 +111,38 @@ pub fn build_macos_seatbelt_invocation(
 
     // Last-match-wins Process-scope credential & SSH-agent socket blocks
     if let Some(home) = home_dir {
+        let canon_home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
         let denied_rel = [
             ".ssh",
             ".gnupg",
             ".aws",
             ".heav3ns/credentials",
+            ".heav3ns/config.json",
+            ".heav3ns/secrets",
             ".codewhale/credentials",
+            ".codewhale/config.json",
             ".codewhale/secrets",
             "Library/Keychains",
+            ".npmrc",
+            ".netrc",
+            ".git-credentials",
+            ".kube",
+            ".azure",
+            ".config/gcloud",
+            ".docker/config.json",
+            ".cargo/credentials.toml",
+            ".zsh_history",
+            ".bash_history",
         ];
         for (idx, rel) in denied_rel.iter().enumerate() {
             let key = format!("DENY_CRED_{idx}");
-            params.push((key.clone(), home.join(rel).to_string_lossy().to_string()));
+            let target = canon_home.join(rel);
+            let target_str = target
+                .canonicalize()
+                .unwrap_or(target)
+                .to_string_lossy()
+                .to_string();
+            params.push((key.clone(), target_str));
             sbpl.push_str(&format!(
                 "(deny file-read* (subpath (param \"{key}\")))\n\
                  (deny file-write* (subpath (param \"{key}\")))\n\
@@ -125,6 +160,16 @@ pub fn build_macos_seatbelt_invocation(
 /// Inspects a shell command for destructive patterns, Trojan Unicode, `curl`/`wget` credential upload exfiltration,
 /// dynamic expansion hazards, and read-only vs mutating execution stakes (`crates/execpolicy` distillation).
 pub fn inspect_command_security(cmd: &str) -> CommandSecurityVerdict {
+    inspect_command_security_depth(cmd, 0)
+}
+
+fn inspect_command_security_depth(cmd: &str, depth: usize) -> CommandSecurityVerdict {
+    if depth > 16 {
+        return CommandSecurityVerdict::Deny {
+            reason: "Subshell nesting depth exceeds 16-level inspection ceiling (fail-closed)"
+                .to_string(),
+        };
+    }
     if cmd.len() > 65_536 {
         return CommandSecurityVerdict::Deny {
             reason: "Command exceeds 64 KiB inspection ceiling (fail-closed)".to_string(),
@@ -160,24 +205,43 @@ pub fn inspect_command_security(cmd: &str) -> CommandSecurityVerdict {
                 continue;
             };
 
-            // Recursive inspection for `sh -c "..."` / `bash -c "..."`
+            // Recursive inspection for `sh -c "..."` / `sh -c -- "..."` / `bash -c "..."`
             if matches!(bin.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh") {
                 let mut saw_c_flag = false;
-                for pair in args.windows(2) {
-                    if pair[0] == "-c" || (pair[0].starts_with('-') && pair[0].contains('c')) {
-                        saw_c_flag = true;
-                        match inspect_command_security(&pair[1]) {
-                            d @ (CommandSecurityVerdict::Deny { .. }
-                            | CommandSecurityVerdict::RequireApproval { .. }) => {
-                                return d;
+                for idx in 0..args.len() {
+                    if args[idx] == "-c"
+                        || (args[idx].starts_with('-')
+                            && !args[idx].starts_with("--")
+                            && args[idx].contains('c'))
+                    {
+                        let mut cmd_arg = None;
+                        let mut scan = idx + 1;
+                        while scan < args.len() {
+                            if args[scan] == "--" {
+                                cmd_arg = args.get(scan + 1);
+                                break;
                             }
-                            CommandSecurityVerdict::WorkspaceMutating { summary } => {
-                                all_readonly = false;
-                                if first_mutating.is_empty() {
-                                    first_mutating = summary;
+                            if !args[scan].starts_with('-') {
+                                cmd_arg = Some(&args[scan]);
+                                break;
+                            }
+                            scan += 1;
+                        }
+                        if let Some(sub_cmd) = cmd_arg {
+                            saw_c_flag = true;
+                            match inspect_command_security_depth(sub_cmd, depth + 1) {
+                                d @ (CommandSecurityVerdict::Deny { .. }
+                                | CommandSecurityVerdict::RequireApproval { .. }) => {
+                                    return d;
                                 }
+                                CommandSecurityVerdict::WorkspaceMutating { summary } => {
+                                    all_readonly = false;
+                                    if first_mutating.is_empty() {
+                                        first_mutating = summary;
+                                    }
+                                }
+                                CommandSecurityVerdict::ReadOnlySafe => {}
                             }
-                            CommandSecurityVerdict::ReadOnlySafe => {}
                         }
                     }
                 }
@@ -209,7 +273,23 @@ pub fn inspect_command_security(cmd: &str) -> CommandSecurityVerdict {
             if bin == "rm" {
                 for a in args {
                     let clean = a.trim_matches(|c| c == '"' || c == '\'');
-                    if matches!(clean, "/" | "/*" | "~" | "~/" | "$HOME" | "${HOME}") {
+                    let mut norm = String::with_capacity(clean.len());
+                    for ch in clean.chars() {
+                        if ch == '/' && norm.ends_with('/') {
+                            continue;
+                        }
+                        norm.push(ch);
+                    }
+                    let norm = norm.strip_suffix("/.").unwrap_or(&norm);
+                    let norm = if norm.len() > 1 {
+                        norm.trim_end_matches('/')
+                    } else {
+                        norm
+                    };
+                    if matches!(
+                        norm,
+                        "/" | "/*" | "~" | "~/*" | "$HOME" | "$HOME/*" | "${HOME}" | "${HOME}/*"
+                    ) {
                         return CommandSecurityVerdict::Deny {
                             reason: format!(
                                 "Safety policy refused destructive `rm` target '{clean}'"
@@ -291,9 +371,9 @@ fn check_network_upload_exfiltration(
                     | "--form-string"
                     | "--json"
                     | "--upload-file"
-            ) || arg.starts_with("-d")
-                || arg.starts_with("-F")
-                || arg.starts_with("-T")
+            ) || (arg.starts_with('-')
+                && !arg.starts_with("--")
+                && arg.chars().skip(1).any(|c| matches!(c, 'd' | 'F' | 'T')))
                 || arg.starts_with("--data")
                 || arg.starts_with("--form")
                 || arg.starts_with("--json=")
@@ -316,17 +396,45 @@ fn check_network_upload_exfiltration(
 
         if is_curl_upload || is_wget_upload || is_header_file {
             upload_flag = Some(arg.clone());
+            let mut val = String::new();
             if let Some((_, eq_val)) = arg.split_once('=') {
-                upload_value.push_str(eq_val);
+                val.push_str(eq_val);
+            } else if bin == "curl"
+                && (arg.starts_with("-d") || arg.starts_with("-F") || arg.starts_with("-T"))
+                && arg.len() > 2
+            {
+                val.push_str(&arg[2..]);
             } else if let Some(next_val) = args.get(i + 1) {
-                upload_value.push_str(next_val);
+                val.push_str(next_val);
                 i += 1;
             }
+            let stripped_path = val
+                .trim_start_matches('@')
+                .trim_start_matches('<')
+                .split(';')
+                .next()
+                .unwrap_or("");
+            let clean_path = if let Some((_, rhs)) = stripped_path.split_once('=') {
+                rhs.trim_start_matches('@')
+            } else {
+                stripped_path
+            };
+            if let Some(label) = DeterministicSecretRedactor::classify_sensitive_path(
+                clean_path,
+                CredentialDenyScope::ModelContext,
+            ) {
+                return Some(CommandSecurityVerdict::Deny {
+                    reason: format!(
+                        "Blocked `{bin}` upload targeting protected credential store: {label}"
+                    ),
+                });
+            }
+            upload_value = val;
         }
         i += 1;
     }
 
-    if let Some(flag) = upload_flag {
+    if let Some(ref _flag) = upload_flag {
         let stripped_path = upload_value
             .trim_start_matches('@')
             .trim_start_matches('<')
@@ -348,26 +456,96 @@ fn check_network_upload_exfiltration(
                 ),
             });
         }
-        return Some(CommandSecurityVerdict::RequireApproval {
-            reason: format!("`{bin}` data/file upload (`{flag}`) requires explicit user approval outside Full Access"),
-        });
     }
 
     if has_pipe_in
-        && (full_stmt.contains(".env")
-            || full_stmt.contains(".ssh")
-            || full_stmt.contains("printenv")
-            || full_stmt.contains("env "))
+        && (full_stmt.contains("printenv")
+            || full_stmt.contains("env ")
+            || full_stmt.split_whitespace().any(|tok| {
+                let t = tok.trim_matches(|c| matches!(c, '"' | '\'' | ';' | '|' | '&' | '<' | '>'));
+                t == ".env"
+                    || t.ends_with("/.env")
+                    || DeterministicSecretRedactor::classify_sensitive_path(
+                        t,
+                        CredentialDenyScope::ModelContext,
+                    )
+                    .is_some()
+            }))
     {
         return Some(CommandSecurityVerdict::Deny {
             reason: format!("Blocked piping environment/credential data into `{bin}`"),
         });
     }
+    if let Some(flag) = upload_flag {
+        return Some(CommandSecurityVerdict::RequireApproval {
+            reason: format!("`{bin}` data/file upload (`{flag}`) requires explicit user approval outside Full Access"),
+        });
+    }
     None
 }
 
+fn has_unquoted_bg_ampersand(s: &str) -> bool {
+    let b = s.as_bytes();
+    let (mut quote, mut i) = (0u8, 0usize);
+    while i < b.len() {
+        let c = b[i];
+        if quote == b'\'' {
+            if c == b'\'' {
+                quote = 0;
+            }
+        } else if quote == b'"' {
+            if c == b'\\' && i + 1 < b.len() {
+                i += 1;
+            } else if c == b'"' {
+                quote = 0;
+            }
+        } else if c == b'\'' || c == b'"' {
+            quote = c;
+        } else if c == b'\\' && i + 1 < b.len() {
+            i += 1;
+        } else if c == b'&' {
+            let next = b.get(i + 1).copied().unwrap_or(0);
+            let prev = if i > 0 { b[i - 1] } else { 0 };
+            if next != b'&' && next != b'>' && prev != b'>' && prev != b'<' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn has_leading_env_override(tokens: &[String]) -> bool {
+    for t in tokens {
+        if t.contains('=') && !t.starts_with('-') {
+            return true;
+        }
+        let base = t.rsplit('/').next().unwrap_or(t).to_ascii_lowercase();
+        if base == "env" {
+            return tokens
+                .iter()
+                .any(|a| a.contains('=') && !a.starts_with('-'));
+        }
+        if !matches!(
+            base.as_str(),
+            "sudo" | "doas" | "nohup" | "time" | "exec" | "builtin" | "nice" | "command"
+        ) && !t.starts_with('-')
+        {
+            break;
+        }
+    }
+    false
+}
+
 fn is_stage_pure_readonly(bin: &str, args: &[String], raw_stage: &str) -> bool {
-    if raw_stage.contains('>') || raw_stage.contains("$(") || raw_stage.contains('`') {
+    if raw_stage.contains('>')
+        || raw_stage.contains("$(")
+        || raw_stage.contains('`')
+        || raw_stage.contains("<(")
+        || raw_stage.contains(">(")
+        || has_unquoted_bg_ampersand(raw_stage)
+        || has_leading_env_override(&tokenize_shell_words(raw_stage))
+    {
         return false;
     }
     if PURE_READONLY_COMMANDS.contains(&bin) {
@@ -375,22 +553,82 @@ fn is_stage_pure_readonly(bin: &str, args: &[String], raw_stage: &str) -> bool {
     }
     if matches!(
         bin,
-        "grep" | "rg" | "ripgrep" | "head" | "tail" | "cat" | "sort" | "uniq" | "cut" | "tr"
+        "grep" | "head" | "tail" | "cat" | "uniq" | "cut" | "tr"
     ) {
         return true;
     }
+    if bin == "sort" {
+        return !args.iter().any(|a| {
+            a == "-o"
+                || a == "--output"
+                || a.starts_with("--output=")
+                || (a.starts_with('-')
+                    && !a.starts_with("--")
+                    && a.chars().skip(1).any(|c| c == 'o'))
+        });
+    }
+    if matches!(bin, "rg" | "ripgrep") {
+        return !args.iter().any(|a| a == "--pre" || a.starts_with("--pre="));
+    }
     if bin == "find" {
-        return !args
-            .iter()
-            .any(|a| matches!(a.as_str(), "-delete" | "-exec" | "-execdir" | "-ok"));
+        return !args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "-delete"
+                    | "-exec"
+                    | "-execdir"
+                    | "-ok"
+                    | "-okdir"
+                    | "-fprint"
+                    | "-fprintf"
+                    | "-fls"
+                    | "-fprint0"
+            )
+        });
     }
     if bin == "git" {
-        return matches!(
-            first_git_subcommand(args).as_deref(),
-            Some(
-                "status" | "diff" | "log" | "show" | "branch" | "rev-parse" | "ls-files" | "blame"
-            )
-        );
+        let mut i = 0usize;
+        while i < args.len() {
+            let a = args[i].as_str();
+            if a == "-c"
+                || a.starts_with("-c")
+                || a == "--config-env"
+                || a.starts_with("--config-env=")
+                || a == "--exec-path"
+                || a.starts_with("--exec-path=")
+            {
+                return false;
+            }
+            if matches!(a, "-C" | "--git-dir" | "--work-tree" | "--namespace") {
+                i += 2;
+                continue;
+            }
+            if !a.starts_with('-') {
+                break;
+            }
+            i += 1;
+        }
+        return match first_git_subcommand(args).as_deref() {
+            Some("status" | "diff" | "log" | "show" | "rev-parse" | "ls-files" | "blame") => true,
+            Some("branch") => !args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "-d" | "-D"
+                        | "-m"
+                        | "-M"
+                        | "--delete"
+                        | "--move"
+                        | "-c"
+                        | "-C"
+                        | "--copy"
+                        | "-f"
+                        | "--force"
+                        | "--set-upstream-to"
+                        | "--unset-upstream"
+                )
+            }),
+            _ => false,
+        };
     }
     false
 }
@@ -429,8 +667,8 @@ fn strip_command_wrappers(tokens: &[String]) -> (Option<String>, &[String]) {
             "sudo" | "doas" | "nohup" | "time" | "exec" | "builtin" | "nice"
         ) {
             i += 1;
-            while i < tokens.len() && tokens[i].starts_with('-') && base == "sudo" {
-                if matches!(tokens[i].as_str(), "-u" | "-g" | "-C" | "-p") {
+            while i < tokens.len() && tokens[i].starts_with('-') {
+                if matches!(tokens[i].as_str(), "-u" | "-g" | "-C" | "-p" | "-n") {
                     i += 2;
                 } else {
                     i += 1;
@@ -540,125 +778,4 @@ fn tokenize_shell_words(stage: &str) -> Vec<String> {
         words.push(cur);
     }
     words
-}
-
-/// Builds a Linux `bwrap` (bubblewrap) argument list enforcing workspace confinement,
-/// read-only `.git/hooks`/`.heav3ns` carve-outs, credential directory masking, PID namespace,
-/// and network namespace isolation (`--unshare-net`) when `allow_network == false`.
-pub fn build_linux_bwrap_args(
-    mode: SeatbeltSandboxMode,
-    workspace_root: &Path,
-    home_dir: Option<&Path>,
-) -> Option<Vec<String>> {
-    if mode == SeatbeltSandboxMode::Unrestricted {
-        return None;
-    }
-
-    let ws_str = workspace_root.to_string_lossy().to_string();
-    let mut args = vec![
-        "--ro-bind".to_string(),
-        "/".to_string(),
-        "/".to_string(),
-        "--dev".to_string(),
-        "/dev".to_string(),
-        "--proc".to_string(),
-        "/proc".to_string(),
-        "--tmpfs".to_string(),
-        "/tmp".to_string(),
-        "--unshare-pid".to_string(),
-        "--die-with-parent".to_string(),
-        "--new-session".to_string(),
-    ];
-
-    match mode {
-        SeatbeltSandboxMode::ReadOnly => {
-            args.push("--unshare-net".to_string());
-        }
-        SeatbeltSandboxMode::WorkspaceWrite { allow_network } => {
-            args.extend(["--bind".to_string(), ws_str.clone(), ws_str.clone()]);
-            for rel in READONLY_CARVEOUT_SUBDIRS {
-                let p = workspace_root.join(rel);
-                if p.exists() {
-                    let ps = p.to_string_lossy().to_string();
-                    args.extend(["--ro-bind".to_string(), ps.clone(), ps]);
-                }
-            }
-            if !allow_network {
-                args.push("--unshare-net".to_string());
-            }
-        }
-        SeatbeltSandboxMode::Unrestricted => {}
-    }
-
-    if let Some(home) = home_dir {
-        for sens in [".ssh", ".aws", ".gnupg", ".kube", ".heav3ns"] {
-            let sp = home.join(sens);
-            if sp.exists() {
-                args.extend(["--tmpfs".to_string(), sp.to_string_lossy().to_string()]);
-            }
-        }
-    }
-
-    args.extend(["--chdir".to_string(), ws_str]);
-    Some(args)
-}
-
-#[cfg(test)]
-mod bwrap_tests {
-    use super::*;
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn linux_bwrap_unrestricted_returns_none() {
-        let ws = std::env::temp_dir();
-        assert!(build_linux_bwrap_args(SeatbeltSandboxMode::Unrestricted, &ws, None).is_none());
-    }
-
-    #[test]
-    fn linux_bwrap_readonly_and_workspace_write_flags() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("bwrap_test_{}_{}", std::process::id(), nanos));
-        let ws = root.join("ws");
-        let home = root.join("home");
-        fs::create_dir_all(ws.join(".git/hooks")).expect("create .git/hooks");
-        fs::create_dir_all(home.join(".ssh")).expect("create .ssh");
-        fs::create_dir_all(home.join(".heav3ns")).expect("create .heav3ns");
-
-        let ro_args =
-            build_linux_bwrap_args(SeatbeltSandboxMode::ReadOnly, &ws, Some(&home)).expect("ro");
-        assert!(ro_args.windows(2).any(|w| w == ["--ro-bind", "/"]));
-        assert!(ro_args.contains(&"--unshare-net".to_string()));
-        assert!(ro_args.contains(&"--unshare-pid".to_string()));
-        assert!(!ro_args.contains(&"--bind".to_string()));
-        assert!(ro_args
-            .windows(2)
-            .any(|w| w[0] == "--tmpfs" && w[1].ends_with(".ssh")));
-        assert!(ro_args
-            .windows(2)
-            .any(|w| w[0] == "--tmpfs" && w[1].ends_with(".heav3ns")));
-
-        let rw_args = build_linux_bwrap_args(
-            SeatbeltSandboxMode::WorkspaceWrite {
-                allow_network: false,
-            },
-            &ws,
-            Some(&home),
-        )
-        .expect("rw");
-        let ws_s = ws.to_string_lossy().to_string();
-        assert!(rw_args
-            .windows(3)
-            .any(|w| w[0] == "--bind" && w[1] == ws_s && w[2] == ws_s));
-        assert!(rw_args
-            .windows(2)
-            .any(|w| w[0] == "--ro-bind" && w[1].ends_with(".git/hooks")));
-        assert!(rw_args.contains(&"--unshare-net".to_string()));
-
-        let _ = fs::remove_dir_all(&root);
-    }
 }

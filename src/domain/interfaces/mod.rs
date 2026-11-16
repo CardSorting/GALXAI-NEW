@@ -66,6 +66,9 @@ pub trait IR2ObjectStore {
     fn garbage_collect_cas_blobs(&self, tenant_id: &str) -> Result<Vec<String>, FabricError>;
 }
 
+/// Callback invoked incrementally as UTF-8 text deltas arrive from an upstream SSE stream.
+pub type TextDeltaCallback = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Formal contract for inference provider requests.
 pub trait IProviderRequest {
     fn model_name(&self) -> &str;

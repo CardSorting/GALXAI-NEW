@@ -96,7 +96,9 @@ final class PodsWindow: NSWindowController, NSWindowDelegate, NSSearchFieldDeleg
         summary.maximumNumberOfLines = 1; summary.lineBreakMode = .byTruncatingTail
         summary.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         root = JourneyStyle.stack([header, controls, statusRow, JourneyStyle.rule(), scroll], spacing: 8)
-        window.contentView!.addSubview(root); JourneyStyle.pin(root, to: window.contentView!, inset: 16)
+        if let content = window.contentView {
+            content.addSubview(root); JourneyStyle.pin(root, to: content, inset: 16)
+        }
         for view in root.arrangedSubviews { view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         scroll.setContentHuggingPriority(.init(1), for: .vertical)
         if let screen = NSScreen.main {
@@ -196,7 +198,7 @@ final class PodsWindow: NSWindowController, NSWindowDelegate, NSSearchFieldDeleg
             actions.append(WorkspaceAction(title: "Next Request", shortcut: "⌘J", perform: { [weak self] in self?.focusNextRequest() }))
             actions.append(WorkspaceAction(title: "Previous Request", shortcut: "⇧⌘J", perform: { [weak self] in self?.focusNextRequest(backward: true) }))
         }
-        palette?.close()
+        palette?.dispose()
         palette = ActionPalette(actions: actions); palette?.present(for: window)
     }
     func focusNextRequest(backward: Bool = false) {
@@ -217,12 +219,15 @@ final class PodsWindow: NSWindowController, NSWindowDelegate, NSSearchFieldDeleg
         let stack = JourneyStyle.stack([title, body, button], spacing: 16)
         let box = NSBox(); box.title = ""; box.boxType = .custom; box.fillColor = .controlBackgroundColor; box.borderColor = .separatorColor; box.cornerRadius = 12
         box.contentViewMargins = NSSize(width: 24, height: 24)
-        box.contentView!.addSubview(stack); JourneyStyle.pin(stack, to: box.contentView!)
+        if let boxContent = box.contentView {
+            boxContent.addSubview(stack); JourneyStyle.pin(stack, to: boxContent)
+        }
         body.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         return box
     }
     func windowDidResize(_ notification: Notification) { refresh() }
-    func windowWillClose(_ notification: Notification) { timer?.invalidate(); timer = nil }
+    func windowWillClose(_ notification: Notification) { timer?.invalidate(); timer = nil; palette?.dispose(); palette = nil }
+    func dispose() { timer?.invalidate(); timer = nil; palette?.dispose(); palette = nil }
     var diagnostics: [String: Any] { ["count": order.count, "columns": columns, "summary": summary.stringValue, "visiblePaths": order, "filter": filters.selectedSegment, "query": search.stringValue, "layout": layoutDiagnostics, "pods": snapshots().map { ["path": $0.path, "status": $0.status, "thread": $0.thread, "running": $0.running, "needsReview": $0.needsReview, "queued": $0.queued, "stream": $0.stream, "approvalOperation": $0.approval?.operation ?? "", "canDecide": $0.canDecide, "timing": PodMonitoring.timing($0, now: Date().timeIntervalSince1970 * 1000), "monitoringNote": PodMonitoring.note($0, now: Date().timeIntervalSince1970 * 1000), "canReconnect": $0.canReconnect, "canOpenCheckpoints": $0.canOpenCheckpoints] }] }
 
     /// Native geometry evidence excludes text documents, whose overflow belongs inside clip views.
@@ -301,7 +306,9 @@ final class PodView: NSBox {
         for view in [top, context, requestView, actions] { view.setContentHuggingPriority(.required, for: .vertical) }
         feed.fillAvailableHeight()
         contentViewMargins = NSSize(width: 12, height: 12)
-        contentView!.addSubview(root); JourneyStyle.pin(root, to: contentView!)
+        if let boxContent = contentView {
+            boxContent.addSubview(root); JourneyStyle.pin(root, to: boxContent)
+        }
         for view in root.arrangedSubviews where view !== requestView { view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         requestWidth = requestView.widthAnchor.constraint(equalTo: root.widthAnchor)
         tileHeight = heightAnchor.constraint(equalToConstant: 400); tileHeight.isActive = true

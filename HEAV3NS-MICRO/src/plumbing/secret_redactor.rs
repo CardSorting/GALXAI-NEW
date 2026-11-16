@@ -50,11 +50,21 @@ impl DeterministicSecretRedactor {
     /// (never echoing resolved symlink targets to the model context).
     pub fn classify_sensitive_path(path: &str, scope: CredentialDenyScope) -> Option<&'static str> {
         let norm = path.replace('\\', "/");
-        let segments: Vec<String> = norm
-            .split('/')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .map(|s| s.to_ascii_lowercase())
-            .collect();
+        let mut segments: Vec<String> = Vec::new();
+        for raw in norm.split('/') {
+            if raw.is_empty() || raw == "." {
+                continue;
+            }
+            if raw == ".." {
+                if segments.last().is_some_and(|s| s != "..") {
+                    segments.pop();
+                } else {
+                    segments.push("..".to_string());
+                }
+            } else {
+                segments.push(raw.to_ascii_lowercase());
+            }
+        }
         if segments.is_empty() {
             return None;
         }
@@ -92,6 +102,10 @@ impl DeterministicSecretRedactor {
         // ModelContext-level secrets (blocked in model read/search/diff tools)
         if file_name == ".env"
             || (file_name.starts_with(".env.") && !ALLOWED_DOTENV_TEMPLATES.contains(&file_name))
+            || segments.iter().any(|s| {
+                s == ".env"
+                    || (s.starts_with(".env.") && !ALLOWED_DOTENV_TEMPLATES.contains(&s.as_str()))
+            })
         {
             return Some("Environment secret file (.env)");
         }
@@ -173,8 +187,9 @@ impl DeterministicSecretRedactor {
 
         let bearer_re = BEARER_RE
             .get_or_init(|| Regex::new(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{16,}").unwrap());
-        let url_auth_re = URL_AUTH_RE
-            .get_or_init(|| Regex::new(r"(https?://[^/\s:@]+:)([^@\s/]{4,})(@)").unwrap());
+        let url_auth_re = URL_AUTH_RE.get_or_init(|| {
+            Regex::new(r"((?:https?|postgres(?:ql)?|rediss?|mongodb(?:\+srv)?|amqps?|ftps?|mysql)://[^/\s:@]+:)([^@\s/]{4,})(@)").unwrap()
+        });
         let kv_re = KV_SECRET_RE.get_or_init(|| {
             Regex::new(r#"(?i)(["']?(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|secret[_-]?key)["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+/=-]{12,})(["']?)"#).unwrap()
         });
@@ -218,7 +233,11 @@ pub struct SafetyPolicy;
 impl SafetyPolicy {
     pub fn check_command(cmd: &str) -> Result<(), String> {
         Self::check_invisible_unicode(cmd)?;
-        let lower = cmd.trim().to_lowercase();
+        let lower: String = cmd
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
         let forbidden = [
             "rm -rf /",
             "rm -rf /*",
@@ -237,6 +256,42 @@ impl SafetyPolicy {
                 return Err(format!(
                     "Safety policy blocked destructive command pattern: '{pat}'"
                 ));
+            }
+        }
+        let tokens: Vec<String> = cmd
+            .split_whitespace()
+            .map(|t| t.trim_matches(|c| c == '"' || c == '\'').to_string())
+            .collect();
+        if tokens.first().map(|s| s.as_str()) == Some("rm") {
+            let rec = tokens.iter().any(|t| {
+                t == "--recursive"
+                    || (t.starts_with('-')
+                        && !t.starts_with("--")
+                        && (t.contains('r') || t.contains('R')))
+            });
+            let force = tokens.iter().any(|t| {
+                t == "--force" || (t.starts_with('-') && !t.starts_with("--") && t.contains('f'))
+            });
+            let root = tokens
+                .iter()
+                .skip(1)
+                .any(|t| matches!(t.as_str(), "/" | "/*" | "~"));
+            if rec && force && root {
+                return Err(
+                    "Safety policy blocked destructive recursive rm targeting root/home"
+                        .to_string(),
+                );
+            }
+        }
+        if tokens.first().map(|s| s.as_str()) == Some("chmod") {
+            let rec = tokens.iter().any(|t| t == "-R" || t == "--recursive");
+            let open_777 = tokens.iter().any(|t| t == "777" || t == "0777");
+            let root = tokens
+                .iter()
+                .skip(1)
+                .any(|t| matches!(t.as_str(), "/" | "/*"));
+            if rec && open_777 && root {
+                return Err("Safety policy blocked recursive chmod 777 on root".to_string());
             }
         }
         Ok(())
@@ -495,6 +550,69 @@ impl SafetyPolicy {
 
     pub fn detect_terminal_file_read(cmd: &str) -> Option<String> {
         ShellCommandGuard::detect_terminal_file_read(cmd)
+    }
+
+    /// Returns `true` when an environment variable name holds a provider API key, secret, or auth token
+    /// that must be scrubbed from child shell/project subprocesses.
+    pub fn is_sensitive_env_var(name: &str) -> bool {
+        let upper = name.trim().to_ascii_uppercase();
+        if upper.is_empty() {
+            return false;
+        }
+        const EXACT: &[&str] = &[
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "NPM_TOKEN",
+            "HF_TOKEN",
+            "AWS_SESSION_TOKEN",
+            "AWS_ACCESS_KEY_ID",
+            "OPENAI_KEY",
+            "ANTHROPIC_KEY",
+            "CODEX_API_KEY",
+            "DATABASE_URL",
+            "REDIS_URL",
+            "MONGODB_URI",
+            "MONGO_URI",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "SSH_AUTH_SOCK",
+            "KUBECONFIG",
+            "GPG_AGENT_INFO",
+            "AWS_PROFILE",
+            "AWS_SHARED_CREDENTIALS_FILE",
+        ];
+        if EXACT.contains(&upper.as_str()) {
+            return true;
+        }
+        const SUFFIXES: &[&str] = &[
+            "_API_KEY",
+            "_ACCESS_KEY",
+            "_SECRET",
+            "_SECRET_KEY",
+            "_TOKEN",
+            "_ACCESS_TOKEN",
+            "_REFRESH_TOKEN",
+            "_AUTH_TOKEN",
+            "_PRIVATE_KEY",
+            "_CLIENT_SECRET",
+            "_PASSWORD",
+            "_PASSWD",
+            "_DATABASE_URL",
+        ];
+        SUFFIXES.iter().any(|suf| upper.ends_with(suf))
+    }
+
+    /// Collects all sensitive credential environment variable names currently set in the process.
+    pub fn sensitive_env_vars() -> Vec<String> {
+        std::env::vars_os()
+            .filter_map(|(k, _)| {
+                let s = k.to_string_lossy().into_owned();
+                if Self::is_sensitive_env_var(&s) {
+                    Some(s)
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 }
 

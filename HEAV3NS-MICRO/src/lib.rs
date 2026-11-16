@@ -60,9 +60,7 @@ pub mod provider {
         finalize_provider_response, is_retryable_http_status, ProviderError, ProviderRequest,
         ProviderResponse,
     };
-    pub use crate::infrastructure::http_provider::{
-        parse_sse_stream, HttpProvider, TextDeltaCallback,
-    };
+    pub use crate::infrastructure::http_provider::{parse_sse_stream, HttpProvider};
     pub use crate::infrastructure::scripted_provider::{ProviderStep, ScriptedProvider};
 }
 

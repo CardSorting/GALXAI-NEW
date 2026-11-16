@@ -1,8 +1,9 @@
 // [LAYER: UI]
 use async_stream::stream;
 use axum::{
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    extract::{Path, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
@@ -53,7 +54,64 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .merge(crate::ui::cas_router())
         .merge(crate::ui::cms_router())
         .fallback(crate::ui::serve_published_host_handler)
+        .layer(middleware::from_fn(cors_middleware))
         .with_state(fabric)
+}
+
+fn resolve_allowed_cors_origin(origin: &str) -> Option<HeaderValue> {
+    let configured = std::env::var("GALXAI_CORS_ORIGINS")
+        .unwrap_or_else(|_| "http://localhost:5173,http://127.0.0.1:5173".to_string());
+    let entries: Vec<&str> = configured
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if entries.contains(&"*") {
+        return Some(HeaderValue::from_static("*"));
+    }
+    if entries.iter().any(|allowed| *allowed == origin) {
+        return HeaderValue::from_str(origin).ok();
+    }
+    None
+}
+
+async fn cors_middleware(req: Request, next: Next) -> Response {
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let allowed = origin.as_deref().and_then(resolve_allowed_cors_origin);
+
+    if req.method() == Method::OPTIONS && origin.is_some() {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        if let Some(allow_origin) = allowed {
+            let headers = resp.headers_mut();
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin);
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("Authorization, Content-Type, X-GALXAI-Internal-Secret"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_MAX_AGE,
+                HeaderValue::from_static("86400"),
+            );
+            headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        }
+        return resp;
+    }
+
+    let mut resp = next.run(req).await;
+    if let Some(allow_origin) = allowed {
+        let headers = resp.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin);
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
+    resp
 }
 
 pub(crate) fn extract_tenant(
@@ -275,16 +333,16 @@ async fn internal_execute_handler(
     headers: HeaderMap,
     Json(payload): Json<InternalExecutePayload>,
 ) -> Response {
-    if let Ok(expected) = std::env::var("GALXAI_INTERNAL_SECRET") {
-        if !expected.trim().is_empty() {
-            let provided = headers
-                .get("x-galxai-internal-secret")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            if !constant_time_eq(expected.as_bytes(), provided.as_bytes()) {
-                return map_error(FabricError::Unauthorized);
-            }
-        }
+    let expected = std::env::var("GALXAI_INTERNAL_SECRET").unwrap_or_default();
+    if expected.trim().is_empty() {
+        return map_error(FabricError::Unauthorized);
+    }
+    let provided = headers
+        .get("x-galxai-internal-secret")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !constant_time_eq(expected.trim().as_bytes(), provided.as_bytes()) {
+        return map_error(FabricError::Unauthorized);
     }
     match fabric
         .execute_queued_run_with_attempt_async(

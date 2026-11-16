@@ -102,7 +102,21 @@ impl SessionMessage {
 pub fn estimate_messages_tokens(messages: &[SessionMessage]) -> usize {
     messages
         .iter()
-        .map(|m| 4 + estimate_text_tokens(&m.content))
+        .map(|m| {
+            let tc_tokens: usize = m
+                .tool_calls
+                .as_ref()
+                .map(|tcs| {
+                    tcs.iter()
+                        .map(|tc| {
+                            8 + estimate_text_tokens(&tc.function.name)
+                                + estimate_text_tokens(&tc.function.arguments)
+                        })
+                        .sum()
+                })
+                .unwrap_or(0);
+            4 + estimate_text_tokens(&m.content) + tc_tokens
+        })
         .sum()
 }
 

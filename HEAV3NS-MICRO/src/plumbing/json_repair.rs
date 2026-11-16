@@ -68,8 +68,11 @@ pub fn extract_json_roots(input: &str) -> (Vec<Value>, String) {
 
 /// Repairs common LLM JSON syntax errors (Python literals, single quotes, trailing commas, unclosed delimiters).
 pub fn repair_json_string(input: &str) -> String {
-    let mut text = input
-        .trim()
+    let trimmed = input.trim();
+    if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
+        return trimmed.to_string();
+    }
+    let mut text = trimmed
         .replace(": True", ": true")
         .replace(":True", ": true")
         .replace(": False", ": false")
@@ -82,6 +85,7 @@ pub fn repair_json_string(input: &str) -> String {
     let mut cleaned = String::with_capacity(text.len() + 4);
     let chars: Vec<char> = text.chars().collect();
     let (mut i, mut in_str, mut esc) = (0, false, false);
+    let mut delim_stack: Vec<char> = Vec::new();
     while i < chars.len() {
         let c = chars[i];
         if in_str {
@@ -112,18 +116,27 @@ pub fn repair_json_string(input: &str) -> String {
                 continue;
             }
         }
+        match c {
+            '{' => delim_stack.push('}'),
+            '[' => delim_stack.push(']'),
+            '}' | ']' => {
+                if delim_stack.last() == Some(&c) {
+                    delim_stack.pop();
+                }
+            }
+            _ => {}
+        }
         cleaned.push(c);
         i += 1;
     }
-    let open_braces = cleaned.chars().filter(|&c| c == '{').count();
-    let close_braces = cleaned.chars().filter(|&c| c == '}').count();
-    for _ in 0..open_braces.saturating_sub(close_braces) {
-        cleaned.push('}');
+    if in_str {
+        if esc {
+            cleaned.push('\\');
+        }
+        cleaned.push('"');
     }
-    let open_brackets = cleaned.chars().filter(|&c| c == '[').count();
-    let close_brackets = cleaned.chars().filter(|&c| c == ']').count();
-    for _ in 0..open_brackets.saturating_sub(close_brackets) {
-        cleaned.push(']');
+    while let Some(closing) = delim_stack.pop() {
+        cleaned.push(closing);
     }
     cleaned
 }
@@ -147,19 +160,16 @@ pub fn compute_streaming_arguments_delta(accumulated: &str, incoming: &str) -> (
     if accumulated.is_empty() {
         return (incoming.to_string(), incoming.to_string());
     }
-    if incoming.starts_with(accumulated) {
-        let can_slice = accumulated.len() >= 2 || {
-            let (roots, rem) = extract_json_roots(incoming);
-            accumulated == "{" && roots.len() == 1 && rem.trim().is_empty() && roots[0].is_object()
-        };
-        if can_slice {
-            return (
-                incoming[accumulated.len()..].to_string(),
-                incoming.to_string(),
-            );
-        }
+    if accumulated.trim() == "{}" && incoming.trim_start().starts_with('{') {
+        return (incoming.to_string(), incoming.to_string());
     }
-    if accumulated.len() >= 2 {
+    if incoming.starts_with(accumulated) && incoming.len() > accumulated.len() {
+        return (
+            incoming[accumulated.len()..].to_string(),
+            incoming.to_string(),
+        );
+    }
+    if accumulated.len() >= 2 && accumulated.trim_end().ends_with('}') {
         let (ex_roots, ex_rem) = extract_json_roots(accumulated);
         if ex_roots.len() == 1 && ex_rem.trim().is_empty() && ex_roots[0].is_object() {
             let (in_roots, in_rem) = extract_json_roots(incoming);

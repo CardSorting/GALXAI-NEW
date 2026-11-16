@@ -18,13 +18,13 @@ pub struct SpatialInteractionEngine {
 impl SpatialInteractionEngine {
     pub extern "Rust" fn new(display: Arc<Mutex<VirtualDisplayState>>) -> Self {
         let (w, h, active_id) = {
-            let disp = display.lock().unwrap();
+            let disp = display.lock().unwrap_or_else(|e| e.into_inner());
             (disp.width, disp.height, disp.active_window_id.clone())
         };
         let mut mediator = SpatialActionMediator::new(w, h, active_id);
         // Synchronize initial scene from display
         {
-            let disp = display.lock().unwrap();
+            let disp = display.lock().unwrap_or_else(|e| e.into_inner());
             let initial_scene = Self::extract_scene_from_display(&disp);
             mediator.update_scene(initial_scene);
         }
@@ -40,11 +40,12 @@ impl SpatialInteractionEngine {
         scene.frame_seq = display.frame_seq;
         scene.scroll_offset = display.scroll_offset;
 
-        if let Some(win) = display
+        let active_win = display
             .windows
             .iter()
             .find(|w| w.id == display.active_window_id)
-        {
+            .or_else(|| display.windows.first());
+        if let Some(win) = active_win {
             for el in &win.elements {
                 let mut target = SpatialTarget::new(
                     el.id.clone(),
@@ -62,6 +63,7 @@ impl SpatialInteractionEngine {
                 scene.targets.push(target);
             }
         }
+        let max_non_modal = scene.targets.iter().map(|t| t.z_order).max().unwrap_or(0);
         for win in &display.windows {
             let tl = win.title.to_ascii_lowercase();
             if win.id != display.active_window_id
@@ -82,7 +84,7 @@ impl SpatialInteractionEngine {
                         target.value = el.value.clone();
                         target.enabled = el.enabled;
                         target.focused = el.focused;
-                        target.z_order = win.z_order.max(10);
+                        target.z_order = win.z_order.max(max_non_modal.saturating_add(10));
                         target.provenance = TargetProvenance::SetOfMarks;
                         target.confidence = 1.0;
                         scene.targets.push(target);
@@ -96,7 +98,7 @@ impl SpatialInteractionEngine {
     /// Reconciles Set-of-Marks visual elements with DOM HTML snapshot interactive elements.
     /// Elements that appear in both modalities receive boosted confidence and cross-modal provenance.
     pub fn reconcile_dom_and_visual(&self, dom_elements: &[Value]) -> SpatialScene {
-        let disp = self.display.lock().unwrap();
+        let disp = self.display.lock().unwrap_or_else(|e| e.into_inner());
         let mut scene = Self::extract_scene_from_display(&disp);
         let cur_epoch = scene.layout_epoch;
 
@@ -142,9 +144,9 @@ impl SpatialInteractionEngine {
             }
         }
 
-        let mut med = self.mediator.lock().unwrap();
-        med.update_scene(scene.clone());
-        scene
+        let mut med = self.mediator.lock().unwrap_or_else(|e| e.into_inner());
+        med.update_scene(scene);
+        med.active_scene.clone()
     }
 
     /// Dispatches an action through the complete Double-Wrapped Spatial Action Architecture:
@@ -154,18 +156,23 @@ impl SpatialInteractionEngine {
         &self,
         contract: &SpatialActionContract,
     ) -> Result<Value, String> {
-        // Step 1: Refresh scene state from display
-        let before_scene = {
-            let disp = self.display.lock().unwrap();
+        // Step 1: Refresh scene state from display only when frame_seq changed or mediator has no active scene
+        let mut before_scene = {
+            let disp = self.display.lock().unwrap_or_else(|e| e.into_inner());
             let fresh = Self::extract_scene_from_display(&disp);
-            let mut med = self.mediator.lock().unwrap();
-            med.update_scene(fresh.clone());
-            fresh
+            let mut med = self.mediator.lock().unwrap_or_else(|e| e.into_inner());
+            if med.layout_epoch == 0
+                || med.active_scene.frame_seq != fresh.frame_seq
+                || med.active_scene.targets.is_empty()
+            {
+                med.update_scene(fresh.clone());
+            }
+            med.active_scene.clone()
         };
 
         // Step 2: WRAPPER A — Spatial Grounding
         let grounding = {
-            let med = self.mediator.lock().unwrap();
+            let med = self.mediator.lock().unwrap_or_else(|e| e.into_inner());
             med.ground_action(contract)
         };
 
@@ -208,23 +215,34 @@ impl SpatialInteractionEngine {
                 "delivery_mode": contract.delivery_mode,
             });
             let scrolled_scene = {
-                let mut disp = self.display.lock().unwrap();
+                let mut disp = self.display.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = disp.execute_action(&pre_scroll_args)?;
                 Self::extract_scene_from_display(&disp)
             };
-            let mut med = self.mediator.lock().unwrap();
-            med.update_scene(scrolled_scene);
+            let mut med = self.mediator.lock().unwrap_or_else(|e| e.into_inner());
+            med.update_scene(scrolled_scene.clone());
             let mut reground_contract = contract.clone();
             reground_contract.expected_epoch = None;
-            if let Some(regrounded) = med.ground_action(&reground_contract).grounded {
+            let reground = med.ground_action(&reground_contract);
+            if !reground.success {
+                return Ok(json!({
+                    "success": false,
+                    "phase": "post_scroll_grounding_failed",
+                    "error": reground.error.map(|e| e.to_string()).unwrap_or_else(|| "Post-scroll grounding failed".to_string()),
+                    "candidates": reground.ambiguity_candidates,
+                    "verdict": "target_not_grounded_after_scroll"
+                }));
+            }
+            if let Some(regrounded) = reground.grounded {
                 grounded = regrounded;
                 auto_scrolled = true;
+                before_scene = scrolled_scene;
             }
         }
 
         // Step 3: WRAPPER B (Pre) — Execution Assurance Preconditions
         {
-            let med = self.mediator.lock().unwrap();
+            let med = self.mediator.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(pre_err) = med.assure_pre_execution(&grounded, contract) {
                 return Ok(json!({
                     "success": false,
@@ -256,7 +274,7 @@ impl SpatialInteractionEngine {
         });
 
         let raw_res = {
-            let mut disp = self.display.lock().unwrap();
+            let mut disp = self.display.lock().unwrap_or_else(|e| e.into_inner());
             disp.execute_action(&dispatch_args)
         }?;
 
@@ -265,10 +283,10 @@ impl SpatialInteractionEngine {
             .max(1);
 
         // Step 5: WRAPPER B (Post) — Observable Postcondition Verification
-        let (after_scene, receipt) = {
-            let disp = self.display.lock().unwrap();
+        let (after_scene, receipt, med_layout_epoch) = {
+            let disp = self.display.lock().unwrap_or_else(|e| e.into_inner());
             let after = Self::extract_scene_from_display(&disp);
-            let mut med = self.mediator.lock().unwrap();
+            let mut med = self.mediator.lock().unwrap_or_else(|e| e.into_inner());
             let rcpt = med.verify_post_execution(
                 &contract.action_name,
                 Some(&grounded),
@@ -276,7 +294,7 @@ impl SpatialInteractionEngine {
                 &after,
                 duration_ms,
             );
-            (after, rcpt)
+            (after, rcpt, med.layout_epoch)
         };
 
         Ok(json!({
@@ -298,7 +316,7 @@ impl SpatialInteractionEngine {
             "assuranceReceipt": receipt,
             "rawResult": raw_res,
             "frameSeq": after_scene.frame_seq,
-            "layoutEpoch": after_scene.layout_epoch
+            "layoutEpoch": med_layout_epoch
         }))
     }
 
@@ -309,10 +327,25 @@ impl SpatialInteractionEngine {
         contract: &SpatialActionContract,
     ) -> Result<Value, String> {
         let plan = {
-            let disp = self.display.lock().unwrap();
+            let disp = self.display.lock().unwrap_or_else(|e| e.into_inner());
             let fresh = Self::extract_scene_from_display(&disp);
-            let mut med = self.mediator.lock().unwrap();
-            med.update_scene(fresh);
+            let mut med = self.mediator.lock().unwrap_or_else(|e| e.into_inner());
+            if med.layout_epoch == 0
+                || med.active_scene.frame_seq != fresh.frame_seq
+                || med.active_scene.targets.is_empty()
+            {
+                med.update_scene(fresh);
+            }
+            if let Some(expected) = contract.expected_epoch {
+                if expected != med.layout_epoch {
+                    return Ok(json!({
+                        "success": false,
+                        "phase": "grounding_failed",
+                        "error": format!("Stale layout epoch: expected {expected}, active {}", med.layout_epoch),
+                        "verdict": "stale_epoch"
+                    }));
+                }
+            }
             med.plan_action(contract)
         };
 
@@ -347,7 +380,7 @@ impl SpatialInteractionEngine {
 
     /// Spatial directional query resolving relationships like `right_of`, `left_of`, `below`, `above`.
     pub fn query_directional(&self, origin_id: &str, direction: &str) -> Option<SpatialTarget> {
-        let med = self.mediator.lock().unwrap();
+        let med = self.mediator.lock().unwrap_or_else(|e| e.into_inner());
         let origin = med.active_scene.find_by_id(origin_id)?;
         let origin_rect = origin.to_spatial_rect();
         let origin_center = origin_rect.center();
@@ -383,7 +416,7 @@ impl SpatialInteractionEngine {
 
     /// Audits health and statistics of the spatial action architecture.
     pub extern "Rust" fn audit_health(&self) -> Value {
-        let med = self.mediator.lock().unwrap();
+        let med = self.mediator.lock().unwrap_or_else(|e| e.into_inner());
         let audit = med.generate_audit();
         json!({
             "healthy": audit.success_rate >= 0.90,

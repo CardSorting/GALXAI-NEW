@@ -184,8 +184,13 @@ impl ToolCallArgParser {
                 let found = args
                     .keys()
                     .find(|k| {
+                        if schema.iter().any(|(p, _)| p.eq_ignore_ascii_case(k)) {
+                            return false;
+                        }
                         let kl = k.to_lowercase();
-                        kl == lower || (kl.len() >= 3 && levenshtein(&kl, &lower) <= 2)
+                        kl == lower
+                            || (kl.len() >= 8 && lower.len() >= 8 && levenshtein(&kl, &lower) <= 2)
+                            || (kl.len() >= 5 && lower.len() >= 5 && levenshtein(&kl, &lower) <= 1)
                     })
                     .cloned();
                 if let Some(k) = found {
@@ -238,7 +243,22 @@ impl ToolCallArgParser {
                             args.insert(name.to_string(), Value::String(val.to_string()));
                         }
                     },
-                    ParamType::Number | ParamType::Integer => {
+                    ParamType::Integer => {
+                        if !(val.is_i64() || val.is_u64()) {
+                            if let Some(s) = val.as_str() {
+                                if let Ok(n) = s.trim().parse::<i64>() {
+                                    args.insert(name.to_string(), Value::Number(n.into()));
+                                } else {
+                                    errors.push(format!(
+                                        "Parameter '{name}' expected integer, got '{s}'"
+                                    ));
+                                }
+                            } else {
+                                errors.push(format!("Parameter '{name}' expected integer"));
+                            }
+                        }
+                    }
+                    ParamType::Number => {
                         if !val.is_number() {
                             if let Some(s) = val.as_str() {
                                 if let Ok(n) = s.trim().parse::<i64>() {
@@ -246,11 +266,17 @@ impl ToolCallArgParser {
                                 } else if let Ok(f) = s.trim().parse::<f64>() {
                                     if let Some(num) = serde_json::Number::from_f64(f) {
                                         args.insert(name.to_string(), Value::Number(num));
+                                    } else {
+                                        errors.push(format!(
+                                            "Parameter '{name}' expected finite number, got '{s}'"
+                                        ));
                                     }
                                 } else if let Some(pct) = s.trim().strip_suffix('%') {
                                     if let Ok(p) = pct.trim().parse::<f64>() {
                                         if let Some(num) = serde_json::Number::from_f64(p / 100.0) {
                                             args.insert(name.to_string(), Value::Number(num));
+                                        } else {
+                                            errors.push(format!("Parameter '{name}' expected finite number, got '{s}'"));
                                         }
                                     } else {
                                         errors.push(format!(

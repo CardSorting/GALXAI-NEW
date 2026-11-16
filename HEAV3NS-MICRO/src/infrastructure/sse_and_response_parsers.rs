@@ -12,7 +12,7 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-fn classify_stream_or_response_error(
+pub(crate) fn classify_stream_or_response_error(
     chunk: &Value,
     ev_type: &str,
     raw_body: &str,
@@ -126,11 +126,11 @@ pub(crate) fn parse_responses_json(
                         .unwrap_or("")
                         .trim()
                         .to_string();
-                    let arguments = item
-                        .get("arguments")
-                        .and_then(Value::as_str)
-                        .unwrap_or("{}")
-                        .to_string();
+                    let arguments = match item.get("arguments") {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(other) if !other.is_null() => other.to_string(),
+                        _ => "{}".to_string(),
+                    };
                     if !name.is_empty() {
                         tool_calls.push(ToolCall {
                             id,
@@ -244,14 +244,6 @@ impl IncrementalSseAggregator {
         }
     }
 
-    pub(crate) fn text_len(&self) -> usize {
-        self.text_acc.len()
-    }
-
-    pub(crate) fn text_slice_from(&self, start: usize) -> &str {
-        self.text_acc.get(start..).unwrap_or("")
-    }
-
     pub(crate) fn push_bytes(&mut self, bytes: &[u8]) -> Result<(), ProviderError> {
         self.total_bytes = self.total_bytes.saturating_add(bytes.len());
         if self.total_bytes > self.max_total_bytes {
@@ -314,11 +306,13 @@ impl IncrementalSseAggregator {
                 if raw_val.trim() == "[DONE]" {
                     return self.flush_event();
                 }
-                if self.has_data
-                    && !self.overflowed
-                    && serde_json::from_str::<IgnoredAny>(self.data_buf.trim()).is_ok()
-                {
-                    self.flush_event()?;
+                if self.has_data && !self.overflowed {
+                    let trimmed_buf = self.data_buf.trim();
+                    if (trimmed_buf.ends_with('}') || trimmed_buf.ends_with(']'))
+                        && serde_json::from_str::<IgnoredAny>(trimmed_buf).is_ok()
+                    {
+                        self.flush_event()?;
+                    }
                 }
                 if self.overflowed {
                     return Ok(());
@@ -347,7 +341,14 @@ impl IncrementalSseAggregator {
         self.has_data = false;
         self.overflowed = false;
 
-        if !had_data || overflowed {
+        if overflowed {
+            self.data_buf.clear();
+            return Err(ProviderError::Transport(format!(
+                "SSE event exceeded {} byte frame cap",
+                MAX_SSE_EVENT_DATA_BYTES
+            )));
+        }
+        if !had_data {
             self.data_buf.clear();
             return Ok(());
         }
@@ -527,12 +528,12 @@ impl IncrementalSseAggregator {
                             if !name.is_empty() {
                                 entry.1 = name;
                             }
-                            if let Some(args) = item
-                                .get("arguments")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                            {
-                                entry.2 = args.to_string();
+                            match item.get("arguments") {
+                                Some(Value::String(s)) if !s.is_empty() => entry.2 = s.clone(),
+                                Some(other) if !other.is_string() && !other.is_null() => {
+                                    entry.2 = other.to_string()
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -618,11 +619,11 @@ impl IncrementalSseAggregator {
                                             .and_then(Value::as_str)
                                             .unwrap_or("")
                                             .to_string();
-                                        let args = item
-                                            .get("arguments")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("{}")
-                                            .to_string();
+                                        let args = match item.get("arguments") {
+                                            Some(Value::String(s)) => s.clone(),
+                                            Some(other) if !other.is_null() => other.to_string(),
+                                            _ => "{}".to_string(),
+                                        };
                                         if !name.is_empty() {
                                             self.tool_map.insert(
                                                 idx,
@@ -649,48 +650,47 @@ impl IncrementalSseAggregator {
             return Ok(());
         }
 
-        // 3. Google Gemini SSE (`candidates[0].content.parts`)
-        if let Some(parts) = chunk
+        // 3. Google Gemini SSE (`candidates[0]`)
+        if let Some(cand) = chunk
             .get("candidates")
             .and_then(Value::as_array)
             .and_then(|a| a.first())
-            .and_then(|c| c.get("content"))
-            .and_then(|c| c.get("parts"))
-            .and_then(Value::as_array)
         {
-            for (idx, part) in parts.iter().enumerate() {
-                let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
-                if let Some(t) = part.get("text").and_then(Value::as_str) {
-                    if is_thought {
-                        self.thought_fallback.push_str(t);
-                    } else {
-                        self.text_acc.push_str(t);
+            if let Some(parts) = cand.pointer("/content/parts").and_then(Value::as_array) {
+                for part in parts {
+                    let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
+                    if let Some(t) = part.get("text").and_then(Value::as_str) {
+                        if is_thought {
+                            self.thought_fallback.push_str(t);
+                        } else {
+                            self.text_acc.push_str(t);
+                        }
                     }
-                }
-                if let Some(fc) = part.get("functionCall") {
-                    let name = fc
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let args = fc
-                        .get("args")
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "{}".to_string());
-                    let sig = part
-                        .get("thoughtSignature")
-                        .or_else(|| part.get("thought_signature"))
-                        .or_else(|| fc.get("thoughtSignature"))
-                        .or_else(|| fc.get("thought_signature"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from);
-                    if !name.is_empty() {
-                        let next_idx = self.tool_map.len() + idx;
-                        self.tool_map.insert(
-                            next_idx,
-                            (format!("gemini_call_{}", next_idx + 1), name, args, sig),
-                        );
+                    if let Some(fc) = part.get("functionCall") {
+                        let name = fc
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let args = fc
+                            .get("args")
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "{}".to_string());
+                        let sig = part
+                            .get("thoughtSignature")
+                            .or_else(|| part.get("thought_signature"))
+                            .or_else(|| fc.get("thoughtSignature"))
+                            .or_else(|| fc.get("thought_signature"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
+                        if !name.is_empty() {
+                            let next_idx = self.tool_map.len();
+                            self.tool_map.insert(
+                                next_idx,
+                                (format!("gemini_call_{}", next_idx + 1), name, args, sig),
+                            );
+                        }
                     }
                 }
             }
@@ -710,6 +710,16 @@ impl IncrementalSseAggregator {
                         .unwrap_or(0) as usize,
                     is_exact: true,
                 });
+            }
+            if let Some(reason) = cand.get("finishReason").and_then(Value::as_str) {
+                if !matches!(reason, "STOP" | "MAX_TOKENS") {
+                    return Err(ProviderError::HttpStatus {
+                        status: 200,
+                        body: format!("Gemini candidate blocked: finishReason = {reason}"),
+                        retryable: false,
+                        retry_after_ms: None,
+                    });
+                }
             }
             return Ok(());
         }
@@ -764,10 +774,18 @@ impl IncrementalSseAggregator {
                         if let Some(name_chunk) = func.get("name").and_then(|v| v.as_str()) {
                             entry.1 = accumulate_streaming_tool_name(&entry.1, name_chunk);
                         }
-                        if let Some(arg_chunk) = func.get("arguments").and_then(|v| v.as_str()) {
-                            let (_, next_acc) =
-                                compute_streaming_arguments_delta(&entry.2, arg_chunk);
-                            entry.2 = next_acc;
+                        match func.get("arguments") {
+                            Some(Value::String(arg_chunk)) => {
+                                let (_, next_acc) =
+                                    compute_streaming_arguments_delta(&entry.2, arg_chunk);
+                                entry.2 = next_acc;
+                            }
+                            Some(other) if !other.is_string() && !other.is_null() => {
+                                let (_, next_acc) =
+                                    compute_streaming_arguments_delta(&entry.2, &other.to_string());
+                                entry.2 = next_acc;
+                            }
+                            _ => {}
                         }
                     }
                 }

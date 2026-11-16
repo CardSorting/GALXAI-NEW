@@ -11,8 +11,12 @@ use crate::domain::types::tick_result::{
     finalize_provider_response, is_retryable_http_status, ProviderError, ProviderRequest,
     ProviderResponse, ProviderTokenUsage,
 };
+use crate::infrastructure::codex_oauth::{
+    build_codex_oauth_post, resolve_codex_base_url, CodexAccountStore,
+};
 use crate::infrastructure::sse_and_response_parsers::{
-    parse_multidialect_sse_stream, parse_responses_json, IncrementalSseAggregator,
+    classify_stream_or_response_error, parse_multidialect_sse_stream, parse_responses_json,
+    IncrementalSseAggregator,
 };
 use crate::infrastructure::wire_dialects::{
     build_anthropic_messages_payload, build_chat_completions_payload_with_endpoint,
@@ -33,7 +37,7 @@ async fn read_bounded_response_text(
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| ProviderError::Transport(e.to_string()))?
+        .map_err(|e| ProviderError::Transport(e.without_url().to_string()))?
     {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err(ProviderError::Transport(format!(
@@ -98,6 +102,10 @@ pub async fn probe_openai_compatible_models(
     } else {
         format!("{base}/models")
     };
+    let has_key = api_key.is_some_and(|s| !s.trim().is_empty());
+    if has_key && is_non_loopback_cleartext_http(endpoint) {
+        return Vec::new();
+    }
     let mut req = client.get(&url);
     if let Some(k) = api_key.filter(|s| !s.trim().is_empty()) {
         req = req.bearer_auth(k);
@@ -207,40 +215,20 @@ fn is_non_loopback_cleartext_http(endpoint: &str) -> bool {
     !matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
-/// Callback invoked incrementally as UTF-8 text deltas arrive from an upstream SSE stream.
-pub type TextDeltaCallback = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
-
 async fn stream_incremental_sse_response(
     mut resp: reqwest::Response,
     provider_label: &str,
     max_bytes: usize,
-    on_delta: Option<&TextDeltaCallback>,
 ) -> Result<ProviderResponse, ProviderError> {
     let mut agg = IncrementalSseAggregator::new(provider_label, extract_openai_usage, max_bytes);
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| ProviderError::Transport(e.to_string()))?
+        .map_err(|e| ProviderError::Transport(e.without_url().to_string()))?
     {
-        let prev_len = agg.text_len();
         agg.push_bytes(&chunk)?;
-        if let Some(cb) = on_delta {
-            let delta = agg.text_slice_from(prev_len);
-            if !delta.is_empty() {
-                cb(delta);
-            }
-        }
     }
-    let prev_len = agg.text_len();
-    let res = agg.finish()?;
-    if let Some(cb) = on_delta {
-        if let Some(ref content) = res.content {
-            if prev_len == 0 && !content.is_empty() {
-                cb(content);
-            }
-        }
-    }
-    Ok(res)
+    agg.finish()
 }
 
 /// Sovereign 4-dialect HTTP LLM adapter supporting OpenAI Chat Completions, OpenAI `/v1/responses`,
@@ -333,6 +321,11 @@ impl HttpProvider {
             WireDialect::GoogleGemini => {
                 if trimmed.contains(":generateContent") {
                     trimmed.to_string()
+                } else if let Some((base, q)) = trimmed.split_once('?') {
+                    format!(
+                        "{}/models/{model}:generateContent?{q}",
+                        base.trim_end_matches('/')
+                    )
                 } else {
                     format!("{trimmed}/models/{model}:generateContent")
                 }
@@ -365,8 +358,10 @@ impl HttpProvider {
             WireDialect::ChatCompletions => {
                 if trimmed.ends_with("/chat/completions") {
                     trimmed.to_string()
-                } else {
+                } else if trimmed.ends_with("/v1") {
                     format!("{trimmed}/chat/completions")
+                } else {
+                    format!("{trimmed}/v1/chat/completions")
                 }
             }
         }
@@ -400,7 +395,12 @@ impl HttpProvider {
                 .header("HTTP-Referer", "https://github.com/heav3ns/heav3ns-micro")
                 .header("X-Title", "HEAV3NS-MICRO");
         }
-        let Some(ref key) = self.api_key else {
+        let Some(key) = self
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        else {
             return builder;
         };
         match dialect {
@@ -409,7 +409,8 @@ impl HttpProvider {
                 if canon == "codewhale" {
                     return builder.bearer_auth(key);
                 }
-                let is_oauth = canon.contains("subscription") || key.starts_with("sk-ant-oat");
+                let is_oauth = key.starts_with("sk-ant-oat")
+                    || (canon.contains("subscription") && !key.starts_with("sk-ant-api"));
                 if is_oauth {
                     builder = builder
                         .bearer_auth(key)
@@ -432,6 +433,9 @@ impl HttpProvider {
     }
 
     fn parse_openai_response(body: &Value) -> Result<ProviderResponse, ProviderError> {
+        if let Some(err) = classify_stream_or_response_error(body, "", &body.to_string()) {
+            return Err(err);
+        }
         let choice = body
             .get("choices")
             .and_then(|c| c.as_array())
@@ -490,6 +494,9 @@ impl HttpProvider {
     }
 
     fn parse_anthropic_response(body: &Value) -> Result<ProviderResponse, ProviderError> {
+        if let Some(err) = classify_stream_or_response_error(body, "", &body.to_string()) {
+            return Err(err);
+        }
         let blocks = body
             .get("content")
             .and_then(|c| c.as_array())
@@ -563,18 +570,37 @@ impl HttpProvider {
     }
 
     fn parse_gemini_response(body: &Value) -> Result<ProviderResponse, ProviderError> {
-        let parts = body
+        if let Some(err) = classify_stream_or_response_error(body, "", &body.to_string()) {
+            return Err(err);
+        }
+        let candidate = body
             .get("candidates")
             .and_then(|c| c.as_array())
-            .and_then(|a| a.first())
+            .and_then(|a| a.first());
+        let raw_parts = candidate
             .and_then(|c| c.get("content"))
             .and_then(|c| c.get("parts"))
-            .and_then(|p| p.as_array())
-            .ok_or_else(|| {
-                ProviderError::Transport(
-                    "Missing candidates[0].content.parts in Gemini response".to_string(),
-                )
-            })?;
+            .and_then(|p| p.as_array());
+        if raw_parts.is_none() {
+            if let Some(reason) = candidate
+                .and_then(|c| c.get("finishReason"))
+                .and_then(Value::as_str)
+            {
+                if !matches!(reason, "STOP" | "MAX_TOKENS") {
+                    return Err(ProviderError::HttpStatus {
+                        status: 200,
+                        body: format!("Gemini candidate blocked: finishReason = {reason}"),
+                        retryable: false,
+                        retry_after_ms: None,
+                    });
+                }
+            }
+        }
+        let parts = raw_parts.ok_or_else(|| {
+            ProviderError::Transport(
+                "Missing candidates[0].content.parts in Gemini response".to_string(),
+            )
+        })?;
         let mut text_parts = Vec::new();
         let mut thought_parts = Vec::new();
         let mut tool_calls = Vec::new();
@@ -646,213 +672,6 @@ impl HttpProvider {
         }
         Ok(resp)
     }
-    pub async fn complete_streaming(
-        &self,
-        req: ProviderRequest,
-        cancel: Option<CancellationToken>,
-        on_delta: Option<TextDeltaCallback>,
-    ) -> Result<ProviderResponse, ProviderError> {
-        if cancel.as_ref().map(|t| t.is_cancelled()).unwrap_or(false) {
-            return Err(ProviderError::Cancelled);
-        }
-        if let Some(retired_msg) = retired_provider_remediation(&self.name) {
-            return Err(ProviderError::HttpStatus {
-                status: 400,
-                body: retired_msg.to_string(),
-                retryable: false,
-                retry_after_ms: None,
-            });
-        }
-        let canon_provider = canonicalize_provider_id(&self.name);
-        if canon_provider == "opencode-go" && opencode_go_model_id(&req.model).is_none() {
-            return Err(ProviderError::HttpStatus {
-                status: 400,
-                body: format!(
-                    "Model '{}' is not in OpenCode Go's supported roster; check `heav3ns-micro providers` or select a documented OpenCode Go model.",
-                    req.model
-                ),
-                retryable: false,
-                retry_after_ms: None,
-            });
-        }
-        if canon_provider == "codewhale" && is_non_loopback_cleartext_http(&self.endpoint) {
-            return Err(ProviderError::HttpStatus {
-                status: 400,
-                body: "Refusing to transmit CODEWHALE_API_KEY over non-loopback cleartext HTTP; use https://api.codewhale.net/v1.".to_string(),
-                retryable: false,
-                retry_after_ms: None,
-            });
-        }
-
-        let (effective_wire, wire_model) = self.resolve_request_route(&req.model);
-        let mut effective_req = req;
-        effective_req.model = wire_model;
-        let url = self.resolve_url_for(effective_wire, &effective_req.model);
-        let payload = match effective_wire {
-            WireDialect::AnthropicMessages => self.build_anthropic_payload(&effective_req),
-            WireDialect::GoogleGemini => self.build_gemini_payload(&effective_req),
-            WireDialect::OpenAiResponses => self.build_responses_payload(&effective_req),
-            WireDialect::ChatCompletions => self.build_openai_payload(&effective_req),
-        };
-
-        let builder = self.apply_auth_headers(
-            self.client
-                .post(&url)
-                .header("content-type", "application/json"),
-            effective_wire,
-        );
-
-        let http_fut = async {
-            let resp = builder
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| ProviderError::Transport(e.to_string()))?;
-            let status = resp.status().as_u16();
-            let retry_after_ms = parse_retry_after_header(resp.headers());
-            let content_type = resp
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .map(String::from);
-
-            if (200..300).contains(&status) && is_event_stream_content_type(content_type.as_deref())
-            {
-                return stream_incremental_sse_response(
-                    resp,
-                    &self.name,
-                    MAX_HTTP_RESPONSE_BODY_BYTES,
-                    on_delta.as_ref(),
-                )
-                .await;
-            }
-
-            let text = read_bounded_response_text(resp, MAX_HTTP_RESPONSE_BODY_BYTES).await?;
-
-            if !(200..300).contains(&status) {
-                if effective_wire == WireDialect::ChatCompletions && status == 400 {
-                    let mut needs_retry = false;
-                    let mut healed_payload = payload.clone();
-                    if text.contains("max_completion_tokens")
-                        && healed_payload.get("max_tokens").is_some()
-                    {
-                        if let Some(tokens) = healed_payload
-                            .as_object_mut()
-                            .and_then(|o| o.remove("max_tokens"))
-                        {
-                            healed_payload["max_completion_tokens"] = tokens;
-                            needs_retry = true;
-                        }
-                    }
-                    if text.contains("reasoning_effort")
-                        && text.contains("set reasoning_effort to 'none'")
-                    {
-                        healed_payload["reasoning_effort"] = Value::String("none".to_string());
-                        needs_retry = true;
-                    }
-                    if text.contains("Unsupported parameter: 'temperature'") {
-                        if let Some(obj) = healed_payload.as_object_mut() {
-                            obj.remove("temperature");
-                            needs_retry = true;
-                        }
-                    }
-                    if needs_retry {
-                        let retry_builder = self.apply_auth_headers(
-                            self.client
-                                .post(&url)
-                                .header("content-type", "application/json"),
-                            effective_wire,
-                        );
-                        if let Ok(retry_resp) = retry_builder.json(&healed_payload).send().await {
-                            let retry_status = retry_resp.status().as_u16();
-                            let retry_ct = retry_resp
-                                .headers()
-                                .get("content-type")
-                                .and_then(|v| v.to_str().ok())
-                                .map(String::from);
-                            if (200..300).contains(&retry_status)
-                                && is_event_stream_content_type(retry_ct.as_deref())
-                            {
-                                return stream_incremental_sse_response(
-                                    retry_resp,
-                                    &self.name,
-                                    MAX_HTTP_RESPONSE_BODY_BYTES,
-                                    on_delta.as_ref(),
-                                )
-                                .await;
-                            }
-                            let retry_text = read_bounded_response_text(
-                                retry_resp,
-                                MAX_HTTP_RESPONSE_BODY_BYTES,
-                            )
-                            .await?;
-                            if (200..300).contains(&retry_status) {
-                                let parsed = if looks_like_sse(&retry_text, retry_ct.as_deref()) {
-                                    parse_sse_stream(&retry_text, &self.name)?
-                                } else {
-                                    let json_body: Value = serde_json::from_str(&retry_text)
-                                        .map_err(|e| {
-                                            ProviderError::Transport(format!(
-                                                "Invalid JSON from provider: {e}"
-                                            ))
-                                        })?;
-                                    Self::parse_openai_response(&json_body)?
-                                };
-                                if let (Some(cb), Some(ref c)) =
-                                    (on_delta.as_ref(), &parsed.content)
-                                {
-                                    if !c.is_empty() {
-                                        cb(c);
-                                    }
-                                }
-                                return Ok(parsed);
-                            }
-                        }
-                    }
-                }
-
-                return Err(ProviderError::HttpStatus {
-                    status,
-                    body: text,
-                    retryable: is_retryable_http_status(status),
-                    retry_after_ms,
-                });
-            }
-
-            let parsed = if looks_like_sse(&text, content_type.as_deref()) {
-                parse_sse_stream(&text, &self.name)?
-            } else {
-                let json_body: Value = serde_json::from_str(&text).map_err(|e| {
-                    ProviderError::Transport(format!("Invalid JSON from provider: {e}"))
-                })?;
-                match effective_wire {
-                    WireDialect::AnthropicMessages => Self::parse_anthropic_response(&json_body)?,
-                    WireDialect::GoogleGemini => Self::parse_gemini_response(&json_body)?,
-                    WireDialect::OpenAiResponses => parse_responses_json(&json_body, &self.name)?,
-                    WireDialect::ChatCompletions => Self::parse_openai_response(&json_body)?,
-                }
-            };
-            if let (Some(cb), Some(ref c)) = (on_delta.as_ref(), &parsed.content) {
-                if !c.is_empty() {
-                    cb(c);
-                }
-            }
-            Ok(parsed)
-        };
-
-        let timeout_dur = Duration::from_millis(self.timeout_ms);
-        if let Some(token) = cancel {
-            tokio::select! {
-                biased;
-                _ = token.cancelled() => Err(ProviderError::Cancelled),
-                res = tokio::time::timeout(timeout_dur, http_fut) => res.unwrap_or(Err(ProviderError::Timeout)),
-            }
-        } else {
-            tokio::time::timeout(timeout_dur, http_fut)
-                .await
-                .unwrap_or(Err(ProviderError::Timeout))
-        }
-    }
 }
 
 impl IHttpProvider for HttpProvider {}
@@ -867,7 +686,299 @@ impl ILlmProvider for HttpProvider {
         req: ProviderRequest,
         cancel: Option<CancellationToken>,
     ) -> BoxFuture<'a, Result<ProviderResponse, ProviderError>> {
-        Box::pin(async move { self.complete_streaming(req, cancel, None).await })
+        Box::pin(async move {
+            if cancel.as_ref().map(|t| t.is_cancelled()).unwrap_or(false) {
+                return Err(ProviderError::Cancelled);
+            }
+            if let Some(retired_msg) = retired_provider_remediation(&self.name) {
+                return Err(ProviderError::HttpStatus {
+                    status: 400,
+                    body: retired_msg.to_string(),
+                    retryable: false,
+                    retry_after_ms: None,
+                });
+            }
+            let canon_provider = canonicalize_provider_id(&self.name);
+            if canon_provider == "opencode-go" && opencode_go_model_id(&req.model).is_none() {
+                return Err(ProviderError::HttpStatus {
+                    status: 400,
+                    body: format!(
+                        "Model '{}' is not in OpenCode Go's supported roster; check `heav3ns-micro providers` or select a documented OpenCode Go model.",
+                        req.model
+                    ),
+                    retryable: false,
+                    retry_after_ms: None,
+                });
+            }
+            let has_key = self
+                .api_key
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty());
+            if has_key && is_non_loopback_cleartext_http(&self.endpoint) {
+                return Err(ProviderError::HttpStatus {
+                    status: 400,
+                    body: format!("Refusing to transmit API key for '{}' over non-loopback cleartext HTTP; use HTTPS.", self.name),
+                    retryable: false,
+                    retry_after_ms: None,
+                });
+            }
+
+            let (effective_wire, wire_model) = self.resolve_request_route(&req.model);
+            let mut effective_req = req;
+            effective_req.model = wire_model;
+            let mut url = self.resolve_url_for(effective_wire, &effective_req.model);
+            let mut payload = match effective_wire {
+                WireDialect::AnthropicMessages => self.build_anthropic_payload(&effective_req),
+                WireDialect::GoogleGemini => self.build_gemini_payload(&effective_req),
+                WireDialect::OpenAiResponses => self.build_responses_payload(&effective_req),
+                WireDialect::ChatCompletions => self.build_openai_payload(&effective_req),
+            };
+
+            let has_explicit_sk = self
+                .api_key
+                .as_deref()
+                .is_some_and(|k| k.trim().starts_with("sk-"));
+            let use_codex_oauth = canon_provider == "openai-codex"
+                && !has_explicit_sk
+                && self.endpoint.trim_end_matches('/') == "https://api.openai.com/v1";
+
+            let http_fut = async {
+                let codex_oauth = if use_codex_oauth {
+                    CodexAccountStore::default_store()
+                        .get_valid_active_credentials()
+                        .await
+                        .map_err(ProviderError::Transport)?
+                } else {
+                    None
+                };
+                let builder = if let Some((ref oauth_token, ref account_id)) = codex_oauth {
+                    url = format!("{}/responses", resolve_codex_base_url());
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("stream".to_string(), Value::Bool(true));
+                    }
+                    build_codex_oauth_post(&self.client, &url, oauth_token, account_id.as_deref())
+                } else {
+                    self.apply_auth_headers(
+                        self.client
+                            .post(&url)
+                            .header("content-type", "application/json"),
+                        effective_wire,
+                    )
+                };
+                let resp = builder
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| ProviderError::Transport(e.without_url().to_string()))?;
+                let status = resp.status().as_u16();
+                let retry_after_ms = parse_retry_after_header(resp.headers());
+                let content_type = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+
+                if (200..300).contains(&status)
+                    && is_event_stream_content_type(content_type.as_deref())
+                {
+                    return stream_incremental_sse_response(
+                        resp,
+                        &self.name,
+                        MAX_HTTP_RESPONSE_BODY_BYTES,
+                    )
+                    .await;
+                }
+
+                let text = read_bounded_response_text(resp, MAX_HTTP_RESPONSE_BODY_BYTES).await?;
+
+                if !(200..300).contains(&status) {
+                    if effective_wire == WireDialect::ChatCompletions && status == 400 {
+                        let mut needs_retry = false;
+                        let mut healed_payload = payload.clone();
+                        if text.contains("max_completion_tokens")
+                            && healed_payload.get("max_tokens").is_some()
+                        {
+                            if let Some(tokens) = healed_payload
+                                .as_object_mut()
+                                .and_then(|o| o.remove("max_tokens"))
+                            {
+                                healed_payload["max_completion_tokens"] = tokens;
+                                needs_retry = true;
+                            }
+                        }
+                        if text.contains("reasoning_effort")
+                            && text.contains("set reasoning_effort to 'none'")
+                        {
+                            healed_payload["reasoning_effort"] = Value::String("none".to_string());
+                            needs_retry = true;
+                        }
+                        if text.contains("Unsupported parameter: 'temperature'") {
+                            if let Some(obj) = healed_payload.as_object_mut() {
+                                obj.remove("temperature");
+                                needs_retry = true;
+                            }
+                        }
+                        if needs_retry {
+                            let retry_builder = self.apply_auth_headers(
+                                self.client
+                                    .post(&url)
+                                    .header("content-type", "application/json"),
+                                effective_wire,
+                            );
+                            let retry_resp = retry_builder
+                                .json(&healed_payload)
+                                .send()
+                                .await
+                                .map_err(|e| {
+                                    ProviderError::Transport(e.without_url().to_string())
+                                })?;
+                            let retry_status = retry_resp.status().as_u16();
+                            let retry_ra = parse_retry_after_header(retry_resp.headers());
+                            let retry_ct = retry_resp
+                                .headers()
+                                .get("content-type")
+                                .and_then(|v| v.to_str().ok())
+                                .map(String::from);
+                            if (200..300).contains(&retry_status)
+                                && is_event_stream_content_type(retry_ct.as_deref())
+                            {
+                                return stream_incremental_sse_response(
+                                    retry_resp,
+                                    &self.name,
+                                    MAX_HTTP_RESPONSE_BODY_BYTES,
+                                )
+                                .await;
+                            }
+                            let retry_text = read_bounded_response_text(
+                                retry_resp,
+                                MAX_HTTP_RESPONSE_BODY_BYTES,
+                            )
+                            .await?;
+                            if (200..300).contains(&retry_status) {
+                                if looks_like_sse(&retry_text, retry_ct.as_deref()) {
+                                    return parse_sse_stream(&retry_text, &self.name);
+                                }
+                                let json_body: Value =
+                                    serde_json::from_str(&retry_text).map_err(|e| {
+                                        ProviderError::Transport(format!(
+                                            "Invalid JSON from provider: {e}"
+                                        ))
+                                    })?;
+                                return Self::parse_openai_response(&json_body);
+                            }
+                            return Err(ProviderError::HttpStatus {
+                                status: retry_status,
+                                body: retry_text,
+                                retryable: is_retryable_http_status(retry_status),
+                                retry_after_ms: retry_ra,
+                            });
+                        }
+                    }
+
+                    if codex_oauth.is_some() && status == 429 {
+                        CodexAccountStore::default_store().record_rate_limit(retry_after_ms);
+                    }
+                    if let Some((ref rejected_tok, _)) = codex_oauth {
+                        if status == 401 {
+                            let (new_token, new_account_id) = CodexAccountStore::default_store()
+                                .force_refresh_active(rejected_tok)
+                                .await
+                                .map_err(|e| ProviderError::HttpStatus {
+                                    status: 401,
+                                    body: e,
+                                    retryable: false,
+                                    retry_after_ms: None,
+                                })?;
+                            let retry_b = build_codex_oauth_post(
+                                &self.client,
+                                &url,
+                                &new_token,
+                                new_account_id.as_deref(),
+                            );
+                            let retry_resp = retry_b.json(&payload).send().await.map_err(|e| {
+                                ProviderError::Transport(e.without_url().to_string())
+                            })?;
+                            let retry_status = retry_resp.status().as_u16();
+                            let retry_ra = parse_retry_after_header(retry_resp.headers());
+                            let retry_ct = retry_resp
+                                .headers()
+                                .get("content-type")
+                                .and_then(|v| v.to_str().ok())
+                                .map(String::from);
+                            if (200..300).contains(&retry_status)
+                                && is_event_stream_content_type(retry_ct.as_deref())
+                            {
+                                return stream_incremental_sse_response(
+                                    retry_resp,
+                                    &self.name,
+                                    MAX_HTTP_RESPONSE_BODY_BYTES,
+                                )
+                                .await;
+                            }
+                            let retry_text = read_bounded_response_text(
+                                retry_resp,
+                                MAX_HTTP_RESPONSE_BODY_BYTES,
+                            )
+                            .await?;
+                            if (200..300).contains(&retry_status) {
+                                if looks_like_sse(&retry_text, retry_ct.as_deref()) {
+                                    return parse_sse_stream(&retry_text, &self.name);
+                                }
+                                let json_body: Value =
+                                    serde_json::from_str(&retry_text).map_err(|e| {
+                                        ProviderError::Transport(format!(
+                                            "Invalid JSON from provider: {e}"
+                                        ))
+                                    })?;
+                                return parse_responses_json(&json_body, &self.name);
+                            }
+                            if retry_status == 429 {
+                                CodexAccountStore::default_store().record_rate_limit(retry_ra);
+                            }
+                            return Err(ProviderError::HttpStatus {
+                                status: retry_status,
+                                body: retry_text,
+                                retryable: is_retryable_http_status(retry_status),
+                                retry_after_ms: retry_ra,
+                            });
+                        }
+                    }
+
+                    return Err(ProviderError::HttpStatus {
+                        status,
+                        body: text,
+                        retryable: is_retryable_http_status(status),
+                        retry_after_ms,
+                    });
+                }
+
+                if looks_like_sse(&text, content_type.as_deref()) {
+                    return parse_sse_stream(&text, &self.name);
+                }
+                let json_body: Value = serde_json::from_str(&text).map_err(|e| {
+                    ProviderError::Transport(format!("Invalid JSON from provider: {e}"))
+                })?;
+                match effective_wire {
+                    WireDialect::AnthropicMessages => Self::parse_anthropic_response(&json_body),
+                    WireDialect::GoogleGemini => Self::parse_gemini_response(&json_body),
+                    WireDialect::OpenAiResponses => parse_responses_json(&json_body, &self.name),
+                    WireDialect::ChatCompletions => Self::parse_openai_response(&json_body),
+                }
+            };
+
+            let timeout_dur = Duration::from_millis(self.timeout_ms);
+            if let Some(token) = cancel {
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => Err(ProviderError::Cancelled),
+                    res = tokio::time::timeout(timeout_dur, http_fut) => res.unwrap_or(Err(ProviderError::Timeout)),
+                }
+            } else {
+                tokio::time::timeout(timeout_dur, http_fut)
+                    .await
+                    .unwrap_or(Err(ProviderError::Timeout))
+            }
+        })
     }
 }
 

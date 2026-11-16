@@ -4,19 +4,20 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use heav3ns_micro::domain::types::progress::{EngineProgressEvent, EngineProgressPhase};
-use heav3ns_micro::domain::types::provider_registry::{lookup_provider_descriptor, WireDialect};
+use heav3ns_micro::domain::types::provider_registry::{
+    canonicalize_provider_id, lookup_provider_descriptor, WireDialect,
+};
 use heav3ns_micro::domain::types::runtime::{EngineTickOutcome, ExecutionPosture};
 use heav3ns_micro::engine::AgentEngine;
 use heav3ns_micro::parser::DeterministicSecretRedactor;
 use heav3ns_micro::provider::{
-    HttpProvider, ProviderError as MicroProviderError, ProviderRequest as MicroProviderRequest,
-    TextDeltaCallback,
+    HttpProvider, ILlmProvider, ProviderRequest as MicroProviderRequest,
 };
 use heav3ns_micro::{
     AgentConfig, EngineTickInput, Role as MicroRole, SessionMessage as MicroSessionMessage,
 };
 
-use crate::domain::interfaces::{IProviderAdapterRegistry, IProviderRequest};
+use crate::domain::interfaces::{IProviderAdapterRegistry, IProviderRequest, TextDeltaCallback};
 use crate::domain::types::{ChatMessage, FabricError, ProviderKind, UsageRecord};
 use crate::infrastructure::CloudflareAiGateway;
 use crate::plumbing::sync::SharedState;
@@ -340,6 +341,7 @@ impl ProviderAdapterRegistry {
         } else {
             default_endpoint.to_string()
         };
+        validate_provider_endpoint(&endpoint, allow_loopback_http)?;
 
         let timeout_ms = provider_config
             .get("timeout_ms")
@@ -395,6 +397,40 @@ impl ProviderAdapterRegistry {
                 .await;
         }
 
+        if let Some(ref cb) = on_delta {
+            if req.stream && canonicalize_provider_id(provider_id) != "openai-codex" {
+                let effective_dialect = http_provider.wire_dialect();
+                let streamed = crate::infrastructure::sse_stream::execute_streaming_sse(
+                    req.provider,
+                    provider_id,
+                    &endpoint,
+                    effective_dialect,
+                    &req.api_key,
+                    &req.model,
+                    &req.input,
+                    max_tokens,
+                    temperature,
+                    reasoning_effort.as_deref(),
+                    timeout_ms,
+                    cb,
+                )
+                .await?;
+                let mut chunks = Vec::new();
+                if !streamed.full_text.is_empty() {
+                    chunks.push(ProviderStreamChunk::DeltaText(streamed.full_text.clone()));
+                }
+                for tc in &streamed.tool_calls {
+                    chunks.push(ProviderStreamChunk::ToolCall(tc.clone()));
+                }
+                return Ok(ProviderExecutionOutcome {
+                    chunks,
+                    full_text: streamed.full_text,
+                    tool_calls: streamed.tool_calls,
+                    usage: streamed.usage,
+                });
+            }
+        }
+
         let messages = req
             .input
             .iter()
@@ -420,7 +456,7 @@ impl ProviderAdapterRegistry {
 
         let resp = tokio::time::timeout(
             std::time::Duration::from_millis(timeout_ms.saturating_add(5_000)),
-            http_provider.complete_streaming(micro_req, None, on_delta),
+            http_provider.complete(micro_req, None),
         )
         .await
         .map_err(|_| FabricError::ProviderError {
@@ -432,6 +468,11 @@ impl ProviderAdapterRegistry {
         .map_err(|err| map_micro_provider_error(req.provider, &req.api_key, err))?;
 
         let full_text = resp.content.unwrap_or_default();
+        if let Some(cb) = on_delta {
+            if !full_text.is_empty() {
+                cb(&full_text);
+            }
+        }
         let tool_calls: Vec<serde_json::Value> = resp
             .tool_calls
             .into_iter()
@@ -711,60 +752,7 @@ pub fn validate_provider_endpoint(
     Ok(())
 }
 
-fn sanitize_provider_error_text(api_key: &str, raw: &str) -> String {
-    let redacted = DeterministicSecretRedactor::redact(raw);
-    let key_scrubbed = if !api_key.trim().is_empty() {
-        redacted.replace(api_key.trim(), "[REDACTED_KEY]")
-    } else {
-        redacted
-    };
-    const MAX_LEN: usize = 512;
-    if key_scrubbed.len() > MAX_LEN {
-        let mut end = MAX_LEN;
-        while end > 0 && !key_scrubbed.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}...[truncated]", &key_scrubbed[..end])
-    } else {
-        key_scrubbed
-    }
-}
-
-fn map_micro_provider_error(
-    provider: ProviderKind,
-    api_key: &str,
-    err: MicroProviderError,
-) -> FabricError {
-    match err {
-        MicroProviderError::HttpStatus { status, body, .. } => {
-            let safe_body = sanitize_provider_error_text(api_key, &body);
-            FabricError::ProviderError {
-                provider,
-                message: format!("HTTP {status}: {safe_body}"),
-                rate_limited: status == 429,
-                timeout: status == 408 || status == 504,
-            }
-        }
-        MicroProviderError::Timeout => FabricError::ProviderError {
-            provider,
-            message: "provider request timed out".to_string(),
-            rate_limited: false,
-            timeout: true,
-        },
-        MicroProviderError::Cancelled => FabricError::ProviderError {
-            provider,
-            message: "provider request cancelled".to_string(),
-            rate_limited: false,
-            timeout: false,
-        },
-        MicroProviderError::Transport(msg) => FabricError::ProviderError {
-            provider,
-            message: sanitize_provider_error_text(api_key, &msg),
-            rate_limited: false,
-            timeout: false,
-        },
-    }
-}
+use crate::infrastructure::sse_stream::map_micro_provider_error;
 
 impl IProviderRequest for ProviderRequest {
     fn model_name(&self) -> &str {

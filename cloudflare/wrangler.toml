@@ -19,7 +19,7 @@ binding = "AI"
 [[d1_databases]]
 binding = "DB"
 database_name = "galxai-ledger"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "c09bcfad-89c7-4cf0-af8f-a8f4eaef1655"
 migrations_dir = "migrations"
 
 # Cloudflare R2: Immutable Inputs, Event Segments, CAS, and Result Manifests
@@ -30,7 +30,7 @@ bucket_name = "galxai-r2"
 # Cloudflare KV: Edge Tenant Token Verification Cache
 [[kv_namespaces]]
 binding = "TOKEN_CACHE"
-id = "00000000000000000000000000000000"
+id = "c38028483c4f4a398f1b1bc82fa1499d"
 
 # Cloudflare Queues: Run Dispatch + Dead-Letter Queue (no external broker)
 [[queues.producers]]
@@ -64,7 +64,7 @@ new_sqlite_classes = ["StreamHubDO", "SingleFlightDO", "GalxaiContainer"]
 # Cloudflare Containers: Runs Rust `galxai serve` + `HEAV3NS-MICRO` `bwrap`-sandboxed AgentEngine
 [[containers]]
 class_name = "GalxaiContainer"
-image = "../docker/Dockerfile"
+image = "../Dockerfile"
 max_instances = 16
 instance_type = "standard-1"
 

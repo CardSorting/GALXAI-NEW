@@ -14,16 +14,40 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 impl VfsDiskBaseline {
-    pub fn capture(path: &Path) -> Self {
-        if let Ok(bytes) = fs::read(path) {
-            Self::from_bytes(Some(&bytes))
-        } else {
-            Self::from_bytes(None)
+    pub fn capture_checked(path: &Path) -> Result<Self, String> {
+        use std::io::Read;
+        const MAX_VFS_BASELINE_BYTES: u64 = 16 * 1024 * 1024;
+        match fs::File::open(path) {
+            Ok(file) => {
+                let mut buf = Vec::new();
+                file.take(MAX_VFS_BASELINE_BYTES + 1)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| {
+                        format!("Failed to inspect staged target '{}': {e}", path.display())
+                    })?;
+                if buf.len() as u64 > MAX_VFS_BASELINE_BYTES {
+                    return Err(format!(
+                        "Staged target '{}' exceeds {} MiB baseline cap",
+                        path.display(),
+                        MAX_VFS_BASELINE_BYTES / (1024 * 1024)
+                    ));
+                }
+                Ok(Self::from_bytes(Some(&buf)))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::from_bytes(None)),
+            Err(e) => Err(format!(
+                "Failed to inspect staged target '{}': {e}",
+                path.display()
+            )),
         }
     }
 
+    pub fn capture(path: &Path) -> Self {
+        Self::capture_checked(path).unwrap_or_else(|_| Self::from_bytes(None))
+    }
+
     pub fn verify(&self, path: &Path) -> Result<(), String> {
-        let current = Self::capture(path);
+        let current = Self::capture_checked(path)?;
         if !self.matches(&current) {
             return Err(format!(
                 "Staged file changed on disk since review: {}. The staged change was preserved.",
@@ -48,7 +72,13 @@ impl SessionVfs {
     }
 
     fn normalize_key(path: &str) -> String {
-        Path::new(path).to_string_lossy().into_owned()
+        let mut out = std::path::PathBuf::new();
+        for comp in Path::new(path).components() {
+            if !matches!(comp, std::path::Component::CurDir) {
+                out.push(comp);
+            }
+        }
+        out.to_string_lossy().into_owned()
     }
 
     pub fn stage_write(
@@ -107,7 +137,33 @@ impl SessionVfs {
     pub fn generate_diff(&self, path: &str) -> Option<String> {
         let key = Self::normalize_key(path);
         let overlay = self.staged.get(&key)?;
-        let original = fs::read_to_string(&key).unwrap_or_default();
+        if crate::infrastructure::search_tools::verify_model_path_access(Path::new(&key)).is_err() {
+            return None;
+        }
+        let original = crate::infrastructure::search_tools::read_text_file_bounded(
+            Path::new(&key),
+            4 * 1024 * 1024,
+        )
+        .unwrap_or_default();
+        let updated = if overlay.is_deleted {
+            ""
+        } else {
+            &overlay.content
+        };
+        Some(render_unified_diff(&key, &original, updated))
+    }
+
+    pub fn generate_diff_in(&self, workspace_root: &Path, path: &str) -> Option<String> {
+        let key = Self::normalize_key(path);
+        let overlay = self.staged.get(&key)?;
+        let resolved = crate::infrastructure::search_tools::resolve_and_verify_workspace_path(
+            workspace_root,
+            &key,
+        )
+        .ok()?;
+        let original =
+            crate::infrastructure::search_tools::read_text_file_bounded(&resolved, 4 * 1024 * 1024)
+                .unwrap_or_default();
         let updated = if overlay.is_deleted {
             ""
         } else {
@@ -118,23 +174,78 @@ impl SessionVfs {
 
     pub fn commit_all(&mut self) -> Result<Vec<String>, String> {
         let overlays = self.export_staged();
+        let mut targets = Vec::with_capacity(overlays.len());
         for ov in &overlays {
-            if let Some(ref baseline) = ov.disk_baseline {
-                baseline.verify(Path::new(&ov.path))?;
-            }
-        }
-        let mut committed = Vec::with_capacity(overlays.len());
-        for ov in overlays {
             let target = Path::new(&ov.path);
-            if ov.is_deleted {
-                let _ = fs::remove_file(target);
-            } else {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+            if target
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(format!(
+                    "Refusing VFS commit with parent traversal '{}'",
+                    ov.path
+                ));
+            }
+            crate::infrastructure::search_tools::verify_model_path_access(target)?;
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                if fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(format!(
+                        "Refusing VFS commit through symlinked parent '{}'",
+                        parent.display()
+                    ));
                 }
-                fs::write(target, &ov.content)
-                    .map_err(|e| format!("Failed to write {}: {e}", target.display()))?;
+            }
+            if fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!("Refusing VFS commit through symlink '{}'", ov.path));
+            }
+            if let Some(ref baseline) = ov.disk_baseline {
+                baseline.verify(target)?;
+            }
+            targets.push(target.to_path_buf());
+        }
+        self.commit_overlays(overlays, targets)
+    }
+
+    pub fn commit_all_in(&mut self, workspace_root: &Path) -> Result<Vec<String>, String> {
+        let overlays = self.export_staged();
+        let mut targets = Vec::with_capacity(overlays.len());
+        for ov in &overlays {
+            let resolved = crate::infrastructure::search_tools::resolve_and_verify_workspace_path(
+                workspace_root,
+                &ov.path,
+            )?;
+            if let Some(ref baseline) = ov.disk_baseline {
+                baseline.verify(&resolved)?;
+            }
+            targets.push(resolved);
+        }
+        self.commit_overlays(overlays, targets)
+    }
+
+    fn commit_overlays(
+        &mut self,
+        overlays: Vec<VfsFileOverlay>,
+        targets: Vec<std::path::PathBuf>,
+    ) -> Result<Vec<String>, String> {
+        let mut committed = Vec::with_capacity(overlays.len());
+        for (ov, resolved) in overlays.into_iter().zip(targets.into_iter()) {
+            let res = if ov.is_deleted {
+                match fs::remove_file(&resolved) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(format!("Failed deleting '{}': {e}", ov.path)),
+                }
+            } else {
+                crate::infrastructure::search_tools::atomic_write_file(
+                    &resolved,
+                    ov.content.as_bytes(),
+                )
+            };
+            if let Err(e) = res {
+                for done in &committed {
+                    self.staged.remove(done);
+                }
+                return Err(e);
             }
             committed.push(ov.path);
         }
@@ -155,13 +266,19 @@ impl SkillsIngestor {
             workspace_root.join("skills"),
         ];
         for root in &search_roots {
-            if !root.is_dir() {
+            if fs::symlink_metadata(root)
+                .map(|m| m.file_type().is_symlink() || !m.is_dir())
+                .unwrap_or(true)
+            {
                 continue;
             }
             let Ok(entries) = fs::read_dir(root) else {
                 continue;
             };
             for entry in entries.flatten() {
+                if entry.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
+                    continue;
+                }
                 let p = entry.path();
                 let skill_md = if p.is_dir() {
                     p.join("SKILL.md")
@@ -170,7 +287,16 @@ impl SkillsIngestor {
                 } else {
                     continue;
                 };
-                if let Ok(raw) = fs::read_to_string(&skill_md) {
+                if fs::symlink_metadata(&skill_md)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                if let Ok(raw) = crate::infrastructure::search_tools::read_text_file_bounded(
+                    &skill_md,
+                    512 * 1024,
+                ) {
                     let folder_name = p.file_name().and_then(|n| n.to_str()).unwrap_or("skill");
                     manifests.push(Self::parse_skill_md(folder_name, &skill_md, &raw));
                 }
@@ -244,17 +370,32 @@ impl SkillsIngestor {
             workspace_root.join("souls"),
         ];
         for vault in &vaults {
-            if !vault.is_dir() {
+            if fs::symlink_metadata(vault)
+                .map(|m| m.file_type().is_symlink() || !m.is_dir())
+                .unwrap_or(true)
+            {
                 continue;
             }
             let Ok(entries) = fs::read_dir(vault) else {
                 continue;
             };
             for entry in entries.flatten() {
+                if entry.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
+                    continue;
+                }
                 let p = entry.path();
                 if p.is_dir() {
                     let skill_md = p.join("SKILL.md");
-                    if let Ok(raw) = fs::read_to_string(&skill_md) {
+                    if fs::symlink_metadata(&skill_md)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    if let Ok(raw) = crate::infrastructure::search_tools::read_text_file_bounded(
+                        &skill_md,
+                        512 * 1024,
+                    ) {
                         let fname = p
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -272,7 +413,10 @@ impl SkillsIngestor {
                         .iter()
                         .any(|ext| fname.to_ascii_lowercase().ends_with(ext));
                     if supported {
-                        if let Ok(raw) = fs::read_to_string(&p) {
+                        if let Ok(raw) = crate::infrastructure::search_tools::read_text_file_bounded(
+                            &p,
+                            512 * 1024,
+                        ) {
                             files.push((fname, raw));
                         }
                     }
@@ -283,11 +427,19 @@ impl SkillsIngestor {
     }
 
     pub fn inspect_workspace_image(workspace_root: &Path, rel_path: &str) -> Result<Value, String> {
-        let candidate = if Path::new(rel_path).is_absolute() {
-            Path::new(rel_path).to_path_buf()
-        } else {
-            workspace_root.join(rel_path)
-        };
+        let candidate = crate::infrastructure::search_tools::resolve_and_verify_workspace_path(
+            workspace_root,
+            rel_path,
+        )?;
+        let meta_fs = fs::metadata(&candidate)
+            .map_err(|e| format!("Failed to stat image '{}': {e}", candidate.display()))?;
+        if meta_fs.len() > 32 * 1024 * 1024 {
+            return Err(format!(
+                "Image '{}' exceeds 32 MiB inspection cap ({} bytes)",
+                candidate.display(),
+                meta_fs.len()
+            ));
+        }
         let bytes = fs::read(&candidate)
             .map_err(|e| format!("Failed to read image '{}': {e}", candidate.display()))?;
         let mut meta = decode_image_metadata(&bytes)?;
@@ -314,20 +466,29 @@ pub fn workspace_revision(workspace_root: &Path) -> String {
             {
                 continue;
             }
+            if entry.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
+                continue;
+            }
             let p = entry.path();
             if p.is_dir() {
                 walk(root, &p, out);
             } else if p.is_file() {
-                if let Ok(bytes) = fs::read(&p) {
-                    if bytes.len() <= 512 * 1024 {
-                        let rel = p
-                            .strip_prefix(root)
-                            .unwrap_or(&p)
-                            .to_string_lossy()
-                            .into_owned();
-                        let mut h = Sha256::new();
-                        h.update(&bytes);
-                        out.push((rel, format!("{:x}", h.finalize())));
+                if entry
+                    .metadata()
+                    .map(|m| m.len() <= 512 * 1024)
+                    .unwrap_or(false)
+                {
+                    if let Ok(bytes) = fs::read(&p) {
+                        if bytes.len() <= 512 * 1024 {
+                            let rel = p
+                                .strip_prefix(root)
+                                .unwrap_or(&p)
+                                .to_string_lossy()
+                                .into_owned();
+                            let mut h = Sha256::new();
+                            h.update(&bytes);
+                            out.push((rel, format!("{:x}", h.finalize())));
+                        }
                     }
                 }
             }
@@ -351,15 +512,34 @@ pub struct FileSessionPersistence;
 
 impl ISessionPersistence for FileSessionPersistence {
     fn save_jsonl(&self, path: &Path, payload: &str) -> Result<bool, String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        if fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err("Refusing symlink session persistence target".to_string());
         }
-        fs::write(path, payload.as_bytes()).map_err(|e| e.to_string())?;
+        crate::infrastructure::search_tools::atomic_write_file(path, payload.as_bytes())?;
         Ok(true)
     }
 
     fn load_jsonl(&self, path: &Path) -> Result<String, String> {
-        fs::read_to_string(path).map_err(|e| e.to_string())
+        use std::io::Read;
+        const MAX_SESSION_JSONL_BYTES: u64 = 32 * 1024 * 1024;
+        if fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err("Refusing symlink session persistence source".to_string());
+        }
+        let file = fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut buf = Vec::new();
+        file.take(MAX_SESSION_JSONL_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| e.to_string())?;
+        if buf.len() as u64 > MAX_SESSION_JSONL_BYTES {
+            return Err("Session persistence file exceeds 32 MiB cap".to_string());
+        }
+        String::from_utf8(buf).map_err(|e| e.to_string())
     }
 }
 
@@ -439,7 +619,15 @@ impl WorkspacePromptProbe {
         let mut warnings = Vec::new();
         for name in &candidates {
             let p = workspace_root.join(name);
-            let Ok(raw) = fs::read_to_string(&p) else {
+            if fs::symlink_metadata(&p)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let Ok(raw) =
+                crate::infrastructure::search_tools::read_text_file_bounded(&p, 256 * 1024)
+            else {
                 continue;
             };
             let clean = sanitize_trojan_unicode(&raw);

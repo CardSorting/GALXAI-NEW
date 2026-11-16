@@ -232,7 +232,11 @@ pub fn extract_dom_ui_tuples(
     dom_snap: &Value,
 ) -> Vec<(String, u32, String, String, String, [i32; 4])> {
     let mut out = Vec::new();
-    if let Some(arr) = dom_snap.get("elements").and_then(|v| v.as_array()) {
+    if let Some(arr) = dom_snap
+        .get("interactiveElements")
+        .or_else(|| dom_snap.get("elements"))
+        .and_then(|v| v.as_array())
+    {
         for (idx, item) in arr.iter().enumerate() {
             let som_id = item
                 .get("somId")

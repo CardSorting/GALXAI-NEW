@@ -51,19 +51,16 @@ impl ShellCommandGuard {
         static PIPED_AFTER_RE: OnceLock<Regex> = OnceLock::new();
 
         let before_re = BEFORE_RE.get_or_init(|| {
-            Regex::new(
-                r#"(?:[0-9]*>>|[0-9]*>)\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"><;&|\r\n]+))"#,
-            )
-            .unwrap()
+            Regex::new(r#"(?:&>>|&>|[0-9]*>>|[0-9]*>)\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"><;&|\r\n]+))"#).unwrap()
         });
         let tee_before_re = TEE_BEFORE_RE.get_or_init(|| {
-            Regex::new(r#"(?:^|[;&|\s])(?:sudo\s+|doas\s+)?tee\s+(?:-[A-Za-z]+\s+)*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"><;&|\r\n]+))"#).unwrap()
+            Regex::new(r#"(?:^|[;&|\s])(?:sudo\s+|doas\s+)?tee\s+(?:(?:--[A-Za-z-]*|-[A-Za-z]+)\s+)*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"><;&|\r\n]+))"#).unwrap()
         });
         let after_re = AFTER_RE.get_or_init(|| {
-            Regex::new(r#"<<-?\s*\\?(?:"[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9_-]+)\s*(?:[0-9]*>>|[0-9]*>)\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"><;&|\r\n]+))"#).unwrap()
+            Regex::new(r#"<<-?\s*\\?(?:"[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9_-]+)[^\r\n;|&]*?(?:&>>|&>|[0-9]*>>|[0-9]*>)\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"><;&|\r\n]+))"#).unwrap()
         });
         let piped_after_re = PIPED_AFTER_RE.get_or_init(|| {
-            Regex::new(r#"\|\s*(?:sudo\s+|doas\s+)?(?:tee\s+(?:-[A-Za-z]+\s+)*|(?:cat|sh|bash)\s*(?:[0-9]*>>|[0-9]*>)\s*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"><;&|\r\n]+))"#).unwrap()
+            Regex::new(r#"\|\s*(?:sudo\s+|doas\s+)?(?:tee\s+(?:(?:--[A-Za-z-]*|-[A-Za-z]+)\s+)*|(?:cat|sh|bash)(?:\s+-[A-Za-z0-9-]+)*\s*(?:&>>|&>|[0-9]*>>|[0-9]*>)\s*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"><;&|\r\n]+))"#).unwrap()
         });
 
         let mut targets = Vec::new();
@@ -339,16 +336,41 @@ pub fn split_top_level_statements(cmd: &str) -> Vec<String> {
             state = 2;
         } else if c == b'\\' && i + 1 < bytes.len() {
             i += next_char_len(cmd, i + 1);
-        } else if c == b'$' && next == b'(' && bytes.get(i + 2) != Some(&b'(') {
-            let (mut depth, mut j) = (1i32, i + 2);
+        } else if (c == b'$' || c == b'<' || c == b'>')
+            && next == b'('
+            && bytes.get(i + 2) != Some(&b'(')
+        {
+            let (mut depth, mut j, mut sub_state) = (1i32, i + 2, 0u8);
             while j < bytes.len() && depth > 0 {
-                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                let b = bytes[j];
+                if sub_state == 1 {
+                    if b == b'\'' {
+                        sub_state = 0;
+                    }
+                    j += 1;
+                    continue;
+                } else if sub_state == 2 {
+                    if b == b'\\' && j + 1 < bytes.len() {
+                        j += 1 + next_char_len(cmd, j + 1);
+                        continue;
+                    }
+                    if b == b'"' {
+                        sub_state = 0;
+                    }
+                    j += 1;
+                    continue;
+                }
+                if b == b'\\' && j + 1 < bytes.len() {
                     j += 1 + next_char_len(cmd, j + 1);
                     continue;
                 }
-                if bytes[j] == b'(' {
+                if b == b'\'' {
+                    sub_state = 1;
+                } else if b == b'"' {
+                    sub_state = 2;
+                } else if b == b'(' {
                     depth += 1;
-                } else if bytes[j] == b')' {
+                } else if b == b')' {
                     depth -= 1;
                 }
                 j += 1;
@@ -360,12 +382,31 @@ pub fn split_top_level_statements(cmd: &str) -> Vec<String> {
             }
             i = j;
             continue;
+        } else if c == b'`' {
+            let mut j = i + 1;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                    j += 1 + next_char_len(cmd, j + 1);
+                    continue;
+                }
+                if bytes[j] == b'`' {
+                    break;
+                }
+                j += 1;
+            }
+            let inner = cmd.get(i + 1..j).unwrap_or("").trim();
+            if !inner.is_empty() {
+                stmts.extend(split_top_level_statements(inner));
+            }
+            i = (j + 1).min(bytes.len());
+            continue;
         } else if c == b';'
             || c == b'\n'
             || c == b'\r'
             || c == b'('
             || c == b')'
             || (c == b'&' && next == b'&')
+            || (c == b'&' && next != b'>' && (i == 0 || !matches!(bytes[i - 1], b'>' | b'<')))
             || (c == b'|' && next == b'|')
         {
             let seg = cmd[start..i].trim();
@@ -531,10 +572,14 @@ fn parse_stage(stage: &str) -> ParsedStage {
             let (_, end) = extract_redir_target(stage, i + op_len);
             i = end;
         } else if c == b'>' {
-            let is_dup = next == b'&';
             let is_append = next == b'>';
-            let op_len = if is_dup || is_append { 2 } else { 1 };
-            let is_err_fd = cur == "2";
+            let op_len = if next == b'&' || is_append { 2 } else { 1 };
+            let (target, end) = extract_redir_target(stage, i + op_len);
+            let is_dup = next == b'&'
+                && (cur == "1"
+                    || cur == "2"
+                    || (cur.is_empty() && matches!(target.as_str(), "1" | "2" | "-")));
+            let is_err_fd = cur == "2" || (next == b'&' && cur.is_empty() && target == "2");
             if is_err_fd || cur == "1" {
                 cur.clear();
             } else if !cur.is_empty() {
@@ -543,7 +588,6 @@ fn parse_stage(stage: &str) -> ParsedStage {
             if !is_err_fd && !is_dup {
                 ps.has_redirect_out = true;
             }
-            let (_, end) = extract_redir_target(stage, i + op_len);
             i = end;
         } else if c == b'<' {
             if cur == "0" {

@@ -18,6 +18,134 @@ pub fn resolve_workspace_path(cwd: &Path, raw: &str) -> PathBuf {
     }
 }
 
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    canonicalize_best_effort_checked(path).unwrap_or_else(|_| normalize_lexical_path(path))
+}
+
+fn canonicalize_best_effort_checked(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(c) = path.canonicalize() {
+        return Ok(c);
+    }
+    let mut current = normalize_lexical_path(path);
+    for _ in 0..16 {
+        let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+        let mut cursor = current.as_path();
+        while fs::symlink_metadata(cursor).is_err() {
+            if let Some(name) = cursor.file_name() {
+                suffix.push(name.to_os_string());
+            } else {
+                break;
+            }
+            match cursor.parent() {
+                Some(p) => cursor = p,
+                None => break,
+            }
+        }
+        if let Ok(c) = cursor.canonicalize() {
+            let mut base = c;
+            for seg in suffix.into_iter().rev() {
+                base.push(seg);
+            }
+            return Ok(normalize_lexical_path(&base));
+        }
+        if let Ok(meta) = fs::symlink_metadata(cursor) {
+            if meta.file_type().is_symlink() {
+                if let Ok(target) = fs::read_link(cursor) {
+                    let resolved = if target.is_absolute() {
+                        target
+                    } else {
+                        cursor
+                            .parent()
+                            .unwrap_or_else(|| Path::new(""))
+                            .join(target)
+                    };
+                    let mut next = normalize_lexical_path(&resolved);
+                    for seg in suffix.into_iter().rev() {
+                        next.push(seg);
+                    }
+                    current = next;
+                    continue;
+                }
+            }
+        }
+        let mut base = normalize_lexical_path(cursor);
+        for seg in suffix.into_iter().rev() {
+            base.push(seg);
+        }
+        return Ok(normalize_lexical_path(&base));
+    }
+    Err(format!(
+        "Symlink resolution exceeded 16-hop limit for '{}'",
+        path.display()
+    ))
+}
+
+/// Resolves `raw` relative to `cwd`, enforces workspace containment (blocking `..` and symlink
+/// escapes outside `cwd`), and verifies `CredentialDenyScope::ModelContext`.
+pub fn resolve_and_verify_workspace_path(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
+    let candidate = resolve_workspace_path(cwd, raw);
+    let canon_cwd = canonicalize_best_effort_checked(cwd)?;
+    let canon_target = canonicalize_best_effort_checked(&candidate)?;
+    if !canon_target.starts_with(&canon_cwd) {
+        return Err(format!(
+            "Access denied: path '{}' escapes workspace root '{}'",
+            raw.trim(),
+            cwd.display()
+        ));
+    }
+    verify_model_path_access(&canon_target)?;
+    Ok(canon_target)
+}
+
+/// Reads a UTF-8 text file up to `max_bytes`, failing cleanly before allocating on oversized files or special streams.
+pub fn read_text_file_bounded(path: &Path, max_bytes: usize) -> Result<String, String> {
+    use std::io::Read;
+    let meta =
+        fs::metadata(path).map_err(|e| format!("Failed to stat '{}': {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("'{}' is not a regular file", path.display()));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' is too large ({} bytes > {} byte limit)",
+            path.display(),
+            meta.len(),
+            max_bytes
+        ));
+    }
+    let f =
+        fs::File::open(path).map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
+    let mut buf = Vec::new();
+    f.take(max_bytes as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "File '{}' is too large (> {} byte limit)",
+            path.display(),
+            max_bytes
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("Failed to read '{}' as UTF-8: {e}", path.display()))
+}
+
 /// Checks a path and its canonicalized symlink target against `CredentialDenyScope::ModelContext`
 /// without leaking symlink destination paths on refusal.
 pub fn verify_model_path_access(path: &Path) -> Result<(), String> {
@@ -39,13 +167,27 @@ pub fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file");
+    static FS_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = FS_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_path = target.with_file_name(format!(
-        ".{file_name}.heav3ns-tmp-{}-{}",
+        ".{file_name}.heav3ns-tmp-{}-{}-{}",
         std::process::id(),
-        now_ms()
+        now_ms(),
+        seq
     ));
-    fs::write(&tmp_path, bytes)
-        .map_err(|e| format!("Failed to write temp file for '{}': {e}", target.display()))?;
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to write temp file for '{}': {e}",
+            target.display()
+        ));
+    }
     if let Some(perms) = existing_perms {
         let _ = fs::set_permissions(&tmp_path, perms);
     }
@@ -114,11 +256,20 @@ pub fn walk_find_files(
     };
     let clean_query = query.trim_matches('*');
     for entry in rd.flatten() {
+        if out.len() >= 1_500 {
+            break;
+        }
         if out.len() >= 500 {
             break;
         }
         let file_name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
+        if fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            continue;
+        }
         if path.is_dir() {
             if !is_ignored_dir(&file_name) && verify_model_path_access(&path).is_ok() {
                 walk_find_files(root, &path, query, depth + 1, max_depth, out);
@@ -153,8 +304,12 @@ pub fn build_directory_tree(
     let mut filtered: Vec<_> = rd
         .flatten()
         .filter(|e| {
-            !is_ignored_dir(&e.file_name().to_string_lossy())
-                && verify_model_path_access(&e.path()).is_ok()
+            let p = e.path();
+            !fs::symlink_metadata(&p)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(true)
+                && !is_ignored_dir(&e.file_name().to_string_lossy())
+                && verify_model_path_access(&p).is_ok()
         })
         .collect();
     filtered.sort_by(|a, b| match (a.path().is_dir(), b.path().is_dir()) {
@@ -180,7 +335,17 @@ pub fn build_directory_tree(
 }
 
 pub fn collect_source_files(target: &Path, out: &mut Vec<PathBuf>) {
-    if out.len() >= 1_500 {
+    collect_source_files_bounded(target, out, 0);
+}
+
+fn collect_source_files_bounded(target: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if out.len() >= 1_500 || depth >= 16 {
+        return;
+    }
+    if fs::symlink_metadata(target)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+    {
         return;
     }
     if target.is_file() {
@@ -191,13 +356,22 @@ pub fn collect_source_files(target: &Path, out: &mut Vec<PathBuf>) {
     }
     let Ok(rd) = fs::read_dir(target) else { return };
     for entry in rd.flatten() {
+        if out.len() >= 1_500 {
+            break;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_ignored_dir(&name) || name.starts_with('.') {
             continue;
         }
         let p = entry.path();
+        if fs::symlink_metadata(&p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            continue;
+        }
         if p.is_dir() {
-            collect_source_files(&p, out);
+            collect_source_files_bounded(&p, out, depth + 1);
         } else if p.is_file() && verify_model_path_access(&p).is_ok() {
             out.push(p);
         }
@@ -213,39 +387,46 @@ pub fn batch_replace_regex_files(
     journal: &Mutex<TransactionJournal>,
 ) -> Result<(Value, bool), String> {
     let re = Regex::new(find_pat).map_err(|e| format!("Invalid regex '{find_pat}': {e}"))?;
+    let canon_cwd = canonicalize_best_effort(cwd);
     let mut files = Vec::new();
     collect_source_files(resolved, &mut files);
     let mut modified = Vec::new();
+    let mut errors = Vec::new();
     let mut total_replacements = 0usize;
     for file in files {
         if verify_model_path_access(&file).is_err() {
             continue;
         }
-        if let Ok(content) = fs::read_to_string(&file) {
+        if let Ok(content) = read_text_file_bounded(&file, 2 * 1024 * 1024) {
             let count = re.find_iter(&content).count();
             if count > 0 {
-                total_replacements += count;
                 let rel = file
-                    .strip_prefix(cwd)
+                    .strip_prefix(&canon_cwd)
+                    .or_else(|_| file.strip_prefix(cwd))
                     .unwrap_or(&file)
                     .to_string_lossy()
                     .into_owned();
-                modified.push(json!({ "path": rel, "matches": count }));
                 if !dry_run {
                     if let Ok(mut j) = journal.lock() {
                         j.record_mutation("batch_replace_regex", &file);
                     }
                     let updated = re.replace_all(&content, replace_with).into_owned();
-                    let _ = atomic_write_file(&file, updated.as_bytes());
+                    if let Err(e) = atomic_write_file(&file, updated.as_bytes()) {
+                        errors.push(format!("Failed writing '{rel}': {e}"));
+                        continue;
+                    }
                 }
+                total_replacements += count;
+                modified.push(json!({ "path": rel, "matches": count }));
             }
         }
     }
     Ok((
         json!({
-            "success": true,
+            "success": errors.is_empty(),
             "dryRun": dry_run,
             "filesMatched": modified.len(),
+            "errors": errors,
             "totalReplacements": total_replacements,
             "files": modified
         }),
@@ -303,7 +484,7 @@ pub fn extract_workspace_symbols(
     let mut results = Vec::new();
 
     for file in files {
-        let Ok(content) = fs::read_to_string(&file) else {
+        let Ok(content) = read_text_file_bounded(&file, 2 * 1024 * 1024) else {
             continue;
         };
         let rel = file
@@ -393,6 +574,12 @@ fn walk_grep(
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
+        if fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            continue;
+        }
         if path.is_dir() {
             if !is_ignored_dir(&name) && verify_model_path_access(&path).is_ok() {
                 walk_grep(root, &path, re, depth + 1, max_depth, max_results, hits);
@@ -414,10 +601,10 @@ fn search_file_lines(
         return;
     }
     let Ok(meta) = fs::metadata(file) else { return };
-    if meta.len() > 2 * 1024 * 1024 {
+    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
         return;
     }
-    let Ok(content) = fs::read_to_string(file) else {
+    let Ok(content) = read_text_file_bounded(file, 2 * 1024 * 1024) else {
         return;
     };
     let rel = file

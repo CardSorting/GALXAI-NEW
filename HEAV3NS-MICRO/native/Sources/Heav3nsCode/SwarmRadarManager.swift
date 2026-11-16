@@ -233,7 +233,7 @@ final class SwarmRadarManager {
 
     func startPeriodicKeepAlive() {
         guard keepAliveTimer == nil else { return }
-        let timer = DispatchSource.makeTimerSource(queue: syncQueue)
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         // Repeat every 20 minutes (1200 seconds)
         timer.schedule(deadline: .now() + 1200, repeating: 1200)
         timer.setEventHandler { [weak self] in
@@ -249,11 +249,22 @@ final class SwarmRadarManager {
     }
 
     private func notifyUpdate() {
-        NotificationCenter.default.post(
-            name: .swarmRadarDidUpdate,
-            object: self,
-            userInfo: ["state": currentState]
-        )
+        if Thread.isMainThread {
+            NotificationCenter.default.post(
+                name: .swarmRadarDidUpdate,
+                object: self,
+                userInfo: ["state": currentState]
+            )
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                NotificationCenter.default.post(
+                    name: .swarmRadarDidUpdate,
+                    object: self,
+                    userInfo: ["state": self.currentState]
+                )
+            }
+        }
     }
 
     private func resolveOrCreateClientID() -> String {

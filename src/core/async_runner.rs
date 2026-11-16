@@ -397,7 +397,7 @@ impl HeavensFabric {
         tenant_id: &str,
         run_id: &str,
         streamed_segments: &Arc<Mutex<Vec<String>>>,
-    ) -> heav3ns_micro::provider::TextDeltaCallback {
+    ) -> crate::domain::interfaces::TextDeltaCallback {
         let stream_hub = self.stream_hub.clone();
         let r2 = self.r2.clone();
         let tid = tenant_id.to_string();

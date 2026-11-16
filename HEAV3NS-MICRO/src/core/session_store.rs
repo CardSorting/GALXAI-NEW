@@ -8,7 +8,6 @@ use crate::infrastructure::vfs_store::{FileSessionPersistence, SessionVfs};
 use crate::plumbing::hash_and_math::{fnv1a_32, now_ms};
 use crate::plumbing::text_tokens::{estimate_text_tokens, truncate_text_to_token_budget};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Hybrid deterministic context compactor generating `LUMI-CONTEXT/1` rolling checkpoints.
@@ -43,7 +42,8 @@ impl SessionCompactor {
 
     #[inline]
     pub fn is_checkpoint(msg: &SessionMessage) -> bool {
-        msg.role == Role::Assistant && msg.content.starts_with(CONTEXT_CHECKPOINT_PREFIX)
+        (msg.role == Role::User || msg.role == Role::Assistant)
+            && msg.content.starts_with(CONTEXT_CHECKPOINT_PREFIX)
     }
 
     pub fn group_turns(conversation: &[SessionMessage]) -> Vec<Vec<SessionMessage>> {
@@ -86,22 +86,16 @@ impl SessionCompactor {
             );
         }
 
-        let retained_checkpoints: Vec<SessionMessage> = source_transcript
-            .iter()
-            .filter(|m| Self::is_checkpoint(m))
-            .cloned()
-            .collect();
         let canonical: Vec<SessionMessage> = source_transcript
             .iter()
             .filter(|m| !Self::is_checkpoint(m))
             .cloned()
             .collect();
-        let mut system_messages: Vec<SessionMessage> = canonical
+        let system_messages: Vec<SessionMessage> = canonical
             .iter()
             .filter(|m| m.role == Role::System)
             .cloned()
             .collect();
-        system_messages.extend(retained_checkpoints);
 
         let conversation: Vec<SessionMessage> = canonical
             .into_iter()
@@ -126,7 +120,7 @@ impl SessionCompactor {
         let preserve_recent = if policy.preserve_recent_turns > 0 {
             policy.preserve_recent_turns
         } else {
-            self.preserve_recent_turns
+            self.preserve_recent_turns.max(1)
         };
         let summary_max = if policy.summary_max_tokens > 0 {
             policy.summary_max_tokens
@@ -164,7 +158,7 @@ impl SessionCompactor {
         (
             selected,
             CompactionReport {
-                compacted: true,
+                compacted: selected_checkpoint_id.is_some(),
                 input_message_count: messages.len(),
                 output_message_count: out_len,
                 input_tokens,
@@ -188,19 +182,30 @@ impl SessionCompactor {
             hasher.update(Self::reference_for(m).as_bytes());
         }
         let checkpoint_id = format!("{:x}", hasher.finalize())[..16].to_string();
+        let max_records = (max_tokens.saturating_sub(64) / 24).clamp(1, 64);
+        let covered_slice = if messages.len() > max_records {
+            &messages[messages.len() - max_records..]
+        } else {
+            messages
+        };
         let per_msg_budget =
-            ((max_tokens.saturating_sub(64)) / messages.len().max(1)).clamp(12, 180);
-        let records: Vec<serde_json::Value> = messages
-            .iter()
-            .map(|m| {
-                serde_json::json!({
-                    "role": m.role.as_str(),
-                    "at": m.timestamp,
-                    "ref": Self::reference_for(m),
-                    "content": truncate_text_to_token_budget(&m.content, per_msg_budget),
-                })
-            })
-            .collect();
+            ((max_tokens.saturating_sub(64)) / covered_slice.len().max(1)).clamp(8, 180);
+        let mut records = Vec::with_capacity(covered_slice.len());
+        let mut used_tokens = 48usize;
+        for m in covered_slice {
+            let snippet = truncate_text_to_token_budget(&m.content, per_msg_budget);
+            let rec_tokens = 12 + estimate_text_tokens(&snippet);
+            if !records.is_empty() && used_tokens + rec_tokens > max_tokens.saturating_sub(16) {
+                break;
+            }
+            used_tokens += rec_tokens;
+            records.push(serde_json::json!({
+                "role": m.role.as_str(),
+                "at": m.timestamp,
+                "ref": Self::reference_for(m),
+                "content": snippet,
+            }));
+        }
         let payload = serde_json::json!({
             "checkpoint": checkpoint_id,
             "covered_messages": messages.len(),
@@ -211,7 +216,7 @@ impl SessionCompactor {
             "{CONTEXT_CHECKPOINT_PREFIX}\n{}",
             serde_json::to_string(&payload).unwrap_or_default()
         );
-        (SessionMessage::new(Role::Assistant, content), checkpoint_id)
+        (SessionMessage::new(Role::User, content), checkpoint_id)
     }
 
     pub fn truncate_to_token_budget(
@@ -236,14 +241,27 @@ impl SessionCompactor {
             .max(64);
         let (mut kept_rev, mut used) = (Vec::new(), 0usize);
         for msg in non_system.iter().rev() {
-            let msg_tokens = 4 + estimate_text_tokens(&msg.content);
+            let tc_tokens: usize = msg
+                .tool_calls
+                .as_ref()
+                .map(|tcs| {
+                    tcs.iter()
+                        .map(|tc| {
+                            8 + estimate_text_tokens(&tc.function.name)
+                                + estimate_text_tokens(&tc.function.arguments)
+                        })
+                        .sum()
+                })
+                .unwrap_or(0);
+            let msg_tokens = 4 + estimate_text_tokens(&msg.content) + tc_tokens;
             if used + msg_tokens <= remaining_budget {
                 kept_rev.push(msg.clone());
                 used += msg_tokens;
-            } else if kept_rev.is_empty() {
+            } else if kept_rev.is_empty() && msg.role != Role::Tool {
                 let mut clamped = msg.clone();
                 clamped.content =
                     truncate_text_to_token_budget(&msg.content, remaining_budget.saturating_sub(4));
+                clamped.tool_calls = None;
                 kept_rev.push(clamped);
                 break;
             } else {
@@ -251,6 +269,39 @@ impl SessionCompactor {
             }
         }
         kept_rev.reverse();
+        while kept_rev.first().is_some_and(|m| m.role == Role::Tool) {
+            kept_rev.remove(0);
+        }
+        if !kept_rev.is_empty() && kept_rev.first().is_some_and(|m| m.role != Role::User) {
+            if kept_rev.iter().any(|m| m.role == Role::User) {
+                while kept_rev.first().is_some_and(|m| m.role != Role::User) {
+                    kept_rev.remove(0);
+                }
+            } else if let Some(fallback) = non_system.iter().rev().find(|m| m.role == Role::User) {
+                let mut clamped = fallback.clone();
+                clamped.content = truncate_text_to_token_budget(
+                    &fallback.content,
+                    (remaining_budget / 3).max(32),
+                );
+                clamped.tool_calls = None;
+                kept_rev.insert(0, clamped);
+            } else {
+                while kept_rev.first().is_some_and(|m| m.role != Role::User) {
+                    kept_rev.remove(0);
+                }
+            }
+        }
+        if kept_rev.is_empty() {
+            if let Some(fallback) = non_system.iter().rev().find(|m| m.role == Role::User) {
+                let mut clamped = fallback.clone();
+                clamped.content = truncate_text_to_token_budget(
+                    &fallback.content,
+                    remaining_budget.saturating_sub(4),
+                );
+                clamped.tool_calls = None;
+                kept_rev.push(clamped);
+            }
+        }
         let mut out = system;
         out.extend(kept_rev);
         out
@@ -265,7 +316,6 @@ pub struct SessionStore {
     pub turn_count: u64,
     messages: Vec<SessionMessage>,
     transcript: Vec<SessionMessage>,
-    transcript_index: HashMap<String, SessionMessage>,
     arena: ArenaAllocator,
     context_generation: u64,
     last_saved_hash: Option<u32>,
@@ -283,7 +333,6 @@ impl SessionStore {
             turn_count: 0,
             messages: Vec::new(),
             transcript: Vec::new(),
-            transcript_index: HashMap::new(),
             arena: ArenaAllocator::new(arena_capacity.unwrap_or(DEFAULT_ARENA_CAPACITY_BYTES)),
             context_generation: 0,
             last_saved_hash: None,
@@ -299,8 +348,6 @@ impl SessionStore {
         if !msg.content.is_empty() {
             let _ = self.arena.allocate_str(&msg.content);
         }
-        let reference = SessionCompactor::reference_for(&msg);
-        self.transcript_index.insert(reference, msg.clone());
         self.transcript.push(msg.clone());
         self.messages.push(msg);
         self.messages.last().unwrap()
@@ -329,14 +376,20 @@ impl SessionStore {
     pub extern "Rust" fn clear(&mut self) {
         self.messages.clear();
         self.transcript.clear();
-        self.transcript_index.clear();
         self.context_generation += 1;
         self.arena.reset();
     }
 
     pub fn truncate_active_messages(&mut self, count: usize) {
         let keep = self.messages.len().saturating_sub(count);
-        self.messages.truncate(keep);
+        if keep == 0 {
+            self.messages.clear();
+            self.transcript.clear();
+        } else {
+            self.messages.truncate(keep);
+            let t_keep = self.transcript.len().saturating_sub(count);
+            self.transcript.truncate(t_keep);
+        }
         self.rebuild_arena();
     }
 
@@ -379,7 +432,8 @@ impl SessionStore {
             }
             let msg: SessionMessage = serde_json::from_str(trimmed)
                 .map_err(|e| format!("Invalid session JSONL syntax at line {}: {e}", idx + 1))?;
-            required_bytes += (msg.content.len() + 3) & !3;
+            required_bytes =
+                required_bytes.saturating_add(msg.content.len().saturating_add(3) & !3);
             parsed.push(msg);
         }
         if required_bytes > self.arena.capacity_bytes() {
@@ -390,7 +444,11 @@ impl SessionStore {
         }
         self.messages = parsed.clone();
         self.transcript = parsed;
-        self.rebuild_transcript_index();
+        self.turn_count = self
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .count() as u64;
         self.context_generation += 1;
         self.rebuild_arena();
         Ok(())
@@ -436,9 +494,8 @@ impl SessionStore {
         self.turn_count = snapshot.frame_index;
         self.messages = snapshot.messages.clone();
         self.transcript = snapshot.transcript.clone();
-        self.rebuild_transcript_index();
         self.context_generation += 1;
-        let _ = self.arena.set_offset(snapshot.slab_snapshot.offset_words);
+        self.rebuild_arena();
         vfs.clear();
         for file in &snapshot.staged_files {
             if file.is_deleted {
@@ -448,14 +505,6 @@ impl SessionStore {
             }
         }
         memory.restore_memories(snapshot.memories.clone());
-    }
-
-    fn rebuild_transcript_index(&mut self) {
-        self.transcript_index.clear();
-        for msg in &self.transcript {
-            self.transcript_index
-                .insert(SessionCompactor::reference_for(msg), msg.clone());
-        }
     }
 
     fn rebuild_arena(&mut self) {

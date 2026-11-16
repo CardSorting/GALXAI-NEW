@@ -27,6 +27,7 @@ use crate::infrastructure::search_tools::resolve_workspace_path;
 use crate::infrastructure::shell_runner::execute_shell_command_sandboxed;
 use crate::infrastructure::transaction_journal::TransactionJournal;
 use crate::infrastructure::vfs_store::SkillsIngestor;
+use crate::plumbing::hash_and_math::lock_unpoison;
 use crate::plumbing::secret_redactor::SafetyPolicy;
 use crate::plumbing::text_tokens::canonical_tool_name;
 use crate::plumbing::vision_and_dom::{
@@ -63,6 +64,7 @@ pub struct ToolRegistry {
     pub constitution: Mutex<Option<RepoConstitution>>,
     pub approval_gate: Mutex<Option<ApprovalGateCallback>>,
     pub turn_approvals: Mutex<Vec<String>>,
+    pub forbid_swarm: std::sync::atomic::AtomicBool,
     pub max_concurrency: usize,
 }
 
@@ -107,6 +109,7 @@ impl ToolRegistry {
             constitution: Mutex::new(None),
             approval_gate: Mutex::new(None),
             turn_approvals: Mutex::new(Vec::new()),
+            forbid_swarm: std::sync::atomic::AtomicBool::new(false),
             max_concurrency: 8,
         };
         for spec in builtin_tool_specs() {
@@ -144,6 +147,20 @@ impl ToolRegistry {
 
     /// Selects relevant OpenAI tool schemas with bounded 8-slot LRU deferred unlocking and structural `engage_swarm` exclusion for specialists.
     pub fn select_tool_schemas_for(&self, prompt: &str, forbid_swarm: bool) -> Vec<Value> {
+        self.select_or_peek_tool_schemas(prompt, forbid_swarm, true)
+    }
+
+    /// Read-only preview of tool schemas for `/context` & HUD inspection without mutating LRU state.
+    pub fn peek_tool_schemas_for(&self, prompt: &str, forbid_swarm: bool) -> Vec<Value> {
+        self.select_or_peek_tool_schemas(prompt, forbid_swarm, false)
+    }
+
+    fn select_or_peek_tool_schemas(
+        &self,
+        prompt: &str,
+        forbid_swarm: bool,
+        mutate_lru: bool,
+    ) -> Vec<Value> {
         let lower = prompt.trim().to_lowercase();
         if lower.is_empty() {
             return self
@@ -224,15 +241,19 @@ impl ToolRegistry {
                 to_unlock.push(spec.name);
             }
         }
-        for name in to_unlock {
-            self.touch_unlocked_lru(name);
+        if mutate_lru {
+            for name in &to_unlock {
+                self.touch_unlocked_lru(name);
+            }
         }
-        let unlocked = self.unlocked_tools.lock().unwrap();
+        let unlocked = lock_unpoison(&self.unlocked_tools);
         self.list_specs()
             .into_iter()
             .filter(|spec| {
                 (!forbid_swarm || spec.name != "engage_swarm")
-                    && (spec.is_core || unlocked.contains(spec.name))
+                    && (spec.is_core
+                        || unlocked.contains(spec.name)
+                        || (!mutate_lru && to_unlock.contains(&spec.name)))
             })
             .map(|s| s.to_openai_tool())
             .collect()
@@ -246,20 +267,24 @@ impl ToolRegistry {
         }
     }
 
+    pub fn clear_turn_approval_gate(&self) {
+        *lock_unpoison(&self.approval_gate) = None;
+    }
+
     pub fn configure_turn_security(
         &self,
         posture: Option<ExecutionPosture>,
         constitution: Option<RepoConstitution>,
         approval_gate: Option<ApprovalGateCallback>,
     ) {
-        *self.active_posture.lock().unwrap() = posture;
-        *self.constitution.lock().unwrap() = constitution;
-        *self.approval_gate.lock().unwrap() = approval_gate;
-        self.turn_approvals.lock().unwrap().clear();
+        *lock_unpoison(&self.active_posture) = posture;
+        *lock_unpoison(&self.constitution) = constitution;
+        *lock_unpoison(&self.approval_gate) = approval_gate;
+        lock_unpoison(&self.turn_approvals).clear();
     }
 
     pub fn effective_posture_for(&self, authority: ExecutionAuthorityLevel) -> ExecutionPosture {
-        if let Some(p) = *self.active_posture.lock().unwrap() {
+        if let Some(p) = *lock_unpoison(&self.active_posture) {
             return p;
         }
         match authority {
@@ -303,19 +328,80 @@ impl ToolRegistry {
         }
     }
 
-    pub fn extract_target_resources(&self, call: &ScheduledToolCall, cwd: &Path) -> Vec<PathBuf> {
+    pub fn extract_target_resources_from_map(
+        &self,
+        canonical: &str,
+        obj: &serde_json::Map<String, Value>,
+        cwd: &Path,
+    ) -> Vec<PathBuf> {
         let mut paths = Vec::new();
-        let Some(obj) = call.args.as_object() else {
-            return paths;
-        };
-        for key in ["path", "filePath", "file_path", "source", "target", "cwd"] {
+        for key in [
+            "path",
+            "filePath",
+            "file_path",
+            "source",
+            "sourcePath",
+            "source_path",
+            "src",
+            "target",
+            "target_file",
+            "target_path",
+            "cwd",
+            "file",
+            "targetFile",
+            "targetPath",
+            "filename",
+            "from",
+            "to",
+            "dest",
+            "destination",
+            "inputPath",
+            "outputPath",
+            "directory",
+            "dir",
+            "subpath",
+        ] {
             if let Some(Value::String(s)) = obj.get(key) {
                 if !s.trim().is_empty() && !s.contains('\n') {
-                    paths.push(resolve_workspace_path(cwd, s));
+                    let p = crate::core::tool_governor::normalize_tracker_key(
+                        &resolve_workspace_path(cwd, s),
+                    );
+                    if !paths.contains(&p) {
+                        paths.push(p);
+                    }
+                }
+            }
+        }
+        if canonical == "apply_unified_diff" {
+            if let Some(diff_txt) = obj
+                .get("diff")
+                .or_else(|| obj.get("patch"))
+                .and_then(Value::as_str)
+            {
+                for op in crate::plumbing::fuzzy_patch::DeterministicPatchEngine::parse(diff_txt) {
+                    let p = crate::core::tool_governor::normalize_tracker_key(
+                        &resolve_workspace_path(cwd, &op.file_path),
+                    );
+                    if !paths.contains(&p) {
+                        paths.push(p);
+                    }
                 }
             }
         }
         paths
+    }
+
+    pub fn extract_target_resources(&self, call: &ScheduledToolCall, cwd: &Path) -> Vec<PathBuf> {
+        let canonical = canonical_tool_name(&call.name);
+        if let Some(obj) = call.args.as_object() {
+            return self.extract_target_resources_from_map(canonical, obj, cwd);
+        }
+        if let Some(s) = call.args.as_str() {
+            if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(s) {
+                return self.extract_target_resources_from_map(canonical, &obj, cwd);
+            }
+        }
+        Vec::new()
     }
 
     pub fn partition_waves(
@@ -333,6 +419,12 @@ impl ToolRegistry {
         let (mut waves, mut current_wave, mut current_resources, mut current_has_mutations) =
             (Vec::new(), Vec::new(), HashSet::new(), false);
 
+        let overlaps = |cur: &HashSet<PathBuf>, res: &[PathBuf]| {
+            res.iter().any(|r| {
+                cur.iter()
+                    .any(|cr| r == cr || r.starts_with(cr) || cr.starts_with(r))
+            })
+        };
         for call in calls {
             let canonical = canonical_tool_name(&call.name);
             let is_mutating = self
@@ -351,7 +443,7 @@ impl ToolRegistry {
 
             if !is_mutating {
                 let conflict = current_has_mutations
-                    && resources.iter().any(|r| current_resources.contains(r));
+                    && (resources.is_empty() || overlaps(&current_resources, &resources));
                 if conflict || current_wave.len() >= self.max_concurrency {
                     if !current_wave.is_empty() {
                         waves.push(std::mem::take(&mut current_wave));
@@ -366,9 +458,9 @@ impl ToolRegistry {
                     waves.push(std::mem::take(&mut current_wave));
                     current_resources.clear();
                 }
-                let conflict =
-                    resources.is_empty() || resources.iter().any(|r| current_resources.contains(r));
-                if is_global || conflict || current_wave.len() >= self.max_concurrency {
+                let isolate = is_global || resources.is_empty();
+                let conflict = isolate || overlaps(&current_resources, &resources);
+                if conflict || current_wave.len() >= self.max_concurrency {
                     if !current_wave.is_empty() {
                         waves.push(std::mem::take(&mut current_wave));
                         current_resources.clear();
@@ -377,7 +469,7 @@ impl ToolRegistry {
                 current_resources.extend(resources);
                 current_wave.push(call.clone());
                 current_has_mutations = true;
-                if is_global {
+                if isolate {
                     waves.push(std::mem::take(&mut current_wave));
                     current_resources.clear();
                     current_has_mutations = false;
@@ -399,9 +491,21 @@ impl ToolRegistry {
     ) -> Vec<ToolExecutionRecord> {
         let waves = self.partition_waves(calls, cwd);
         let mut results = Vec::with_capacity(calls.len());
+        let mut cancelled = false;
         for wave in waves {
-            if cancel_token.map(|t| t.is_cancelled()).unwrap_or(false) {
-                break;
+            if cancelled || cancel_token.map(|t| t.is_cancelled()).unwrap_or(false) {
+                cancelled = true;
+                let now = Instant::now();
+                for call in &wave {
+                    results.push(Self::failed_record(
+                        call,
+                        call.args.clone(),
+                        "Tool execution cancelled by user before dispatch".to_string(),
+                        None,
+                        now,
+                    ));
+                }
+                continue;
             }
             if wave.len() == 1 {
                 results.push(
@@ -459,8 +563,8 @@ impl ToolRegistry {
         let posture = self.effective_posture_for(authority);
         if canonical != "execute_tools" {
             let eval = {
-                let law = self.constitution.lock().unwrap().clone();
-                let allowed = self.session_allowlist.lock().unwrap().clone();
+                let law = lock_unpoison(&self.constitution).clone();
+                let allowed = lock_unpoison(&self.session_allowlist).clone();
                 evaluate_tool_posture(
                     posture,
                     canonical,
@@ -481,7 +585,7 @@ impl ToolRegistry {
                     );
                 }
                 AuthorizationVerdict::AskUser => {
-                    let gate = self.approval_gate.lock().unwrap().clone();
+                    let gate = lock_unpoison(&self.approval_gate).clone();
                     let choice = if let Some(cb) = gate {
                         cb(canonical, &eval.reason, &eval.session_rule_key)
                     } else {
@@ -489,17 +593,15 @@ impl ToolRegistry {
                     };
                     match choice {
                         UserApprovalChoice::AllowOnce => {
-                            self.turn_approvals
-                                .lock()
-                                .unwrap()
+                            lock_unpoison(&self.turn_approvals)
                                 .push(format!("{canonical}: allow_once ({})", eval.layer));
                         }
                         UserApprovalChoice::AllowSession => {
-                            let mut allow = self.session_allowlist.lock().unwrap();
+                            let mut allow = lock_unpoison(&self.session_allowlist);
                             if !allow.contains(&eval.session_rule_key) {
                                 allow.push(eval.session_rule_key.clone());
                             }
-                            self.turn_approvals.lock().unwrap().push(format!(
+                            lock_unpoison(&self.turn_approvals).push(format!(
                                 "{canonical}: allow_session ({})",
                                 eval.session_rule_key
                             ));
@@ -525,15 +627,42 @@ impl ToolRegistry {
         }
 
         // Read-Before-Write & External Staleness Guard (`FileReadTracker`)
-        if let Some(p_str) = prepared_args.get("path").and_then(Value::as_str) {
+        if let Some(p_str) = prepared_args
+            .get("path")
+            .or_else(|| prepared_args.get("source"))
+            .and_then(Value::as_str)
+        {
             let resolved = resolve_workspace_path(cwd, p_str);
-            if let Err(stale_err) = self
-                .read_tracker
-                .lock()
-                .unwrap()
+            if let Err(stale_err) = lock_unpoison(&self.read_tracker)
                 .verify_before_mutation(canonical, &resolved, posture)
             {
                 return Self::failed_record(call, prepared_val, stale_err, None, started);
+            }
+        }
+        if canonical == "move_file" {
+            if let Some(dst_str) = prepared_args.get("target").and_then(Value::as_str) {
+                let resolved = resolve_workspace_path(cwd, dst_str);
+                if let Err(stale_err) = lock_unpoison(&self.read_tracker)
+                    .verify_before_mutation(canonical, &resolved, posture)
+                {
+                    return Self::failed_record(call, prepared_val, stale_err, None, started);
+                }
+            }
+        }
+        if canonical == "apply_unified_diff" {
+            if let Some(diff_text) = prepared_args
+                .get("diff")
+                .or_else(|| prepared_args.get("patch"))
+                .and_then(Value::as_str)
+            {
+                for op in crate::plumbing::fuzzy_patch::DeterministicPatchEngine::parse(diff_text) {
+                    let resolved = resolve_workspace_path(cwd, &op.file_path);
+                    if let Err(stale_err) = lock_unpoison(&self.read_tracker)
+                        .verify_before_mutation(canonical, &resolved, posture)
+                    {
+                        return Self::failed_record(call, prepared_val, stale_err, None, started);
+                    }
+                }
             }
         }
 
@@ -549,28 +678,34 @@ impl ToolRegistry {
             let key = ToolExecutionCache::compute_key(canonical, &prepared_args, cwd);
             if let Ok(mut c) = self.cache.lock() {
                 if let Some(cached_val) = c.lookup(&key) {
-                    if canonical == "view_file" {
-                        if let Some(p_str) = prepared_args.get("path").and_then(Value::as_str) {
-                            let full = prepared_args.get("startLine").is_none()
-                                && prepared_args.get("endLine").is_none()
-                                && prepared_args.get("contentOffset").is_none();
-                            self.read_tracker
-                                .lock()
-                                .unwrap()
-                                .record_disk_file(&resolve_workspace_path(cwd, p_str), full);
-                        }
+                    let disk_stale = canonical == "view_file"
+                        && prepared_args
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .is_some_and(|p_str| {
+                                let resolved = crate::core::tool_governor::normalize_tracker_key(
+                                    &resolve_workspace_path(cwd, p_str),
+                                );
+                                if !lock_unpoison(&self.read_tracker).is_disk_fresh(&resolved) {
+                                    c.invalidate_paths(&[resolved]);
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                    if !disk_stale {
+                        return ToolExecutionRecord {
+                            name: call.name.clone(),
+                            call_id: Some(call.id.clone()),
+                            args: Some(prepared_val),
+                            output: cached_val,
+                            success: true,
+                            denied: None,
+                            output_limited: None,
+                            error: None,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                        };
                     }
-                    return ToolExecutionRecord {
-                        name: call.name.clone(),
-                        call_id: Some(call.id.clone()),
-                        args: Some(prepared_val),
-                        output: cached_val,
-                        success: true,
-                        denied: None,
-                        output_limited: None,
-                        error: None,
-                        duration_ms: started.elapsed().as_millis() as u64,
-                    };
                 }
             }
             Some(key)
@@ -578,7 +713,8 @@ impl ToolRegistry {
             None
         };
 
-        let target_resources = self.extract_target_resources(call, cwd);
+        let target_resources =
+            self.extract_target_resources_from_map(canonical, &prepared_args, cwd);
 
         match self
             .dispatch_builtin(
@@ -597,10 +733,21 @@ impl ToolRegistry {
                         c.invalidate_paths(&target_resources);
                     }
                     if !denied {
-                        let mut rt = self.read_tracker.lock().unwrap();
+                        let mut rt = lock_unpoison(&self.read_tracker);
                         if canonical == "delete_file" {
                             for p in &target_resources {
                                 rt.remove_path(p);
+                            }
+                        } else if canonical == "move_file" {
+                            if let Some(src_str) =
+                                prepared_args.get("source").and_then(Value::as_str)
+                            {
+                                rt.remove_path(&resolve_workspace_path(cwd, src_str));
+                            }
+                            if let Some(dst_str) =
+                                prepared_args.get("target").and_then(Value::as_str)
+                            {
+                                rt.record_disk_file(&resolve_workspace_path(cwd, dst_str), true);
                             }
                         } else if matches!(
                             canonical,
@@ -608,9 +755,14 @@ impl ToolRegistry {
                                 | "replace_file_content"
                                 | "multi_replace_file_content"
                                 | "edit_file_anchored"
+                                | "apply_unified_diff"
                         ) {
                             for p in &target_resources {
-                                rt.record_disk_file(p, true);
+                                if p.exists() {
+                                    rt.record_disk_file(p, true);
+                                } else {
+                                    rt.remove_path(p);
+                                }
                             }
                         }
                     }
@@ -620,7 +772,7 @@ impl ToolRegistry {
                             && prepared_args.get("endLine").is_none()
                             && prepared_args.get("contentOffset").is_none();
                         for p in &target_resources {
-                            self.read_tracker.lock().unwrap().record_disk_file(p, full);
+                            lock_unpoison(&self.read_tracker).record_disk_file(p, full);
                         }
                     }
                     if let Some(key) = cache_key {
@@ -629,12 +781,14 @@ impl ToolRegistry {
                         }
                     }
                 }
+                let tool_ok =
+                    !denied && val.get("success").and_then(Value::as_bool).unwrap_or(true);
                 ToolExecutionRecord {
                     name: call.name.clone(),
                     call_id: Some(call.id.clone()),
                     args: Some(prepared_val),
                     output: val,
-                    success: !denied,
+                    success: tool_ok,
                     denied: if denied { Some(true) } else { None },
                     output_limited: None,
                     error: if denied {
@@ -682,7 +836,8 @@ impl ToolRegistry {
             "tool_search" => {
                 let query = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(4) as usize;
-                Ok((self.search_and_unlock_tools(query, limit, false), false))
+                let forbid = self.forbid_swarm.load(std::sync::atomic::Ordering::Relaxed);
+                Ok((self.search_and_unlock_tools(query, limit, forbid), false))
             }
             "execute_tools" => {
                 let calls = args.get("calls").ok_or("Missing 'calls' array")?;
@@ -715,6 +870,15 @@ impl ToolRegistry {
                     .and_then(|v| v.as_str())
                     .map(|s| resolve_workspace_path(cwd, s))
                     .unwrap_or_else(|| cwd.to_path_buf());
+                let (Ok(cr), Ok(cc)) = (cwd.canonicalize(), cmd_cwd.canonicalize()) else {
+                    return Err(format!("Invalid cwd '{}'", cmd_cwd.display()));
+                };
+                if !cc.starts_with(&cr) {
+                    return Err(format!(
+                        "Command cwd '{}' escapes workspace root",
+                        cmd_cwd.display()
+                    ));
+                }
                 let timeout_ms = args
                     .get("timeoutMs")
                     .and_then(|v| v.as_u64())
@@ -761,17 +925,19 @@ impl ToolRegistry {
                     .get("value")
                     .and_then(|v| v.as_str())
                     .ok_or("Missing 'value'")?;
-                let threats = SafetyPolicy::scan_for_threats(value, "all");
+                let category = args
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("fact");
+                let mut threats = SafetyPolicy::scan_for_threats(value, "all");
+                threats.extend(SafetyPolicy::scan_for_threats(key, "all"));
+                threats.extend(SafetyPolicy::scan_for_threats(category, "all"));
                 if !threats.is_empty() {
                     return Err(format!(
                         "Blocked memory write containing security threats: {:?}",
                         threats
                     ));
                 }
-                let category = args
-                    .get("category")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("fact");
                 let mut mem = self
                     .memory_store
                     .lock()

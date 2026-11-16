@@ -74,7 +74,14 @@ impl SpatialPoint {
     }
 
     pub fn to_i32(&self) -> [i32; 2] {
-        [self.x.round() as i32, self.y.round() as i32]
+        let clamp = |v: f64| {
+            if v.is_finite() {
+                v.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
+            } else {
+                0
+            }
+        };
+        [clamp(self.x), clamp(self.y)]
     }
 
     pub fn from_i32(pt: [i32; 2]) -> Self {
@@ -141,10 +148,19 @@ impl SpatialRect {
     }
 
     pub fn area(&self) -> f64 {
-        if self.width <= 0.0 || self.height <= 0.0 {
+        if !self.width.is_finite()
+            || !self.height.is_finite()
+            || self.width <= 0.0
+            || self.height <= 0.0
+        {
             0.0
         } else {
-            self.width * self.height
+            let a = self.width * self.height;
+            if a.is_finite() {
+                a
+            } else {
+                0.0
+            }
         }
     }
 
@@ -174,14 +190,18 @@ impl SpatialRect {
     /// Computes a safe interactive point inside the rectangle by insetting margins.
     /// `inset_ratio` is clamped to [0.0, 0.45] to guarantee the safe point stays well within bounds.
     pub fn safe_center(&self, inset_ratio: f64) -> SpatialPoint {
-        let ratio = inset_ratio.clamp(0.0, 0.45);
+        let ratio = if inset_ratio.is_finite() {
+            inset_ratio.clamp(0.0, 0.45)
+        } else {
+            0.0
+        };
         let inset_w = self.width * ratio;
         let inset_h = self.height * ratio;
         let safe_rect = SpatialRect {
             x: self.x + inset_w,
             y: self.y + inset_h,
-            width: (self.width - inset_w * 2.0).max(1.0),
-            height: (self.height - inset_h * 2.0).max(1.0),
+            width: (self.width - inset_w * 2.0).max(0.0),
+            height: (self.height - inset_h * 2.0).max(0.0),
         };
         safe_rect.center()
     }
@@ -242,7 +262,7 @@ impl SpatialRect {
     /// Computes what fraction of `self` is covered by `occluder` in range [0.0, 1.0].
     pub fn occlusion_ratio(&self, occluder: &SpatialRect) -> f64 {
         let self_area = self.area();
-        if self_area <= 0.0 {
+        if !self_area.is_finite() || self_area <= 0.0 {
             return 1.0;
         }
         let inter_area = self.intersection(occluder).map(|r| r.area()).unwrap_or(0.0);
@@ -268,10 +288,18 @@ impl SpatialRect {
     }
 
     pub fn clamp_to_bounds(&self, bounds: &SpatialRect) -> SpatialRect {
-        let cx1 = self.min_x().clamp(bounds.min_x(), bounds.max_x());
-        let cy1 = self.min_y().clamp(bounds.min_y(), bounds.max_y());
-        let cx2 = self.max_x().clamp(bounds.min_x(), bounds.max_x());
-        let cy2 = self.max_y().clamp(bounds.min_y(), bounds.max_y());
+        if !self.is_valid() || !bounds.is_valid() {
+            return SpatialRect::zero();
+        }
+        let (bx1, bx2) = (bounds.min_x(), bounds.max_x());
+        let (by1, by2) = (bounds.min_y(), bounds.max_y());
+        if !bx2.is_finite() || !by2.is_finite() || bx1 > bx2 || by1 > by2 {
+            return SpatialRect::zero();
+        }
+        let cx1 = self.min_x().clamp(bx1, bx2);
+        let cy1 = self.min_y().clamp(by1, by2);
+        let cx2 = self.max_x().clamp(bx1, bx2);
+        let cy2 = self.max_y().clamp(by1, by2);
         SpatialRect {
             x: cx1,
             y: cy1,
@@ -334,12 +362,20 @@ impl ViewportTransform {
     }
 
     pub fn with_dpr(mut self, dpr: f64) -> Self {
-        self.dpr = if dpr <= 0.0 { 1.0 } else { dpr };
+        self.dpr = if !dpr.is_finite() || dpr <= 0.0 {
+            1.0
+        } else {
+            dpr
+        };
         self
     }
 
     pub fn with_scale(mut self, scale: f64) -> Self {
-        self.scale = if scale <= 0.0 { 1.0 } else { scale };
+        self.scale = if !scale.is_finite() || scale <= 0.0 {
+            1.0
+        } else {
+            scale
+        };
         self
     }
 
@@ -451,9 +487,9 @@ pub fn normalize_coordinate_value(
 
     match parsed {
         Some(f) if f.is_finite() => {
-            if f > 0.0 && f <= 1.0 {
+            if !is_norm_1000 && f > 0.0 && f <= 1.0 {
                 f * dimension
-            } else if is_norm_1000 && f > 1.0 && f <= 1000.0 && dimension > 1000.0 {
+            } else if is_norm_1000 && f > 0.0 && f <= 1000.0 {
                 (f * dimension) / 1000.0
             } else {
                 f

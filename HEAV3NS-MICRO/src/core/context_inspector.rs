@@ -10,6 +10,7 @@ use crate::domain::pricing_and_taxonomy::{
 };
 use crate::domain::prompt_spec::{ModelPromptFamily, PromptProfile, SystemPromptSpec};
 use crate::domain::types::messages::{estimate_messages_tokens, Role, SessionMessage};
+use crate::domain::types::posture_types::ExecutionPosture;
 use crate::domain::types::provider_registry::{
     infer_wire_dialect_from_endpoint, lookup_provider_descriptor,
     resolve_model_aware_wire_and_model, retired_provider_remediation, suggest_provider_slug,
@@ -73,11 +74,21 @@ impl AgentEngine {
             self.tools()
                 .skill_catalog
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .active_soul
                 .clone(),
         );
-        let spec = SystemPromptSpec::for_turn(&cfg, ExecutionAuthorityLevel::Autonomous, soul);
+        let authority = if matches!(
+            posture,
+            ExecutionPosture::AutoReview | ExecutionPosture::FullAccess
+        ) {
+            ExecutionAuthorityLevel::Autonomous
+        } else if matches!(posture, ExecutionPosture::Plan) {
+            ExecutionAuthorityLevel::Strict
+        } else {
+            ExecutionAuthorityLevel::Interactive
+        };
+        let spec = SystemPromptSpec::for_turn(&cfg, authority, soul);
         let facts = WorkspacePromptProbe::probe_cached(self.workspace_root());
         let skills = discover_skills_cached(self.workspace_root());
 
@@ -86,7 +97,7 @@ impl AgentEngine {
         let full_system = self
             .pinned_system_prompt
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
             .unwrap_or_else(|| spec.render(&cfg, self.workspace_root(), &facts, &skills));
         let static_prefix_tokens = estimate_text_tokens(&static_prefix);
@@ -100,7 +111,7 @@ impl AgentEngine {
         };
         let active_schemas = self
             .tools()
-            .select_tool_schemas_for(probe, self.forbids_swarm_delegation());
+            .peek_tool_schemas_for(probe, self.forbids_swarm_delegation());
         let full_schemas = self.tools().openai_tool_schemas();
         let tool_schema_tokens =
             estimate_text_tokens(&Value::Array(active_schemas.clone()).to_string());
@@ -108,11 +119,19 @@ impl AgentEngine {
             estimate_text_tokens(&Value::Array(full_schemas.clone()).to_string());
 
         let unlocked_set: Vec<String> = {
-            let guard = self.tools().unlocked_lru.lock().unwrap();
+            let guard = self
+                .tools()
+                .unlocked_lru
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             guard.iter().map(|s| (*s).to_string()).collect()
         };
         let evicted_set: Vec<String> = {
-            let guard = self.tools().evicted_tools.lock().unwrap();
+            let guard = self
+                .tools()
+                .evicted_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             guard.iter().map(|s| (*s).to_string()).collect()
         };
         let mut deferred = Vec::new();
@@ -123,7 +142,7 @@ impl AgentEngine {
         }
 
         let (memory_entries, memory_tokens) = {
-            let mem = self.memory().lock().unwrap();
+            let mem = self.memory().lock().unwrap_or_else(|e| e.into_inner());
             let count = mem.list_memories().len();
             let toks = mem
                 .format_memory_envelope()
@@ -133,7 +152,7 @@ impl AgentEngine {
         };
 
         let (history_messages, rolling_summaries, history_tokens) = {
-            let sess = self.session().lock().unwrap();
+            let sess = self.session().lock().unwrap_or_else(|e| e.into_inner());
             let non_sys: Vec<_> = sess
                 .messages()
                 .iter()
@@ -166,7 +185,11 @@ impl AgentEngine {
         let model_family = ModelPromptFamily::classify(&cfg).as_str().to_string();
         let fp = PrefixFingerprint::from_wire_prefix(&full_system, &active_schemas);
         let cache_prefix_hash = fp.combined_hash;
-        let prefix_pin_status = self.last_prefix_status.lock().unwrap().clone();
+        let prefix_pin_status = self
+            .last_prefix_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let sample_usage = ProviderTokenUsage {
             prompt_tokens: used_input_tokens,
             completion_tokens: 0,
@@ -230,30 +253,48 @@ impl AgentEngine {
             self.tools()
                 .skill_catalog
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .active_soul
                 .clone(),
         );
-        let spec = SystemPromptSpec::for_turn(&cfg, ExecutionAuthorityLevel::Autonomous, soul);
+        let authority = if matches!(
+            posture,
+            ExecutionPosture::AutoReview | ExecutionPosture::FullAccess
+        ) {
+            ExecutionAuthorityLevel::Autonomous
+        } else if matches!(posture, ExecutionPosture::Plan) {
+            ExecutionAuthorityLevel::Strict
+        } else {
+            ExecutionAuthorityLevel::Interactive
+        };
+        let spec = SystemPromptSpec::for_turn(&cfg, authority, soul);
 
         // Read-only tool schema projection (does not mutate unlocked_lru)
-        let unlocked = self.tools().unlocked_tools.lock().unwrap().clone();
-        let tools_wire: Vec<Value> = self
+        let probe = if sample_prompt.trim().is_empty() {
+            "inspect workspace"
+        } else {
+            sample_prompt
+        };
+        let tools_wire = self
             .tools()
-            .list_specs()
-            .into_iter()
-            .filter(|s| {
-                (!self.forbids_swarm_delegation() || s.name != "engage_swarm")
-                    && (s.is_core || unlocked.contains(s.name))
-            })
-            .map(|s| s.to_openai_tool())
-            .collect();
+            .peek_tool_schemas_for(probe, self.forbids_swarm_delegation());
         let tool_toks = estimate_text_tokens(&Value::Array(tools_wire.clone()).to_string());
-        let pinned = self.pinned_system_prompt.lock().unwrap().clone();
+        let pinned = self
+            .pinned_system_prompt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
 
-        let mut msgs = {
-            let sess = self.session().lock().unwrap();
-            let mem = self.memory().lock().unwrap();
+        let msgs = {
+            let mut sess = self
+                .session()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if !sample_prompt.trim().is_empty() {
+                sess.add_message(SessionMessage::new(Role::User, sample_prompt.trim()));
+            }
+            let mem = self.memory().lock().unwrap_or_else(|e| e.into_inner());
             let (m, _) = PromptComposer::compose_with_posture(
                 &cfg,
                 self.workspace_root(),
@@ -266,9 +307,6 @@ impl AgentEngine {
             );
             m
         };
-        if !sample_prompt.trim().is_empty() {
-            msgs.push(SessionMessage::new(Role::User, sample_prompt.trim()));
-        }
 
         let base_wire = lookup_provider_descriptor(&cfg.provider)
             .map(|d| d.wire_dialect)
@@ -284,7 +322,11 @@ impl AgentEngine {
             .as_deref()
             .and_then(WireDialect::parse_override)
             .unwrap_or(model_wire);
-        let status = self.last_prefix_status.lock().unwrap().clone();
+        let status = self
+            .last_prefix_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         RequestManifest::build(
             &wire_model,
             posture,
@@ -413,7 +455,7 @@ impl AgentEngine {
             self.tools()
                 .skill_catalog
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .active_soul
                 .clone(),
         );
@@ -462,7 +504,12 @@ impl AgentEngine {
 
     pub fn render_tools_status(&self) -> String {
         let specs = builtin_tool_specs();
-        let unlocked = self.tools().unlocked_tools.lock().unwrap().clone();
+        let unlocked = self
+            .tools()
+            .unlocked_tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let snap = self.inspect_context_snapshot("");
         let mut lines = vec![format!(
             "Registered Built-in Tools ({} available · {} active [{}t] / {}t full):",
@@ -505,11 +552,13 @@ impl AgentEngine {
                 cfg.provider, sample.selected_model
             )
         } else if let Some((prov_part, model_part)) = trimmed.split_once(':') {
-            if let Some(retired_msg) = retired_provider_remediation(prov_part) {
+            let prov = prov_part.trim();
+            let model = model_part.trim();
+            if let Some(retired_msg) = retired_provider_remediation(prov) {
                 return retired_msg.to_string();
             }
-            if lookup_provider_descriptor(prov_part).is_some() && !model_part.trim().is_empty() {
-                self.switch_http_provider(prov_part.trim(), model_part.trim(), None, None);
+            if lookup_provider_descriptor(prov).is_some() && !model.is_empty() {
+                self.switch_http_provider(prov, model, None, None);
                 let cfg = self.config_snapshot();
                 return format!(
                     "Switched active provider & model to: {} / {} (endpoint: {}, KV-prefix repin declared)",
@@ -624,8 +673,8 @@ impl AgentEngine {
             return lines.join("\n");
         }
         if let Some(rest) = trimmed
-            .strip_prefix("fallback")
-            .or_else(|| trimmed.strip_prefix("fallbacks"))
+            .strip_prefix("fallbacks")
+            .or_else(|| trimmed.strip_prefix("fallback"))
         {
             let arg_fb = rest.trim();
             if arg_fb.is_empty() {

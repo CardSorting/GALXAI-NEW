@@ -10,7 +10,7 @@ use crate::domain::types::runtime::{
     AgentConfig, CancellationToken, EngineTickInput, EngineTickOutcome, ExecutionAuthorityLevel,
     ExecutionPosture, UserApprovalChoice,
 };
-use crate::plumbing::hash_and_math::now_ms;
+use crate::plumbing::hash_and_math::{lock_unpoison, now_ms};
 use crate::ui::cli_presenter::Heav3nsUserConfig;
 pub use crate::ui::provider_rpc::{
     build_sovereign_model_catalog, build_sovereign_model_catalog_with_recent,
@@ -19,7 +19,6 @@ pub use crate::ui::provider_rpc::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -27,7 +26,7 @@ use std::time::{Duration, Instant};
 
 /// Shared multiplexed state across the async JSON-RPC stdin reader and background turn tasks.
 pub struct WorkerSharedState {
-    pub active_cancel: Option<CancellationToken>,
+    pub active_cancels: BTreeMap<String, CancellationToken>,
     pub session_runs: Vec<Value>,
     pub current_conversation: String,
     pub conversations: Vec<Value>,
@@ -49,7 +48,7 @@ pub struct WorkerSharedState {
 impl WorkerSharedState {
     pub fn with_initial_model(initial_model: String) -> Self {
         Self {
-            active_cancel: None,
+            active_cancels: BTreeMap::new(),
             session_runs: Vec::new(),
             current_conversation: "default-conv".to_string(),
             conversations: vec![json!({ "id": "default-conv", "title": "Main Session" })],
@@ -115,10 +114,153 @@ impl WorkerSharedState {
 }
 
 pub fn emit_jsonl_line(stdout_lock: &Arc<Mutex<io::Stdout>>, payload: &Value) {
-    if let Ok(mut out) = stdout_lock.lock() {
-        let _ = writeln!(out, "{payload}");
-        let _ = out.flush();
+    let mut out = lock_unpoison(stdout_lock);
+    let _ = writeln!(out, "{payload}");
+    let _ = out.flush();
+}
+
+/// Allocates `event_seq` while holding `stdout_lock` so concurrent JSONL events emit in monotonic `seq` order.
+pub fn emit_seq_event(
+    stdout_lock: &Arc<Mutex<io::Stdout>>,
+    event_seq: &AtomicI64,
+    mut event: Value,
+) {
+    let mut out = lock_unpoison(stdout_lock);
+    let seq = event_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    event["seq"] = json!(seq);
+    let _ = writeln!(out, "{event}");
+    let _ = out.flush();
+}
+
+/// Resolves a recorded worker run by exact `id` or by the 64-hex `state.inspect` digest (`sha256("<id>:<rev_idx>")`).
+pub fn resolve_worker_run<'a>(runs: &'a [Value], id_or_hash: &str) -> Option<&'a Value> {
+    if let Some(found) = runs
+        .iter()
+        .find(|r| r.get("id").and_then(|s| s.as_str()) == Some(id_or_hash))
+    {
+        return Some(found);
     }
+    if id_or_hash.len() == 64 && id_or_hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        for (idx, r) in runs.iter().rev().take(20).enumerate() {
+            let raw_id = r.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if sha256_hex_ui(&format!("{raw_id}:{idx}")) == id_or_hash {
+                return Some(r);
+            }
+        }
+    }
+    None
+}
+
+pub fn sha256_hex_ui(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(input.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Paginates UTF-8 text on char boundaries with SHA-256 revision stamping.
+pub fn paginate_text_response(text: &str, rev_prefix: &str, offset: usize, limit: usize) -> Value {
+    let total = text.len();
+    let mut safe_offset = offset.min(total);
+    while safe_offset > 0 && !text.is_char_boundary(safe_offset) {
+        safe_offset -= 1;
+    }
+    let mut end = safe_offset.saturating_add(limit).min(total);
+    while end > safe_offset && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == safe_offset && safe_offset < total {
+        end = safe_offset + 1;
+        while end < total && !text.is_char_boundary(end) {
+            end += 1;
+        }
+    }
+    let rev = format!("{rev_prefix}-{}", &sha256_hex_ui(text)[..12]);
+    json!({
+        "text": &text[safe_offset..end],
+        "binary": false,
+        "revision": rev,
+        "offset": safe_offset,
+        "nextOffset": end,
+        "size": total,
+        "more": end < total
+    })
+}
+
+pub async fn read_bounded_stdin_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    use tokio::io::AsyncBufReadExt;
+    let mut buf = Vec::new();
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return if buf.is_empty() {
+                Ok(None)
+            } else {
+                String::from_utf8(buf)
+                    .map(Some)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            };
+        }
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len().saturating_add(take) > max_bytes {
+                reader.consume(take);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("JSONL frame exceeds {max_bytes} byte cap"),
+                ));
+            }
+            buf.extend_from_slice(&chunk[..take]);
+            reader.consume(take);
+            return String::from_utf8(buf)
+                .map(Some)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e));
+        }
+        let n = chunk.len();
+        if buf.len().saturating_add(n) > max_bytes {
+            reader.consume(n);
+            while let Ok(more) = reader.fill_buf().await {
+                if more.is_empty() {
+                    break;
+                }
+                if let Some(p) = more.iter().position(|&b| b == b'\n') {
+                    reader.consume(p + 1);
+                    break;
+                }
+                let m = more.len();
+                reader.consume(m);
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("JSONL frame exceeds {max_bytes} byte cap"),
+            ));
+        }
+        buf.extend_from_slice(chunk);
+        reader.consume(n);
+    }
+}
+
+/// Builds a paginated `artifact.read` response from a recorded `run` output when `params["run"]` is present.
+pub fn build_artifact_run_response(runs: &[Value], params: &Value) -> Option<Value> {
+    let run_id = params.get("run").and_then(|v| v.as_str())?;
+    let text = resolve_worker_run(runs, run_id)
+        .and_then(|r| {
+            r.get("response")
+                .or_else(|| r.get("error"))
+                .or_else(|| r.get("text"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("");
+    let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let limit = (params
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(65536) as usize)
+        .clamp(1, 512 * 1024);
+    Some(paginate_text_response(text, "artifact", offset, limit))
 }
 
 /// Switches the active conversation thread while snapshotting and restoring per-thread `SessionStore` history.
@@ -132,13 +274,23 @@ pub fn switch_worker_conversation(
         return;
     }
     let cfg = engine.config_snapshot();
+    let keep_prev = state
+        .conversations
+        .iter()
+        .any(|c| c.get("id").and_then(Value::as_str) == Some(&prev_id));
     {
-        let mut sess = engine.session().lock().unwrap();
-        state
-            .conversation_messages
-            .insert(prev_id, sess.messages().to_vec());
+        let mut sess = lock_unpoison(&engine.session());
+        if keep_prev {
+            state
+                .conversation_messages
+                .insert(prev_id, sess.messages().to_vec());
+        }
         sess.clear();
-        if let Some(saved) = state.conversation_messages.get(next_id) {
+        if let Some(saved) = state
+            .conversation_messages
+            .get(next_id)
+            .filter(|m| !m.is_empty())
+        {
             for msg in saved {
                 sess.add_message(msg.clone());
             }
@@ -150,60 +302,180 @@ pub fn switch_worker_conversation(
 }
 
 /// Discovers runnable workspace targets (`Cargo.toml`, `Package.swift`, `package.json`) with both `title` and `name`.
-pub fn discover_project_targets(workspace_root: &Path) -> Value {
-    let mut targets = Vec::new();
-    if workspace_root.join("Cargo.toml").exists() {
-        targets.push(json!({
-            "id": "cargo-test",
-            "title": "Rust Test Suite (cargo test)",
-            "name": "cargo test",
-            "command": "cargo test",
-            "workingDirectory": "."
-        }));
-        targets.push(json!({
-            "id": "flight-suite",
-            "title": "Agent Flight Verification (--flight)",
-            "name": "cargo run -- --flight",
-            "command": "cargo run -- --flight",
-            "workingDirectory": "."
-        }));
+/// Handles `computer.*`, `browser.*`, `spatial.*`, `skills.*`, and `soul.status` RPCs.
+pub async fn handle_automation_rpc(
+    method: &str,
+    req_id: &str,
+    params: &Value,
+    engine: &AgentEngine,
+) -> Value {
+    match method {
+        "computer.action" | "computer.capture" | "computer.health" => {
+            let mut req = params.clone();
+            if method == "computer.capture" && req.get("action").is_none() {
+                req["action"] = json!("capture");
+            }
+            if method == "computer.health" && req.get("action").is_none() {
+                req["action"] = json!("audit_health");
+            }
+            if method == "computer.action" {
+                let call = crate::domain::types::tool_schedule::ScheduledToolCall {
+                    id: format!("req-{req_id}"),
+                    name: "computer_use".into(),
+                    args: req,
+                };
+                let res = engine
+                    .tools()
+                    .execute_single(
+                        &call,
+                        engine.workspace_root(),
+                        ExecutionAuthorityLevel::Autonomous,
+                        None,
+                    )
+                    .await;
+                if res.success {
+                    res.output
+                } else {
+                    json!({"error": res.error})
+                }
+            } else {
+                lock_unpoison(&engine.tools().display_state)
+                    .execute_action(&req)
+                    .unwrap_or_else(|e| json!({"error": e}))
+            }
+        }
+        "computer.observe" | "computer.interpret" | "computer.consult" | "computer.orchestrate" => {
+            let action = match method {
+                "computer.observe" => "observe",
+                "computer.interpret" => "interpret",
+                "computer.consult" => "consult_swarm",
+                _ => "orchestrate",
+            };
+            let mut req = params.clone();
+            req["action"] = json!(action);
+            let call = crate::domain::types::tool_schedule::ScheduledToolCall {
+                id: format!("req-{req_id}"),
+                name: "computer_use".into(),
+                args: req,
+            };
+            let res = engine
+                .tools()
+                .execute_single(
+                    &call,
+                    engine.workspace_root(),
+                    ExecutionAuthorityLevel::Autonomous,
+                    None,
+                )
+                .await;
+            if res.success {
+                res.output
+            } else {
+                json!({"error": res.error})
+            }
+        }
+        "computer.patterns" => {
+            let kstore = lock_unpoison(&engine.tools().computer_orchestrator.knowledge_store);
+            json!({ "patterns": kstore.list_patterns(), "procedures": kstore.list_procedures() })
+        }
+        "browser.action" | "browser.snapshot" | "browser.navigate" => {
+            let mut req = params.clone();
+            if method == "browser.snapshot" && req.get("action").is_none() {
+                req["action"] = json!("snapshot");
+            }
+            if method == "browser.navigate" && req.get("action").is_none() {
+                req["action"] = json!("navigate");
+            }
+            if method == "browser.snapshot" {
+                lock_unpoison(&engine.tools().display_state)
+                    .execute_browser_action(&req)
+                    .unwrap_or_else(|e| json!({"error": e}))
+            } else {
+                let call = crate::domain::types::tool_schedule::ScheduledToolCall {
+                    id: format!("req-{req_id}"),
+                    name: "browser_use".into(),
+                    args: req,
+                };
+                let res = engine
+                    .tools()
+                    .execute_single(
+                        &call,
+                        engine.workspace_root(),
+                        ExecutionAuthorityLevel::Autonomous,
+                        None,
+                    )
+                    .await;
+                if res.success {
+                    res.output
+                } else {
+                    json!({"error": res.error})
+                }
+            }
+        }
+        "spatial.ground" | "spatial.execute" | "spatial.health" | "spatial.query" => {
+            let action = match method {
+                "spatial.ground" => "ground",
+                "spatial.query" => "query",
+                "spatial.health" => "audit",
+                _ => "execute",
+            };
+            let mut req = params.clone();
+            req["action"] = json!(action);
+            let call = crate::domain::types::tool_schedule::ScheduledToolCall {
+                id: format!("req-{req_id}"),
+                name: "spatial_interact".into(),
+                args: req,
+            };
+            let res = engine
+                .tools()
+                .execute_single(
+                    &call,
+                    engine.workspace_root(),
+                    ExecutionAuthorityLevel::Autonomous,
+                    None,
+                )
+                .await;
+            if res.success {
+                res.output
+            } else {
+                json!({"error": res.error})
+            }
+        }
+        _ => {
+            let mutating = method == "skills.forge"
+                || (method == "skills.lint"
+                    && params
+                        .get("autofix")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false));
+            if mutating && engine.current_posture() == ExecutionPosture::Plan {
+                return json!({ "error": "ExecutionPosture::Plan forbids skill mutations." });
+            }
+            let mut cat = lock_unpoison(&engine.tools().skill_catalog);
+            match method {
+                "skills.forge" => cat
+                    .forge_skill(params)
+                    .unwrap_or_else(|e| json!({"error": e})),
+                "skills.lint" => {
+                    let id = params
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("computer-use-operator");
+                    cat.lint_and_autofix_skill(
+                        id,
+                        params
+                            .get("autofix")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    )
+                    .unwrap_or_else(|e| json!({"error": e}))
+                }
+                "soul.status" => {
+                    json!({ "activeSoul": cat.active_soul, "competencies": cat.competency_scores })
+                }
+                _ => cat.evaluate_dag(),
+            }
+        }
     }
-    if workspace_root.join("native/Package.swift").exists() {
-        targets.push(json!({
-            "id": "swift-native-test",
-            "title": "Native macOS AppKit Tests (swift test)",
-            "name": "swift test (native)",
-            "command": "cd native && swift test",
-            "workingDirectory": "native"
-        }));
-    } else if workspace_root.join("Package.swift").exists() {
-        targets.push(json!({
-            "id": "swift-test",
-            "title": "Swift Package Tests (swift test)",
-            "name": "swift test",
-            "command": "swift test",
-            "workingDirectory": "."
-        }));
-    }
-    if workspace_root.join("package.json").exists() {
-        targets.push(json!({
-            "id": "npm-test",
-            "title": "Node Test Suite (npm test)",
-            "name": "npm test",
-            "command": "npm test",
-            "workingDirectory": "."
-        }));
-    }
-    if targets.is_empty() {
-        targets.push(json!({
-            "id": "workspace-status",
-            "title": "Workspace Status Check",
-            "name": "git status",
-            "command": "git status --short",
-            "workingDirectory": "."
-        }));
-    }
-    json!({ "targets": targets })
 }
 
 /// Handles `posture.{get,set,step}`, `receipts.list`, `turn.undo`, and `request.preview` RPCs.
@@ -348,20 +620,20 @@ pub async fn execute_multiplexed_submit(
     prompt: String,
     posture_override: Option<ExecutionPosture>,
     interactive_approval: bool,
+    turn_gate: Arc<tokio::sync::Mutex<()>>,
 ) {
-    if let Some(p) = posture_override {
-        engine.set_posture(p);
-    }
-    let before_snap = engine.create_snapshot();
+    let effective_posture = posture_override.unwrap_or_else(|| engine.current_posture());
     let seq_start = event_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let run_id = format!("run_{}_{}", now_ms(), seq_start);
-    let now = now_ms() as f64;
     let token = CancellationToken::new();
     let conv_id = {
-        let mut guard = state.lock().unwrap();
-        guard.active_cancel = Some(token.clone());
+        let mut guard = lock_unpoison(&state);
+        guard.active_cancels.insert(run_id.clone(), token.clone());
         guard.current_conversation.clone()
     };
+    let _turn_guard = turn_gate.lock().await;
+    let before_snap = engine.create_snapshot();
+    let now = now_ms() as f64;
 
     let run_rev = Arc::new(AtomicI64::new(1));
     let mut run_obj = json!({
@@ -370,7 +642,7 @@ pub async fn execute_multiplexed_submit(
         "text": prompt,
         "session": sess_id,
         "conversation": conv_id,
-        "posture": engine.current_posture().slug(),
+        "posture": effective_posture.slug(),
         "state": "running",
         "revision": 1,
         "createdAt": now,
@@ -383,7 +655,7 @@ pub async fn execute_multiplexed_submit(
     });
 
     {
-        let mut guard = state.lock().unwrap();
+        let mut guard = lock_unpoison(&state);
         guard
             .session_runs
             .retain(|r| r.get("id").and_then(|v| v.as_str()) != Some(&run_id));
@@ -398,9 +670,10 @@ pub async fn execute_multiplexed_submit(
             &stdout_lock,
             &json!({ "v": 1, "kind": "response", "id": req_id, "result": { "accepted": true, "run": run_obj } }),
         );
-        emit_jsonl_line(
+        emit_seq_event(
             &stdout_lock,
-            &json!({ "v": 1, "kind": "event", "workspace": ws_id, "session": sess_id, "runtime": "heav3ns-micro", "seq": seq_start, "type": "run.state", "payload": run_obj }),
+            &event_seq,
+            json!({ "v": 1, "kind": "event", "workspace": ws_id, "session": sess_id, "runtime": "heav3ns-micro", "type": "run.state", "payload": run_obj }),
         );
     }
 
@@ -440,7 +713,7 @@ pub async fn execute_multiplexed_submit(
                     "choices": ["allow_once", "allow_session", "deny"]
                 });
                 {
-                    let mut guard = st_approve.lock().unwrap();
+                    let mut guard = lock_unpoison(&st_approve);
                     guard.pending_approvals.insert(approval_id.clone(), tx);
                     if let Some(existing) = guard
                         .session_runs
@@ -450,24 +723,24 @@ pub async fn execute_multiplexed_submit(
                         *existing = waiting_run.clone();
                     }
                 }
-                let s = seq_approve.fetch_add(1, Ordering::SeqCst) + 1;
-                emit_jsonl_line(
+                emit_seq_event(
                     &out_approve,
-                    &json!({
+                    &seq_approve,
+                    json!({
                         "v": 1,
                         "kind": "event",
                         "workspace": ws_a,
                         "session": sess_a,
                         "runtime": "heav3ns-micro",
-                        "seq": s,
                         "type": "approval.requested",
                         "run": run_a,
                         "payload": waiting_run
                     }),
                 );
                 let deadline = Instant::now() + Duration::from_secs(120);
-                let decision = loop {
-                    if tok_a.is_cancelled() || Instant::now() >= deadline {
+                let tok_wait = tok_a.clone();
+                let wait_decision = move || loop {
+                    if tok_wait.is_cancelled() || Instant::now() >= deadline {
                         break UserApprovalChoice::Deny;
                     }
                     match rx.recv_timeout(Duration::from_millis(100)) {
@@ -476,6 +749,15 @@ pub async fn execute_multiplexed_submit(
                         Err(RecvTimeoutError::Disconnected) => break UserApprovalChoice::Deny,
                     }
                 };
+                let decision = if tokio::runtime::Handle::try_current()
+                    .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+                {
+                    tokio::task::block_in_place(wait_decision)
+                } else {
+                    std::thread::spawn(wait_decision)
+                        .join()
+                        .unwrap_or(UserApprovalChoice::Deny)
+                };
                 let resumed_rev = rev_approve.fetch_add(1, Ordering::SeqCst) + 1;
                 let mut resumed_run = waiting_run;
                 resumed_run["state"] = json!("running");
@@ -483,7 +765,7 @@ pub async fn execute_multiplexed_submit(
                 resumed_run["approval"]["decision"] =
                     json!(format!("{decision:?}").to_ascii_lowercase());
                 {
-                    let mut guard = st_approve.lock().unwrap();
+                    let mut guard = lock_unpoison(&st_approve);
                     guard.pending_approvals.remove(&approval_id);
                     if let Some(existing) = guard
                         .session_runs
@@ -493,16 +775,15 @@ pub async fn execute_multiplexed_submit(
                         *existing = resumed_run.clone();
                     }
                 }
-                let s_res = seq_approve.fetch_add(1, Ordering::SeqCst) + 1;
-                emit_jsonl_line(
+                emit_seq_event(
                     &out_approve,
-                    &json!({
+                    &seq_approve,
+                    json!({
                         "v": 1,
                         "kind": "event",
                         "workspace": ws_a,
                         "session": sess_a,
                         "runtime": "heav3ns-micro",
-                        "seq": s_res,
                         "type": "approval.resolved",
                         "run": run_a,
                         "payload": resumed_run
@@ -526,7 +807,7 @@ pub async fn execute_multiplexed_submit(
     input.on_progress = Some(Arc::new(move |ev| {
         let act = progress_to_walkthrough_activity(&ev);
         {
-            let mut guard = live_acts_cb.lock().unwrap();
+            let mut guard = lock_unpoison(&live_acts_cb);
             if let Some(existing) = guard
                 .iter_mut()
                 .find(|a| a.get("activityId") == act.get("activityId"))
@@ -537,10 +818,10 @@ pub async fn execute_multiplexed_submit(
             }
         }
         if is_rpc {
-            let s = seq_cb.fetch_add(1, Ordering::SeqCst) + 1;
-            emit_jsonl_line(
+            emit_seq_event(
                 &out_prog,
-                &json!({ "v": 1, "kind": "event", "workspace": ws_p, "session": sess_p, "runtime": "heav3ns-micro", "seq": s, "type": "activity", "run": run_p, "payload": act }),
+                &seq_cb,
+                json!({ "v": 1, "kind": "event", "workspace": ws_p, "session": sess_p, "runtime": "heav3ns-micro", "type": "activity", "run": run_p, "payload": act }),
             );
         } else {
             emit_jsonl_line(
@@ -551,7 +832,11 @@ pub async fn execute_multiplexed_submit(
     }));
 
     let result = engine.tick(input).await;
-    let after_snap = engine.create_snapshot();
+    let after_snap = if result.outcome == EngineTickOutcome::Failed && result.receipt.is_none() {
+        before_snap.clone()
+    } else {
+        engine.create_snapshot()
+    };
     let finish_now = now_ms() as f64;
     let unsent_auth = result.outcome == EngineTickOutcome::Failed
         && result.response.contains(CREDENTIAL_REJECTED_UNSENT_CODE);
@@ -566,7 +851,7 @@ pub async fn execute_multiplexed_submit(
         EngineTickOutcome::Failed => ("failed", None, Some(result.response.clone())),
     };
 
-    let acts = live_acts.lock().unwrap().clone();
+    let acts = lock_unpoison(&live_acts).clone();
     let max_act_seq = acts
         .iter()
         .filter_map(|a| a.get("sequence").and_then(|v| v.as_i64()))
@@ -602,8 +887,8 @@ pub async fn execute_multiplexed_submit(
     }
 
     let changed_catalog = {
-        let mut guard = state.lock().unwrap();
-        guard.active_cancel = None;
+        let mut guard = lock_unpoison(&state);
+        guard.active_cancels.remove(&run_id);
         let mut cat_ev = None;
         if result.is_slash_command {
             let snap = engine.config_snapshot();
@@ -654,21 +939,60 @@ pub async fn execute_multiplexed_submit(
 
     if is_rpc {
         if let Some(cat_payload) = changed_catalog {
-            let s_cat = event_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            emit_jsonl_line(
+            emit_seq_event(
                 &stdout_lock,
-                &json!({ "v": 1, "kind": "event", "workspace": ws_id, "session": sess_id, "runtime": "heav3ns-micro", "seq": s_cat, "type": "models.changed", "payload": cat_payload }),
+                &event_seq,
+                json!({ "v": 1, "kind": "event", "workspace": ws_id, "session": sess_id, "runtime": "heav3ns-micro", "type": "models.changed", "payload": cat_payload }),
             );
         }
-        let s_end = event_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        emit_jsonl_line(
+        emit_seq_event(
             &stdout_lock,
-            &json!({ "v": 1, "kind": "event", "workspace": ws_id, "session": sess_id, "runtime": "heav3ns-micro", "seq": s_end, "type": "run.state", "payload": run_obj }),
+            &event_seq,
+            json!({ "v": 1, "kind": "event", "workspace": ws_id, "session": sess_id, "runtime": "heav3ns-micro", "type": "run.state", "payload": run_obj }),
         );
     } else {
         emit_jsonl_line(
             &stdout_lock,
             &json!({ "v": 1, "id": req_id, "type": "result", "result": result }),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wave10_worker_artifact_read_and_hash_run_resolution() {
+        let runs = vec![json!({ "id": "run_abc", "response": "artifact-body-123" })];
+        let hash_id = sha256_hex_ui("run_abc:0");
+        assert_eq!(
+            resolve_worker_run(&runs, &hash_id).and_then(|r| r["id"].as_str()),
+            Some("run_abc")
+        );
+        let art =
+            build_artifact_run_response(&runs, &json!({ "run": "run_abc", "offset": 0 })).unwrap();
+        assert_eq!(art["text"], json!("artifact-body-123"));
+    }
+
+    #[tokio::test]
+    async fn test_wave18_artifact_limit_clamp_and_bounded_stdin() {
+        let runs = vec![json!({ "id": "r1", "response": "abcdef" })];
+        let resp =
+            build_artifact_run_response(&runs, &json!({ "run": "r1", "offset": 0, "limit": 0 }))
+                .unwrap();
+        assert_eq!(resp["nextOffset"], 1);
+
+        let mut cursor =
+            tokio::io::BufReader::new(std::io::Cursor::new(b"oversized_frame\nok\n".as_slice()));
+        let err = read_bounded_stdin_line(&mut cursor, 8).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            read_bounded_stdin_line(&mut cursor, 8)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("ok\n")
         );
     }
 }
