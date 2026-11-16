@@ -1,6 +1,7 @@
 // [LAYER: UI]
 import { useState } from "react";
 import { Package, ShoppingBag, Truck, UserCheck } from "lucide-react";
+import { useToast } from "@/components/ui/Toast";
 import {
   formatCents,
   type CmsCustomerRecord,
@@ -97,6 +98,8 @@ export function CmsAdminCommerceView({
 
   const [orderCustId, setOrderCustId] = useState(customers[0]?.customer_id ?? "");
   const [carrier, setCarrier] = useState("FedEx Priority");
+  const [orderQuery, setOrderQuery] = useState("");
+  const [orderStatusFilter, setOrderStatusFilter] = useState("all");
   const [xferProductId, setXferProductId] = useState(products[0]?.product_id ?? "");
   const [xferFromWh, setXferFromWh] = useState(warehouses[0]?.warehouse_id ?? "wh_primary");
   const [xferToWh, setXferToWh] = useState(warehouses[1]?.warehouse_id ?? "wh_east");
@@ -104,31 +107,53 @@ export function CmsAdminCommerceView({
   const [promoCode, setPromoCode] = useState("");
   const [promoKind, setPromoKind] = useState<"percentage" | "fixed_cents" | "free_shipping">("percentage");
   const [promoValue, setPromoValue] = useState(15);
+  const { toast } = useToast();
+  const [customerQuery, setCustomerQuery] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
   const isCustomer = viewer.account_kind === "customer";
   const has = (p: string) => permissions.includes(p);
 
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<void>, successTitle?: string) => {
     setErr(null);
     try {
       await fn();
+      if (successTitle) toast({ title: successTitle, tone: "success" });
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
 
   if (mode === "customers") {
+    const cq = customerQuery.trim().toLowerCase();
+    const filteredCustomers = cq
+      ? customers.filter(
+          (c) =>
+            c.name.toLowerCase().includes(cq) ||
+            c.email.toLowerCase().includes(cq) ||
+            c.segment.toLowerCase().includes(cq),
+        )
+      : customers;
     return (
       <div className="space-y-4">
         {err && <div className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">{err}</div>}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <div className="lg:col-span-2 rounded-xl border border-border bg-card p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <UserCheck className="h-4 w-4 text-primary" />
-              <h2 className="text-sm font-semibold">Customers ({customers.length})</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <UserCheck className="h-4 w-4 text-primary" />
+                <h2 className="text-sm font-semibold">Customers ({filteredCustomers.length})</h2>
+              </div>
+              <input
+                aria-label="Filter customers"
+                value={customerQuery}
+                onChange={(e) => setCustomerQuery(e.target.value)}
+                placeholder="Search name, email, segment…"
+                className="rounded-md border border-border bg-background px-2.5 py-1 text-xs w-48"
+              />
             </div>
-            <table className="w-full text-xs">
+            <div className="overflow-x-auto">
+        <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-border text-left text-[11px] text-muted-foreground">
                   <th className="py-2">Customer</th>
@@ -138,7 +163,16 @@ export function CmsAdminCommerceView({
                 </tr>
               </thead>
               <tbody>
-                {customers.map((c) => (
+                {filteredCustomers.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-muted-foreground">
+                      {customers.length === 0
+                        ? "No CRM customers yet. Create one on the right or register via the Customer Portal."
+                        : "No customers match your search."}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredCustomers.map((c) => (
                   <tr key={c.customer_id} className="border-b border-border/60">
                     <td className="py-2">
                       <div className="font-medium">{c.name}</div>
@@ -156,9 +190,11 @@ export function CmsAdminCommerceView({
                       </button>
                     </td>
                   </tr>
-                ))}
+                ))
+                )}
               </tbody>
             </table>
+            </div>
           </div>
 
           {has("customers:write") && (
@@ -251,7 +287,8 @@ export function CmsAdminCommerceView({
                 </select>
               )}
             </div>
-            <table className="w-full text-xs">
+            <div className="overflow-x-auto">
+        <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-border text-left text-[11px] text-muted-foreground">
                   <th className="py-2">SKU &amp; Product</th>
@@ -313,6 +350,7 @@ export function CmsAdminCommerceView({
                 })}
               </tbody>
             </table>
+            </div>
           </div>
 
           {has("catalog:write") && (
@@ -527,16 +565,40 @@ export function CmsAdminCommerceView({
             <ShoppingBag className="h-4 w-4 text-primary" />
             <h2 className="text-sm font-semibold">Orders, Payments &amp; Fulfillment ({orders.length})</h2>
           </div>
-          {has("fulfillment:ship") && (
+          <div className="flex flex-wrap items-center gap-2">
             <input
-              aria-label="Fulfillment carrier"
-              value={carrier}
-              onChange={(e) => setCarrier(e.target.value)}
-              className="rounded-md border border-border bg-background px-2.5 py-1 text-xs w-44"
-              placeholder="Carrier"
+              aria-label="Filter orders"
+              value={orderQuery}
+              onChange={(e) => setOrderQuery(e.target.value)}
+              placeholder="Search order or item…"
+              className="rounded-md border border-border bg-background px-2.5 py-1 text-xs w-40"
             />
-          )}
+            <select
+              aria-label="Filter by order status"
+              value={orderStatusFilter}
+              onChange={(e) => setOrderStatusFilter(e.target.value)}
+              className="rounded-md border border-border bg-background px-2 py-1 text-xs"
+            >
+              <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="processing">Processing</option>
+              <option value="fulfilled">Fulfilled</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="refunded">Refunded</option>
+            </select>
+            {has("fulfillment:ship") && (
+              <input
+                aria-label="Fulfillment carrier"
+                value={carrier}
+                onChange={(e) => setCarrier(e.target.value)}
+                className="rounded-md border border-border bg-background px-2.5 py-1 text-xs w-36"
+                placeholder="Carrier"
+              />
+            )}
+          </div>
         </div>
+        <div className="overflow-x-auto">
         <table className="w-full text-xs">
           <thead>
             <tr className="border-b border-border text-left text-[11px] text-muted-foreground">
@@ -547,7 +609,28 @@ export function CmsAdminCommerceView({
             </tr>
           </thead>
           <tbody>
-            {orders.map((o) => {
+            {(() => {
+              const q = orderQuery.trim().toLowerCase();
+              const filteredOrders = orders.filter((o) => {
+                if (orderStatusFilter !== "all" && o.status !== orderStatusFilter) return false;
+                if (!q) return true;
+                return (
+                  o.order_id.toLowerCase().includes(q) ||
+                  o.items.some((i) => i.title.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q))
+                );
+              });
+              if (filteredOrders.length === 0) {
+                return (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-muted-foreground">
+                      {orders.length === 0
+                        ? "No orders yet. Place a quick order from Catalog & Inventory or customer storefront #/portal."
+                        : "No orders match the current filter."}
+                    </td>
+                  </tr>
+                );
+              }
+              return filteredOrders.map((o) => {
               const shp = shipments.find((s) => s.order_id === o.order_id);
               return (
                 <tr key={o.order_id} className="border-b border-border/60">
@@ -607,9 +690,11 @@ export function CmsAdminCommerceView({
                   </td>
                 </tr>
               );
-            })}
+            });
+            })()}
           </tbody>
         </table>
+        </div>
       </div>
     </div>
   );

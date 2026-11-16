@@ -1,6 +1,7 @@
 // [LAYER: UI]
 import { useState } from "react";
 import { CheckSquare, FileCheck2, LifeBuoy, Lock, RotateCcw } from "lucide-react";
+import { useToast } from "@/components/ui/Toast";
 import {
   formatCents,
   type AuditRecordView,
@@ -73,12 +74,16 @@ export function CmsAdminSupportView({
   const [retReason, setRetReason] = useState("Damaged packaging");
   const [taskTitle, setTaskTitle] = useState("");
   const [taskTargetId, setTaskTargetId] = useState(orders[0]?.order_id ?? "");
+  const { toast } = useToast();
+  const [auditOutcomeFilter, setAuditOutcomeFilter] = useState<"all" | "allowed" | "denied">("all");
+  const [auditQuery, setAuditQuery] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<void>, successTitle?: string) => {
     setErr(null);
     try {
       await fn();
+      if (successTitle) toast({ title: successTitle, tone: "success" });
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
@@ -210,12 +215,44 @@ export function CmsAdminSupportView({
   }
 
   if (mode === "audit") {
+    const aq = auditQuery.trim().toLowerCase();
+    const filteredAudit = auditLogs.filter((a) => {
+      if (auditOutcomeFilter !== "all" && a.outcome !== auditOutcomeFilter) return false;
+      if (!aq) return true;
+      return (
+        a.action.toLowerCase().includes(aq) ||
+        (a.actor_email ?? "").toLowerCase().includes(aq) ||
+        (a.reason ?? "").toLowerCase().includes(aq)
+      );
+    });
     return (
       <div className="rounded-xl border border-border bg-card p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <FileCheck2 className="h-4 w-4 text-primary" />
-          <h2 className="text-sm font-semibold">Immutable Auth &amp; Operations Audit Log ({auditLogs.length})</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FileCheck2 className="h-4 w-4 text-primary" />
+            <h2 className="text-sm font-semibold">Immutable Auth &amp; Operations Audit Log ({filteredAudit.length})</h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              aria-label="Filter audit logs"
+              value={auditQuery}
+              onChange={(e) => setAuditQuery(e.target.value)}
+              placeholder="Search action or actor…"
+              className="rounded-md border border-border bg-background px-2.5 py-1 text-xs w-44"
+            />
+            <select
+              aria-label="Filter audit outcome"
+              value={auditOutcomeFilter}
+              onChange={(e) => setAuditOutcomeFilter(e.target.value as "all" | "allowed" | "denied")}
+              className="rounded-md border border-border bg-background px-2 py-1 text-xs"
+            >
+              <option value="all">All outcomes</option>
+              <option value="allowed">Allowed</option>
+              <option value="denied">Denied</option>
+            </select>
+          </div>
         </div>
+        <div className="overflow-x-auto">
         <table className="w-full text-xs">
           <thead>
             <tr className="border-b border-border text-left text-[11px] text-muted-foreground">
@@ -226,7 +263,14 @@ export function CmsAdminSupportView({
             </tr>
           </thead>
           <tbody>
-            {auditLogs.map((a) => (
+            {filteredAudit.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="py-6 text-center text-muted-foreground">
+                  No audit records match the current filter.
+                </td>
+              </tr>
+            ) : (
+              filteredAudit.map((a) => (
               <tr key={a.event_id} className="border-b border-border/60">
                 <td className="py-2">
                   <div>{a.actor_email || "anonymous"}</div>
@@ -246,9 +290,11 @@ export function CmsAdminSupportView({
                 </td>
                 <td className="py-2 text-muted-foreground">{a.reason || a.target_id || "—"}</td>
               </tr>
-            ))}
+            ))
+            )}
           </tbody>
         </table>
+        </div>
       </div>
     );
   }

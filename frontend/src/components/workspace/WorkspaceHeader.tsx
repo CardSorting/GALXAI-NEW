@@ -1,6 +1,7 @@
 // [LAYER: UI]
 import { useEffect, useRef, useState } from "react";
 import {
+  BarChart3,
   BookOpen,
   Copy,
   Download,
@@ -175,6 +176,15 @@ export function WorkspaceHeader({
           <ShieldCheck className="h-3.5 w-3.5 text-primary" />
           <span className="hidden lg:inline">Admin &amp; RBAC</span>
         </Link>
+        <Link
+          to={`${APP_ROUTES.analytics}/${encodeURIComponent(app.id)}`}
+          title="Visitor Analytics"
+          aria-label="Visitor Analytics"
+          className="hidden sm:flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <BarChart3 className="h-3.5 w-3.5 text-muted-foreground" />
+          <span className="hidden lg:inline">Analytics</span>
+        </Link>
         {app.published?.isPublished && (
           <Link
             to={`${APP_ROUTES.inbox}/${encodeURIComponent(app.id)}`}
@@ -241,6 +251,33 @@ export function WorkspaceHeader({
                 <BookOpen className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>Project Knowledge</span>
               </button>
+              <Link
+                to={`${APP_ROUTES.admin}/${encodeURIComponent(app.id)}`}
+                onClick={() => setMoreMenuOpen(false)}
+                role="menuitem"
+                className="flex sm:hidden w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-muted"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                <span>Admin &amp; RBAC</span>
+              </Link>
+              <Link
+                to={`${APP_ROUTES.analytics}/${encodeURIComponent(app.id)}`}
+                onClick={() => setMoreMenuOpen(false)}
+                role="menuitem"
+                className="flex sm:hidden w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-muted"
+              >
+                <BarChart3 className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Visitor Analytics</span>
+              </Link>
+              <Link
+                to={`${APP_ROUTES.inbox}/${encodeURIComponent(app.id)}`}
+                onClick={() => setMoreMenuOpen(false)}
+                role="menuitem"
+                className="flex sm:hidden w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-muted"
+              >
+                <MessageCircle className="h-3.5 w-3.5 text-[#0084ff]" />
+                <span>Live Inbox</span>
+              </Link>
               {app.files.length > 0 && (
                 <button
                   type="button"

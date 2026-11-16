@@ -83,7 +83,7 @@ export function CmsAdminAuthBar({
               )}
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Separated Customer CMS Users vs Staff Admin Roles · Commission 16 Multi-Domain Operations
+              Customer Portal &amp; Staff RBAC · Unified Commerce &amp; Operations
             </p>
           </div>
         </div>
@@ -139,6 +139,12 @@ export function CmsAdminAuthBar({
               <LogOut className="h-3.5 w-3.5" />
             </button>
           )}
+          <Link
+            to={`${APP_ROUTES.analytics}/${encodeURIComponent(app.id)}`}
+            className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          >
+            Analytics
+          </Link>
           <Link
             to={`${APP_ROUTES.inbox}/${encodeURIComponent(app.id)}`}
             className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"

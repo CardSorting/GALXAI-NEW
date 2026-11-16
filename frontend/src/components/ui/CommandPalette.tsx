@@ -2,11 +2,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AppWindow,
+  BarChart3,
   Database,
   ExternalLink,
   Globe,
   Home,
   LayoutTemplate,
+  MessageCircle,
   Moon,
   Palette,
   Plus,
@@ -14,8 +16,10 @@ import {
   Search,
   Server,
   Settings,
+  ShieldCheck,
   Sun,
 } from "lucide-react";
+import { APP_ROUTES } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 import type { BuilderApp, NavSection } from "@/types/galxai";
 
@@ -41,6 +45,7 @@ interface CommandPaletteProps {
   theme: "light" | "dark" | "system";
   onNavigate: (section: NavSection) => void;
   onSelectApp: (appId: string) => void;
+  onNavigateRoute?: (path: string) => void;
   onOpenWorkspaceAction?: (action: PaletteWorkspaceAction) => void;
   onToggleTheme: () => void;
   onRefreshFabric: () => void;
@@ -54,6 +59,7 @@ export function CommandPalette({
   theme,
   onNavigate,
   onSelectApp,
+  onNavigateRoute,
   onOpenWorkspaceAction,
   onToggleTheme,
   onRefreshFabric,
@@ -177,6 +183,39 @@ export function CommandPalette({
               icon: Globe,
               onSelect: () => onOpenWorkspaceAction("open-publish"),
             },
+            ...(onNavigateRoute
+              ? [
+                  {
+                    id: "ws-admin",
+                    group: "Actions" as const,
+                    label: "Open Enterprise Admin & Commerce",
+                    hint: "RBAC, Orders, Inventory, Exceptions",
+                    icon: ShieldCheck,
+                    onSelect: () =>
+                      onNavigateRoute(`${APP_ROUTES.admin}/${encodeURIComponent(activeAppId)}`),
+                  },
+                  {
+                    id: "ws-analytics",
+                    group: "Actions" as const,
+                    label: "Open Visitor Analytics",
+                    hint: "Traffic, Bio CTR & QR/NFC",
+                    icon: BarChart3,
+                    onSelect: () =>
+                      onNavigateRoute(
+                        `${APP_ROUTES.analytics}/${encodeURIComponent(activeAppId)}`,
+                      ),
+                  },
+                  {
+                    id: "ws-inbox",
+                    group: "Actions" as const,
+                    label: "Open Live Messenger Inbox",
+                    hint: "Customer chat & drafts",
+                    icon: MessageCircle,
+                    onSelect: () =>
+                      onNavigateRoute(`${APP_ROUTES.inbox}/${encodeURIComponent(activeAppId)}`),
+                  },
+                ]
+              : []),
           ]
         : [];
 

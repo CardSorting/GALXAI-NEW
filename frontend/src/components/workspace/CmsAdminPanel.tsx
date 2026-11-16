@@ -163,15 +163,25 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
   const isStaff = snapshot?.viewer.account_kind === "staff";
   const has = (p: string) => perms.includes(p);
 
-  const navTabs: { id: AdminTab; label: string; visible: boolean }[] = isStaff
+  const navTabs: { id: AdminTab; label: string; badge?: number; visible: boolean }[] = isStaff
     ? [
         { id: "overview", label: "Overview", visible: true },
         { id: "customers", label: "Customers", visible: has("customers:read") },
         { id: "catalog", label: "Catalog & Inventory", visible: has("catalog:read") || has("inventory:read") },
         { id: "orders", label: "Orders & Fulfillment", visible: has("orders:read") || has("fulfillment:ship") },
-        { id: "tickets", label: "Support Tickets", visible: has("tickets:read") },
-        { id: "returns", label: "Returns & Refunds", visible: has("orders:read") || has("returns:approve") || has("payments:refund") },
-        { id: "tasks", label: "Tasks & Approvals", visible: has("tasks:write") || isStaff },
+        { id: "tickets", label: "Support Tickets", badge: snapshot?.counters.open_tickets, visible: has("tickets:read") },
+        {
+          id: "returns",
+          label: "Returns & Refunds",
+          badge: snapshot?.counters.pending_returns,
+          visible: has("orders:read") || has("returns:approve") || has("payments:refund"),
+        },
+        {
+          id: "tasks",
+          label: "Tasks & Exceptions",
+          badge: (snapshot?.counters.open_tasks ?? 0) + (snapshot?.counters.open_exceptions ?? 0),
+          visible: has("tasks:write") || isStaff,
+        },
         { id: "rbac", label: "Users & RBAC", visible: has("users:read") },
         { id: "audit", label: "Audit Log", visible: has("audit:read") },
       ]
@@ -183,7 +193,8 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
         { id: "returns", label: "My Returns", visible: Boolean(snapshot) },
       ];
 
-  const activeTab = navTabs.some((t) => t.id === tab && t.visible) ? tab : "overview";
+  const visibleTabs = navTabs.filter((t) => t.visible);
+  const activeTab = visibleTabs.some((t) => t.id === tab) ? tab : "overview";
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background">
@@ -206,42 +217,82 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
         )}
 
         {!snapshot ? (
-          <div className="rounded-2xl border border-border bg-card p-8 text-center space-y-3">
-            <p className="text-sm font-medium text-foreground">
-              Authenticate to inspect {app.name} Operations &amp; RBAC
-            </p>
-            <p className="text-xs text-muted-foreground">
-              Click <strong>Owner SSO</strong> for instant Site Owner access, or test separated{" "}
-              <strong>Staff Role</strong> and <strong>Customer CMS User</strong> logins above.
-            </p>
-            <button
-              type="button"
-              onClick={() => void handleOwnerSso()}
-              className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground cursor-pointer"
+          busy ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-2xl border border-border bg-card p-8 text-center space-y-2"
             >
-              Sign in with Owner SSO
-            </button>
-          </div>
+              <RefreshCw className="mx-auto h-5 w-5 animate-spin text-primary" />
+              <p className="text-sm font-medium text-foreground">
+                Connecting to {app.name} Operations…
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Verifying session boundary and loading tenant snapshot.
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-border bg-card p-8 text-center space-y-3">
+              <p className="text-sm font-medium text-foreground">
+                Authenticate to inspect {app.name} Operations &amp; RBAC
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Click <strong>Owner SSO</strong> for instant Site Owner access, or test separated{" "}
+                <strong>Staff Role</strong> and <strong>Customer CMS User</strong> logins above.
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleOwnerSso()}
+                className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground cursor-pointer"
+              >
+                Sign in with Owner SSO
+              </button>
+            </div>
+          )
         ) : (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1">
-                {navTabs
-                  .filter((t) => t.visible)
-                  .map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setTab(t.id)}
-                      className={
-                        activeTab === t.id
-                          ? "rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground cursor-pointer"
-                          : "rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+              <div
+                role="tablist"
+                aria-label="Operations sections"
+                className="flex flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1"
+              >
+                {visibleTabs.map((t, idx) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === t.id}
+                    onClick={() => setTab(t.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowRight") {
+                        e.preventDefault();
+                        setTab(visibleTabs[(idx + 1) % visibleTabs.length].id);
+                      } else if (e.key === "ArrowLeft") {
+                        e.preventDefault();
+                        setTab(visibleTabs[(idx - 1 + visibleTabs.length) % visibleTabs.length].id);
                       }
-                    >
-                      {t.label}
-                    </button>
-                  ))}
+                    }}
+                    className={
+                      activeTab === t.id
+                        ? "inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground cursor-pointer"
+                        : "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                    }
+                  >
+                    <span>{t.label}</span>
+                    {typeof t.badge === "number" && t.badge > 0 && (
+                      <span
+                        className={
+                          activeTab === t.id
+                            ? "rounded-full bg-primary-foreground/20 px-1.5 py-0.2 font-mono text-[10px]"
+                            : "rounded-full bg-muted px-1.5 py-0.2 font-mono text-[10px] text-foreground"
+                        }
+                      >
+                        {t.badge}
+                      </span>
+                    )}
+                  </button>
+                ))}
               </div>
               <button
                 type="button"
@@ -272,15 +323,19 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                       Refunded: {formatCents(snapshot.counters.total_refunded_cents)}
                     </div>
                   </div>
-                  <div className="rounded-xl border border-border bg-card p-4">
+                  <button
+                    type="button"
+                    onClick={() => setTab("tickets")}
+                    className="rounded-xl border border-border bg-card p-4 text-left hover:border-primary/40 transition-colors cursor-pointer"
+                  >
                     <div className="text-[11px] text-muted-foreground">Open Tickets / Pending Returns</div>
                     <div className="mt-1 text-lg font-bold text-foreground">
                       {snapshot.counters.open_tickets} / {snapshot.counters.pending_returns}
                     </div>
                     <div className="text-[11px] text-muted-foreground">
-                      Open Approvals: {snapshot.counters.open_tasks}
+                      Open Exceptions: {snapshot.counters.open_exceptions ?? 0} · Approvals: {snapshot.counters.open_tasks}
                     </div>
-                  </div>
+                  </button>
                   <div className="rounded-xl border border-border bg-card p-4">
                     <div className="text-[11px] text-muted-foreground">Users (Staff vs Customer)</div>
                     <div className="mt-1 text-lg font-bold text-foreground">

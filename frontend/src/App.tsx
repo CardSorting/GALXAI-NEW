@@ -129,6 +129,21 @@ function AppShell() {
   };
 
   const isLanding = location.pathname === APP_ROUTES.landing;
+  const mobileTitle = location.pathname.startsWith(APP_ROUTES.admin)
+    ? "Enterprise Admin & RBAC"
+    : location.pathname.startsWith(APP_ROUTES.analytics)
+      ? "Visitor Analytics"
+      : location.pathname.startsWith(APP_ROUTES.inbox)
+        ? "Live Messenger Inbox"
+        : location.pathname.startsWith(APP_ROUTES.shards)
+          ? "Shards & Pools"
+          : location.pathname.startsWith(APP_ROUTES.ledger)
+            ? "Ledger & Cache"
+            : location.pathname.startsWith(APP_ROUTES.settings)
+              ? "Settings"
+              : location.pathname.startsWith(APP_ROUTES.studio)
+                ? "New CMS App"
+                : "GALXAI CMS Studio";
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
@@ -176,8 +191,8 @@ function AppShell() {
               >
                 <Menu className="h-4 w-4" />
               </button>
-              <span className="text-xs font-semibold tracking-tight">
-                GALXAI CMS Studio
+              <span className="truncate text-xs font-semibold tracking-tight">
+                {mobileTitle}
               </span>
               <button
                 type="button"
@@ -299,6 +314,7 @@ function AppShell() {
         theme={ws.resolvedTheme}
         onNavigate={ws.setActiveSection}
         onSelectApp={openAppInWorkspace}
+        onNavigateRoute={(path) => navigate(path)}
         onOpenWorkspaceAction={(action) => {
           const targetId = ws.activeAppId ?? ws.apps[0]?.id;
           if (!targetId) return;

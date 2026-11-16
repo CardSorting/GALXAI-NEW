@@ -5,7 +5,7 @@ import { Link, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { GalxaiClient } from "@/lib/galxai-client";
 import { extractMicroPagesFromFiles } from "@/lib/micro-cms-sync";
-import { sectionToPath } from "@/lib/routes";
+import { sectionToPath, APP_ROUTES } from "@/lib/routes";
 import type { AppSettings, BuilderApp, CmsSiteAnalytics } from "@/types/galxai";
 
 interface CmsAnalyticsPageProps {
@@ -68,16 +68,33 @@ export function CmsAnalyticsPage({ apps, settings }: CmsAnalyticsPageProps) {
   );
 
   return (
+    <div className="h-full overflow-y-auto">
     <div className="mx-auto max-w-5xl px-6 py-8 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
         <div className="space-y-1">
-          <Link
-            to={sectionToPath("workspace", appId)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Back to Workspace</span>
-          </Link>
+          <div className="flex items-center gap-3 text-xs font-medium text-muted-foreground">
+            <Link
+              to={sectionToPath("workspace", appId)}
+              className="inline-flex items-center gap-1.5 hover:text-foreground"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Studio</span>
+            </Link>
+            <span className="text-border">/</span>
+            <Link
+              to={`${APP_ROUTES.admin}/${encodeURIComponent(appId)}`}
+              className="hover:text-foreground"
+            >
+              Admin &amp; Commerce
+            </Link>
+            <span className="text-border">/</span>
+            <Link
+              to={`${APP_ROUTES.inbox}/${encodeURIComponent(appId)}`}
+              className="hover:text-foreground"
+            >
+              Live Inbox
+            </Link>
+          </div>
           <h1 className="text-xl font-semibold tracking-tight">
             {app?.name ?? appId} · Visitor Analytics
           </h1>
@@ -233,6 +250,7 @@ export function CmsAnalyticsPage({ apps, settings }: CmsAnalyticsPageProps) {
           )}
         </section>
       </div>
+    </div>
     </div>
   );
 }

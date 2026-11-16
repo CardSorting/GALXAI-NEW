@@ -3,20 +3,25 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AppWindow,
+  BarChart3,
   ChevronLeft,
   ChevronRight,
   Database,
   Home,
   Layers,
+  MessageCircle,
   Moon,
   Plus,
   Search,
   Server,
   Settings,
+  ShieldCheck,
   Sun,
   Trash2,
   X,
 } from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
+import { APP_ROUTES } from "@/lib/routes";
 import { cn, formatRelativeTime } from "@/lib/utils";
 import type { BuilderApp, NavSection } from "@/types/galxai";
 
@@ -63,6 +68,12 @@ export function AppSidebar({
   onToggleTheme,
 }: AppSidebarProps) {
   const [appQuery, setAppQuery] = useState("");
+  const location = useLocation();
+  const pathname = location.pathname;
+  const activeApp = useMemo(
+    () => apps.find((a) => a.id === activeAppId) ?? apps[0] ?? null,
+    [apps, activeAppId],
+  );
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -174,7 +185,11 @@ export function AppSidebar({
         <nav className="flex flex-col gap-0.5 p-2">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const isActive = activeSection === item.id;
+            const isSubAppRoute =
+              pathname.startsWith(APP_ROUTES.admin) ||
+              pathname.startsWith(APP_ROUTES.analytics) ||
+              pathname.startsWith(APP_ROUTES.inbox);
+            const isActive = activeSection === item.id && !isSubAppRoute;
             return (
               <button
                 key={item.id}
@@ -186,7 +201,7 @@ export function AppSidebar({
                 aria-current={isActive ? "page" : undefined}
                 title={isCollapsed ? item.label : undefined}
                 className={cn(
-                  "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors",
+                  "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors cursor-pointer",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   isActive
                     ? "bg-sidebar-accent text-sidebar-accent-foreground"
@@ -200,6 +215,60 @@ export function AppSidebar({
             );
           })}
         </nav>
+
+        {/* Active App Context Sub-Navigation */}
+        {activeApp && !isCollapsed && (
+          <div className="px-2 pb-1">
+            <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/80 truncate">
+              {activeApp.name}
+            </div>
+            <nav aria-label="Active app workspace" className="flex flex-col gap-0.5">
+              {[
+                {
+                  to: `${APP_ROUTES.admin}/${encodeURIComponent(activeApp.id)}`,
+                  prefix: APP_ROUTES.admin,
+                  label: "Admin & Commerce",
+                  icon: ShieldCheck,
+                },
+                {
+                  to: `${APP_ROUTES.analytics}/${encodeURIComponent(activeApp.id)}`,
+                  prefix: APP_ROUTES.analytics,
+                  label: "Visitor Analytics",
+                  icon: BarChart3,
+                },
+                {
+                  to: `${APP_ROUTES.inbox}/${encodeURIComponent(activeApp.id)}`,
+                  prefix: APP_ROUTES.inbox,
+                  label: "Live Inbox",
+                  icon: MessageCircle,
+                },
+              ].map((sub) => {
+                const SubIcon = sub.icon;
+                const active = pathname.startsWith(sub.prefix);
+                return (
+                  <Link
+                    key={sub.prefix}
+                    to={sub.to}
+                    onClick={() => {
+                      if (isMobile) onCloseMobile();
+                    }}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      active
+                        ? "bg-primary/12 text-primary"
+                        : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                    )}
+                  >
+                    <SubIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{sub.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
+        )}
 
         {/* Apps List */}
         {!isCollapsed && (
