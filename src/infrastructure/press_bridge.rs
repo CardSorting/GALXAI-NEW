@@ -18,13 +18,15 @@ use uuid::Uuid;
 use crate::domain::interfaces::ICmsBridge;
 use crate::domain::types::{
     allocate_unique_slug, build_app_domain, build_app_url, build_immutable_press_manifest_file,
-    extract_bio_links_from_pages, extract_subdomain_from_host, validate_cms_slug,
-    validate_custom_domain, validate_micro_files, validate_tenant_ownership, CmsAppFile,
-    CmsAppRecord, CmsFileLayer, CmsPageOverlay, CmsPublishRecord, CmsPublishTarget,
-    CmsSiteAnalytics, CmsSyndicationFeed, CmsVisibility, CreateCmsAppRequest, FabricError,
-    MicroUpdateRequest, PressRuntimeManifest, PublishCmsRequest, PRESS_RUNTIME_PATH,
+    draft_owner_reply_from_site, extract_bio_links_from_pages, extract_subdomain_from_host,
+    validate_cms_slug, validate_custom_domain, validate_micro_files, validate_tenant_ownership,
+    ChatSenderRole, CmsAppFile, CmsAppRecord, CmsChatMessage, CmsChatThread, CmsFileLayer,
+    CmsPageOverlay, CmsPublishRecord, CmsPublishTarget, CmsSiteAnalytics, CmsSyndicationFeed,
+    CmsVisibility, CreateCmsAppRequest, FabricError, MicroUpdateRequest, PostChatMessageInput,
+    PostChatOutcome, PressRuntimeManifest, PublishCmsRequest, PRESS_RUNTIME_PATH,
 };
 use crate::infrastructure::cms_analytics::CmsAnalyticsStore;
+use crate::infrastructure::cms_chat::CmsChatStore;
 use crate::plumbing::sync::SharedState;
 use crate::storage::R2ObjectStore;
 
@@ -97,6 +99,7 @@ type SlugOwner = (String, String);
 pub struct Heav3nsPressBridge {
     r2: R2ObjectStore,
     analytics: CmsAnalyticsStore,
+    chat: CmsChatStore,
     apps: SharedState<HashMap<AppKey, CmsAppRecord>>,
     slugs: SharedState<HashMap<String, SlugOwner>>,
     custom_domains: SharedState<HashMap<String, SlugOwner>>,
@@ -106,9 +109,11 @@ pub struct Heav3nsPressBridge {
 impl Heav3nsPressBridge {
     pub fn new(r2: R2ObjectStore) -> Self {
         let analytics = CmsAnalyticsStore::new(r2.clone());
+        let chat = CmsChatStore::new(r2.clone());
         Self {
             r2,
             analytics,
+            chat,
             apps: SharedState::default(),
             slugs: SharedState::default(),
             custom_domains: SharedState::default(),
@@ -289,6 +294,7 @@ impl Heav3nsPressBridge {
                 sections: page.sections.clone(),
                 nav_placement: page.nav_placement.clone(),
                 nav_group: page.nav_group.clone(),
+                translations: page.translations.clone(),
                 version: page.version.max(published.version),
                 sha256_hash: published.sha256_hash,
                 updated_at: Some(published.updated_at),
@@ -791,5 +797,133 @@ impl ICmsBridge for Heav3nsPressBridge {
     ) -> Result<CmsSiteAnalytics, FabricError> {
         let app = self.get_published_by_slug(slug, viewer_tenant_id)?;
         Ok(self.analytics.load(&app.app_id, slug))
+    }
+
+    fn post_chat_message(
+        &self,
+        input: PostChatMessageInput<'_>,
+    ) -> Result<PostChatOutcome, FabricError> {
+        let app = self.get_published_by_slug(input.slug, input.owner_tenant_id)?;
+        self.chat.post_message(&app, input)
+    }
+
+    fn get_chat_thread(
+        &self,
+        slug: &str,
+        thread_id: &str,
+        visitor_secret: Option<&str>,
+        owner_tenant_id: Option<&str>,
+    ) -> Result<(CmsChatThread, Vec<CmsChatMessage>), FabricError> {
+        let app = self.get_published_by_slug(slug, owner_tenant_id)?;
+        self.chat
+            .get_thread(&app, slug, thread_id, visitor_secret, owner_tenant_id)
+    }
+
+    fn list_owner_chat_threads(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+    ) -> Result<Vec<CmsChatThread>, FabricError> {
+        let app = self.get_app(tenant_id, app_id)?;
+        let slug = app
+            .published
+            .as_ref()
+            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
+        Ok(self.chat.list_owner_threads(&app, &slug))
+    }
+
+    fn set_chat_thread_status(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        thread_id: &str,
+        status: &str,
+    ) -> Result<CmsChatThread, FabricError> {
+        let app = self.get_app(tenant_id, app_id)?;
+        let slug = app
+            .published
+            .as_ref()
+            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
+        self.chat.set_thread_status(&app, &slug, thread_id, status)
+    }
+
+    fn set_chat_thread_tags(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        thread_id: &str,
+        tags: &[String],
+    ) -> Result<CmsChatThread, FabricError> {
+        let app = self.get_app(tenant_id, app_id)?;
+        let slug = app
+            .published
+            .as_ref()
+            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
+        self.chat.set_thread_tags(&app, &slug, thread_id, tags)
+    }
+
+    fn suggest_owner_chat_reply(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        thread_id: &str,
+    ) -> Result<(String, Vec<String>), FabricError> {
+        let app = self.get_app(tenant_id, app_id)?;
+        let slug = app
+            .published
+            .as_ref()
+            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
+        let (thread, messages) =
+            self.chat
+                .get_thread(&app, &slug, thread_id, None, Some(tenant_id))?;
+        Ok(draft_owner_reply_from_site(&app, &thread, &messages))
+    }
+
+    fn mark_chat_thread_seen(
+        &self,
+        slug: &str,
+        thread_id: &str,
+        viewer_role: ChatSenderRole,
+        visitor_secret: Option<&str>,
+        owner_tenant_id: Option<&str>,
+    ) -> Result<CmsChatThread, FabricError> {
+        let app = self.get_published_by_slug(slug, owner_tenant_id)?;
+        self.chat.mark_seen(
+            &app,
+            slug,
+            thread_id,
+            viewer_role,
+            visitor_secret,
+            owner_tenant_id,
+        )
+    }
+
+    fn set_owner_chat_presence(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        online: bool,
+    ) -> Result<(), FabricError> {
+        let app = self.get_app(tenant_id, app_id)?;
+        self.chat.set_presence(&app.app_id, online);
+        Ok(())
+    }
+
+    fn get_owner_chat_presence(&self, slug: &str) -> Result<bool, FabricError> {
+        let app = self.get_published_by_slug(slug, None)?;
+        Ok(self.chat.is_online(&app.app_id))
+    }
+
+    fn rate_chat_thread(
+        &self,
+        slug: &str,
+        thread_id: &str,
+        visitor_secret: Option<&str>,
+        rating: u8,
+        comment: Option<&str>,
+    ) -> Result<CmsChatThread, FabricError> {
+        let app = self.get_published_by_slug(slug, None)?;
+        self.chat
+            .set_csat_rating(&app, slug, thread_id, visitor_secret, rating, comment)
     }
 }

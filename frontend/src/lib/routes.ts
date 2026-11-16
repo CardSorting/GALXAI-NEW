@@ -6,6 +6,7 @@ export const APP_ROUTES = {
   studio: "/studio",
   workspace: "/workspace",
   analytics: "/analytics",
+  inbox: "/inbox",
   shards: "/shards",
   ledger: "/ledger",
   settings: "/settings",

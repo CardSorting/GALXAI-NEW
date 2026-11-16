@@ -5,7 +5,8 @@
 use axum::response::Html;
 
 use crate::domain::cms::{
-    extract_bio_links_from_pages, extract_bio_profile, CmsAppRecord, CmsSiteAnalytics,
+    extract_bio_links_from_pages, extract_bio_profile, find_cms_locale, negotiate_cms_locale,
+    resolve_page_fields, CmsAppRecord, CmsSiteAnalytics,
 };
 use crate::plumbing::escape_html;
 use crate::ui::cms_renderer::extract_micro_theme;
@@ -76,20 +77,61 @@ fn platform_badge(platform: &str) -> &'static str {
 }
 
 /// Renders the Linktree-inspired Link-in-Bio page matching the published site's theme tokens.
+#[allow(dead_code)]
 pub fn render_link_in_bio_html(
     app: &CmsAppRecord,
     slug: &str,
     base_href: Option<&str>,
 ) -> Html<String> {
+    render_link_in_bio_html_with_locale(app, slug, base_href, None, None)
+}
+
+/// Renders the Link-in-Bio page in the negotiated visitor locale (including RTL direction).
+pub fn render_link_in_bio_html_with_locale(
+    app: &CmsAppRecord,
+    slug: &str,
+    base_href: Option<&str>,
+    requested_lang: Option<&str>,
+    accept_lang: Option<&str>,
+) -> Html<String> {
     let theme = extract_micro_theme(app);
+    let active_code = negotiate_cms_locale(
+        requested_lang,
+        accept_lang,
+        theme.default_locale.as_deref(),
+        &theme.enabled_locales,
+    );
+    let locale_spec = find_cms_locale(active_code);
+    let dir_attr = if locale_spec.rtl { "rtl" } else { "ltr" };
     let (bg, card, text, muted, border, accent, font_css, radius_css) = theme_vars(
         &theme.surface,
         &theme.accent_class,
         &theme.font,
         &theme.radius,
     );
-    let (display_name, handle, bio_summary) = extract_bio_profile(app);
-    let bio_links = extract_bio_links_from_pages(&app.pages);
+    let mut localized_app = app.clone();
+    localized_app.pages = app
+        .pages
+        .iter()
+        .map(|p| {
+            let (r_title, r_badge, r_summary, r_body) = resolve_page_fields(
+                &p.title,
+                &p.badge,
+                &p.summary,
+                &p.body,
+                &p.translations,
+                active_code,
+            );
+            let mut copy = p.clone();
+            copy.title = r_title.to_string();
+            copy.badge = r_badge.to_string();
+            copy.summary = r_summary.to_string();
+            copy.body = r_body.to_vec();
+            copy
+        })
+        .collect();
+    let (display_name, handle, bio_summary) = extract_bio_profile(&localized_app);
+    let bio_links = extract_bio_links_from_pages(&localized_app.pages);
     let initials: String = display_name
         .split_whitespace()
         .filter_map(|w| w.chars().next())
@@ -102,22 +144,49 @@ pub fn render_link_in_bio_html(
         initials
     };
 
-    let site_overview_href = base_href
+    let base_site_href = base_href
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("/v1/cms/sites/{slug}/preview"));
+    let lang_suffix = if requested_lang.is_some() || active_code != "en" {
+        format!("lang={}", escape_html(active_code))
+    } else {
+        String::new()
+    };
+    let site_overview_href = if lang_suffix.is_empty() {
+        base_site_href.clone()
+    } else {
+        let sep = if base_site_href.contains('?') {
+            '&'
+        } else {
+            '?'
+        };
+        format!("{base_site_href}{sep}{lang_suffix}")
+    };
     let admin_href = format!("/v1/cms/sites/{slug}/admin");
 
     let mut chips_html = String::new();
     let mut cards_html = String::new();
 
     if bio_links.is_empty() {
-        for page in app
+        for page in localized_app
             .pages
             .iter()
             .filter(|p| p.nav_placement.as_deref() != Some("hidden"))
             .take(6)
         {
-            let href = format!("{site_overview_href}?page={}", escape_html(&page.slug));
+            let page_sep = if base_site_href.contains('?') {
+                '&'
+            } else {
+                '?'
+            };
+            let href = if lang_suffix.is_empty() {
+                format!("{base_site_href}{page_sep}page={}", escape_html(&page.slug))
+            } else {
+                format!(
+                    "{base_site_href}{page_sep}page={}&{lang_suffix}",
+                    escape_html(&page.slug)
+                )
+            };
             cards_html.push_str(&format!(
                 "<a class=\"bio-link\" href=\"{href}\"><span class=\"bio-icon\">PG</span><span class=\"bio-meta\"><strong>{}</strong><small>{}</small></span><span class=\"bio-arrow\">↗</span></a>",
                 escape_html(&page.title),
@@ -162,7 +231,7 @@ pub fn render_link_in_bio_html(
 
     let html = format!(
         r##"<!doctype html>
-<html lang="en">
+<html lang="{lang_code}" dir="{dir_attr}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -407,6 +476,8 @@ pub fn render_link_in_bio_html(
         site_overview_href = escape_html(&site_overview_href),
         admin_href = escape_html(&admin_href),
         slug_escaped = escape_html(slug),
+        lang_code = escape_html(locale_spec.code),
+        dir_attr = dir_attr,
     );
     Html(html)
 }

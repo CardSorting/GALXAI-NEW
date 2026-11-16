@@ -6,6 +6,8 @@ import type {
   CacheStatsResponse,
   CasBlob,
   CmsAppRecord,
+  CmsChatMessage,
+  CmsChatThread,
   CmsPageOverlay,
   CmsSiteAnalytics,
   CompressionResult,
@@ -728,6 +730,179 @@ export class GalxaiClient {
         updated_at: new Date().toISOString(),
       }),
     );
+  }
+
+  async listOwnerChatThreads(appId: string): Promise<CmsChatThread[]> {
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads`,
+      { method: "GET" },
+      () => [],
+    );
+  }
+
+  async getOwnerChatThread(
+    appId: string,
+    threadId: string,
+  ): Promise<{ thread: CmsChatThread; messages: CmsChatMessage[] }> {
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}`,
+      { method: "GET" },
+      () => {
+        throw new Error("Chat thread unavailable in offline simulation mode");
+      },
+    );
+  }
+
+  async replyToOwnerChatThread(
+    appId: string,
+    threadId: string,
+    body: string,
+    senderName?: string,
+    isInternal?: boolean,
+  ): Promise<{ thread: CmsChatThread; message: CmsChatMessage }> {
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/reply`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          body,
+          sender_name: senderName,
+          is_internal: isInternal ?? false,
+        }),
+      },
+      () => {
+        throw new Error("Owner chat reply unavailable in offline simulation mode");
+      },
+    );
+  }
+
+  async setOwnerChatThreadStatus(
+    appId: string,
+    threadId: string,
+    status: "open" | "resolved",
+  ): Promise<CmsChatThread> {
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/status`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      },
+      () => {
+        throw new Error("Status update unavailable offline");
+      },
+    );
+  }
+
+  async setOwnerChatThreadTags(
+    appId: string,
+    threadId: string,
+    tags: string[],
+  ): Promise<CmsChatThread> {
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/tags`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tags }),
+      },
+      () => {
+        throw new Error("Tag update unavailable offline");
+      },
+    );
+  }
+
+  async suggestOwnerChatReply(
+    appId: string,
+    threadId: string,
+  ): Promise<{ suggested_reply: string; referenced_pages: string[] }> {
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/suggest`,
+      { method: "POST" },
+      () => ({ suggested_reply: "", referenced_pages: [] }),
+    );
+  }
+
+  async markOwnerChatThreadSeen(appId: string, threadId: string): Promise<void> {
+    await this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/seen`,
+      { method: "POST" },
+      () => undefined,
+    ).catch(() => undefined);
+  }
+
+  async sendOwnerTyping(
+    appId: string,
+    threadId: string,
+    isTyping: boolean,
+  ): Promise<void> {
+    await this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/typing`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_typing: isTyping }),
+      },
+      () => undefined,
+    ).catch(() => undefined);
+  }
+
+  async setOwnerChatPresence(appId: string, online: boolean): Promise<void> {
+    await this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/presence`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ online }),
+      },
+      () => undefined,
+    ).catch(() => undefined);
+  }
+
+  subscribeOwnerChatEvents(
+    appId: string,
+    onEvent: (eventName: string, data: unknown) => void,
+  ): () => void {
+    const controller = new AbortController();
+    const url = this.url(`/v1/cms/apps/${encodeURIComponent(appId)}/chat/events`);
+    void (async () => {
+      try {
+        const res = await fetch(url, {
+          headers: this.headers(),
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split(/\n\n/);
+          buffer = frames.pop() ?? "";
+          for (const frame of frames) {
+            let evName = "message";
+            const dataLines: string[] = [];
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+            }
+            if (dataLines.length > 0) {
+              try {
+                onEvent(evName, JSON.parse(dataLines.join("\n")));
+              } catch {
+                // ignore keepalive / non-JSON frame
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore abort / offline disconnect
+      }
+    })();
+    return () => controller.abort();
   }
 
   async deleteCmsApp(appId: string): Promise<void> {

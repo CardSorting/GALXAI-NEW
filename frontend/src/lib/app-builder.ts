@@ -16,6 +16,7 @@ import {
   type GeneratedAppBundle,
 } from "./cms-templates.ts";
 import { parseBioChatIntent } from "./cms-bio.ts";
+import { getCmsLocaleSpec, parseLocaleIntentFromPrompt } from "./cms-i18n.ts";
 import {
   buildMicroStylesCss,
   createBlueprintPage,
@@ -226,11 +227,37 @@ function mutateExistingApp(
       summary: "HEAV3NS-MICRO synced CSS variables without touching HEAV3NS-PRESS core",
     });
   } else if (!targetElement && pagesFile) {
+    const localeIntent = parseLocaleIntentFromPrompt(prompt);
     const bioIntent = parseBioChatIntent(prompt, pages, theme.siteTitle);
     const wantsSection =
       (lower.includes("section") || lower.includes("strip") || lower.includes("banner")) &&
       !lower.includes("page");
-    if (bioIntent.matched) {
+    if (localeIntent) {
+      const mergedEnabled = Array.from(
+        new Set([...(theme.enabledLocales ?? ["en"]), ...localeIntent.locales]),
+      );
+      const nextTheme = {
+        ...theme,
+        enabledLocales: localeIntent.enableAll ? localeIntent.locales : mergedEnabled,
+        ...(localeIntent.setDefaultLocale
+          ? { defaultLocale: localeIntent.setDefaultLocale }
+          : {}),
+      };
+      pagesFile.content = serializeMicroPagesFile(nextTheme, pages);
+      const labels = (nextTheme.enabledLocales ?? [])
+        .slice(0, 5)
+        .map((c) => getCmsLocaleSpec(c).nativeName)
+        .join(", ");
+      const suffix =
+        (nextTheme.enabledLocales?.length ?? 0) > 5
+          ? ` (+${(nextTheme.enabledLocales?.length ?? 0) - 5} more)`
+          : "";
+      actions.push({
+        path: "src/micro/pages.ts",
+        action: "updated",
+        summary: `HEAV3NS-MICRO enabled ${nextTheme.enabledLocales?.length ?? 1} site languages: ${labels}${suffix}`,
+      });
+    } else if (bioIntent.matched) {
       pagesFile.content = serializeMicroPagesFile(theme, bioIntent.pages);
       actions.push({
         path: "src/micro/pages.ts",

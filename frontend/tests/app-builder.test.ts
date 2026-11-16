@@ -564,6 +564,7 @@ test("Link in Bio template and dynamic chat updates for accounts and handle", ()
 });
 
 import { encodeQrMatrix, renderQrSvgDataUri } from "../src/lib/qr-svg.ts";
+import { CMS_LOCALES, normalizeCmsLocale, resolveLocalizedPageCopy } from "../src/lib/cms-i18n.ts";
 
 test("Zero-dependency QR SVG encoder generates valid scannable matrices for external links", () => {
   const mat = encodeQrMatrix("https://instagram.com/aurora");
@@ -579,4 +580,76 @@ test("Zero-dependency QR SVG encoder generates valid scannable matrices for exte
   const longMat = encodeQrMatrix(`https://example.com/${"a".repeat(220)}`);
   assert.ok(longMat);
   assert.equal(longMat.size, 61);
+});
+
+test("Contact page renders Facebook Messenger UI even when sections array is empty", () => {
+  const base = generateAppFromPrompt("Create a docs site", "build");
+  const appTsx = base.files.find((f) => f.path === "src/App.tsx");
+  assert.ok(appTsx);
+  assert.ok(
+    appTsx.content.includes('activePage.slug === "contact"'),
+    "Contact Messenger widget must render unconditionally outside sections.map()",
+  );
+  assert.ok(
+    appTsx.content.includes('["General", "Pricing", "Sales", "Support"]') &&
+      appTsx.content.includes("Send thumbs up"),
+    "Contact Messenger includes topic pills and quick thumbs-up action",
+  );
+  assert.ok(!appTsx.content.includes("sec === (activePage.sections || [])[0]"));
+});
+
+test("Multilingual CMS supports all 19 locales including RTL Arabic, theme persistence, and chat prompts", () => {
+  assert.equal(CMS_LOCALES.length, 19);
+  const expectedCodes = [
+    "en", "zh-CN", "ja-JP", "vi", "id", "ko-KR", "es-419", "pt-BR", "ru", "uk",
+    "fr", "de", "zh-TW", "hi", "tr", "it", "pl", "ar", "ca",
+  ];
+  for (const code of expectedCodes) {
+    assert.ok(CMS_LOCALES.some((l) => l.code === code), `Missing locale ${code}`);
+  }
+  assert.equal(CMS_LOCALES.find((l) => l.code === "ar")?.rtl, true);
+  assert.equal(normalizeCmsLocale("zh_hans"), "zh-CN");
+  assert.equal(normalizeCmsLocale("zh-Hant"), "zh-TW");
+  assert.equal(normalizeCmsLocale("es-MX"), "es-419");
+
+  const base = generateAppFromPrompt("Create a global showcase site", "build");
+  const multi = generateAppFromPrompt("Enable all 19 languages", "build", base.files);
+  const theme = extractMicroThemeFromFiles(multi.files);
+  assert.equal(theme.enabledLocales?.length, 19);
+
+  const subset = generateAppFromPrompt(
+    "Add Japanese, Arabic, and French language support",
+    "build",
+    base.files,
+  );
+  const subsetTheme = extractMicroThemeFromFiles(subset.files);
+  assert.ok(subsetTheme.enabledLocales?.includes("ja-JP"));
+  assert.ok(subsetTheme.enabledLocales?.includes("ar"));
+  assert.ok(subsetTheme.enabledLocales?.includes("fr"));
+
+  const localized = resolveLocalizedPageCopy(
+    {
+      slug: "home",
+      title: "Home",
+      badge: "v1",
+      summary: "Welcome",
+      body: ["Hello"],
+      translations: {
+        "zh-CN": { title: "首页", badge: "新版", summary: "欢迎", body: ["你好世界"] },
+      },
+    },
+    "zh-CN",
+  );
+  assert.equal(localized.title, "首页");
+  assert.deepEqual(localized.body, ["你好世界"]);
+
+  const appTsx = multi.files.find((f) => f.path === "src/App.tsx");
+  assert.ok(appTsx && appTsx.content.includes("SITE_LOCALES"));
+  const jsOut = transpileTsxToJs(appTsx.content);
+  assert.ok(jsOut.includes("SITE_LOCALES"));
+
+  const rtlPreview = buildPreviewHtml(multi.files, "app_rtl_preview", false, "ar");
+  assert.ok(rtlPreview.includes('<html lang="ar" dir="rtl" data-galxai-preview-locale="ar">'));
+  assert.ok(rtlPreview.includes('window.__GALXAI_PREVIEW_LOCALE__ = "ar"'));
+  assert.ok(jsOut.includes("SPA_UI_LABELS"));
 });

@@ -22,6 +22,7 @@ import { CommandPalette } from "@/components/ui/CommandPalette";
 import { Dialog } from "@/components/ui/Dialog";
 import { ToastProvider, useToast } from "@/components/ui/Toast";
 import { CmsAnalyticsPage } from "@/components/workspace/CmsAnalyticsPage";
+import { CmsChatInbox } from "@/components/workspace/CmsChatInbox";
 import { WorkspaceView } from "@/components/WorkspaceView";
 import {
   DEFAULT_SETTINGS,
@@ -258,6 +259,10 @@ function AppShell() {
                 <Route
                   path={`${APP_ROUTES.analytics}/:appId`}
                   element={<CmsAnalyticsPage apps={ws.apps} settings={ws.settings} />}
+                />
+                <Route
+                  path={`${APP_ROUTES.inbox}/:appId`}
+                  element={<CmsChatInbox apps={ws.apps} settings={ws.settings} />}
                 />
                 <Route
                   path={APP_ROUTES.settings}

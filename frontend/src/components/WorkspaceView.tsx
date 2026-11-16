@@ -37,7 +37,9 @@ import { TracePanel } from "@/components/workspace/TracePanel";
 import { VersionHistoryDrawer } from "@/components/workspace/VersionHistoryDrawer";
 import { WorkspaceHeader } from "@/components/workspace/WorkspaceHeader";
 import { buildPreviewHtml } from "@/lib/app-builder";
+import { ALL_CMS_LOCALE_CODES, normalizeCmsLocale } from "@/lib/cms-i18n";
 import { buildAppUrl } from "@/lib/domain-utils";
+import { extractMicroThemeFromFiles } from "@/lib/micro-cms-sync";
 import { cn } from "@/lib/utils";
 import type {
   BuilderApp,
@@ -145,6 +147,7 @@ export function WorkspaceView({
   const [visualEditMode, setVisualEditMode] = useState(false);
   const [selectedTarget, setSelectedTarget] =
     useState<SelectedElementTarget | null>(null);
+  const [previewLocale, setPreviewLocale] = useState<string>("en");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -155,10 +158,24 @@ export function WorkspaceView({
   const containerRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
 
+  const themeMeta = useMemo(
+    () => (app ? extractMicroThemeFromFiles(app.files) : null),
+    [app],
+  );
+  const availableLocales = useMemo(() => {
+    if (!themeMeta) return ["en"];
+    return themeMeta.enabledLocales?.length
+      ? themeMeta.enabledLocales
+      : [...ALL_CMS_LOCALE_CODES];
+  }, [themeMeta]);
+
   // Debounce preview HTML so rapid code edits don't flicker the iframe
   const rawPreviewHtml = useMemo(
-    () => (app ? buildPreviewHtml(app.files, app.id, visualEditMode) : ""),
-    [app, visualEditMode],
+    () =>
+      app
+        ? buildPreviewHtml(app.files, app.id, visualEditMode, previewLocale)
+        : "",
+    [app, visualEditMode, previewLocale],
   );
   const [debouncedPreviewHtml, setDebouncedPreviewHtml] =
     useState(rawPreviewHtml);
@@ -175,6 +192,9 @@ export function WorkspaceView({
     setSelectedTarget(null);
     setIsPreviewExpanded(false);
     setSelectedFilePath("index.html");
+    setPreviewLocale(
+      app ? normalizeCmsLocale(extractMicroThemeFromFiles(app.files).defaultLocale) : "en",
+    );
   }, [app?.id]);
 
   // Escape exits Visual Edit mode
@@ -516,7 +536,7 @@ export function WorkspaceView({
                 )}
               >
                 <iframe
-                  key={`${app.id}-${app.activeVersion}-${previewKey}`}
+                  key={`${app.id}-${app.activeVersion}-${previewLocale}-${previewKey}`}
                   title={`${app.name} Live Preview`}
                   srcDoc={debouncedPreviewHtml}
                   sandbox="allow-scripts allow-forms allow-modals"
@@ -550,7 +570,9 @@ export function WorkspaceView({
           publishedSlug={app.published?.isPublished ? app.published.slug : undefined}
           syncStatus={microSyncStatus}
           activeSection={cmsSection}
+          previewLocale={previewLocale}
           onSelectSection={setCmsSection}
+          onPreviewLocaleChange={setPreviewLocale}
           onOpenPreview={() => {
             setActiveTab("preview");
             setMobilePane("preview");
@@ -734,6 +756,9 @@ export function WorkspaceView({
                 onOpenNewTab={openInNewTab}
                 isPreviewExpanded={isPreviewExpanded}
                 onToggleExpand={() => setIsPreviewExpanded((v) => !v)}
+                previewLocale={previewLocale}
+                availableLocales={availableLocales}
+                onSelectPreviewLocale={setPreviewLocale}
               />
             )}
 

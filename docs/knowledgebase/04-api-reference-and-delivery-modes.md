@@ -234,9 +234,12 @@ Returns `200 OK` with a JSON array of [`AttributionRecord`](../../src/domain/run
 
 ---
 
-## 5. Multi-Tenant CMS, Link-in-Bio, QR, NFC & Analytics (`src/ui/cms_api.rs`)
+## 5. Multi-Tenant CMS, Link-in-Bio, QR, NFC, Analytics & Live Chat (`src/ui/cms_api.rs`, `src/ui/cms_chat_api.rs`)
 
 - **App Lifecycle & Publishing**: `POST`/`GET /v1/cms/apps`, `GET`/`DELETE /v1/cms/apps/:app_id`, `POST /v1/cms/apps/:app_id/micro`, `POST`/`DELETE /v1/cms/apps/:app_id/publish`, and `GET /v1/cms/apps/:app_id/analytics` (`Cache-Control: no-store`).
 - **Site & Discovery Routes**: `GET /v1/cms/sites/:slug`, `/preview`, `/pages/:page_slug`, `/feed.json`, `/sitemap.xml`, `/robots.txt`, `/atom.xml`, `/rss.xml`, `/llms.txt`, and `/v1/cms/resolve/:host`.
 - **In-Person Sharing & Visitor Analytics**: `GET /v1/cms/sites/:slug/bio`, `GET /v1/cms/sites/:slug/go/:link_id` (`302 Found`, `no-store`), `GET /v1/cms/sites/:slug/qr.svg` (`ETag` + `Vary`), `GET /v1/cms/sites/:slug/contact.vcf` (`vCard 3.0`), and `GET /v1/cms/sites/:slug/admin` (`no-store`). See [**KB-07**](07-cms-link-in-bio-qr-nfc-and-analytics.md) for full details.
+- **Live Messenger Chat (Visitor & Owner Inbox)**:
+  - **Visitor**: `POST /v1/cms/sites/:slug/chat/messages`, `POST /v1/cms/sites/:slug/chat/typing`, `GET /v1/cms/sites/:slug/chat/presence`, `GET /v1/cms/sites/:slug/chat/threads/:thread_id`, `POST .../seen`, `POST .../csat`, and `GET /v1/cms/sites/:slug/chat/events` (`text/event-stream`).
+  - **Owner (Tenant Bearer)**: `GET /v1/cms/apps/:app_id/chat/threads`, `POST /v1/cms/apps/:app_id/chat/presence`, `GET /v1/cms/apps/:app_id/chat/threads/:thread_id`, `POST .../reply` (supports `is_internal` private notes), `POST .../suggest` (site-grounded AI draft), `POST .../typing`, `POST .../seen`, `POST .../status`, `POST .../tags`, and `GET /v1/cms/apps/:app_id/chat/events` (`text/event-stream`). See [**KB-08**](08-cms-live-messenger-chat-and-owner-inbox.md) for full details.
 

@@ -201,6 +201,13 @@ export function PublishDialog({
                 </a>
                 <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
                 <a
+                  href={`/inbox/${encodeURIComponent(app.id)}`}
+                  className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
+                >
+                  Messenger Inbox
+                </a>
+                <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
+                <a
                   href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/feed.json`}
                   target="_blank"
                   rel="noreferrer"

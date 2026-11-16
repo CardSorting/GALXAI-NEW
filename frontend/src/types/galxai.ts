@@ -357,7 +357,45 @@ export interface CmsSiteAnalytics {
   updated_at: string;
 }
 
+export interface CmsChatMessage {
+  id: string;
+  thread_id: string;
+  sender_role: "visitor" | "owner";
+  sender_name: string;
+  body: string;
+  is_internal?: boolean;
+  created_at: string;
+}
+
+export interface CmsChatThread {
+  thread_id: string;
+  app_id: string;
+  slug: string;
+  visitor_name: string;
+  visitor_email?: string;
+  visitor_locale?: string;
+  source_page?: string;
+  topic?: string;
+  visited_pages?: string[];
+  tags?: string[];
+  status?: "open" | "resolved";
+  csat_rating?: number;
+  csat_comment?: string;
+  last_message_preview: string;
+  unread_owner_count: number;
+  unread_visitor_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export type CmsNavPlacement = "auto" | "header" | "footer" | "hidden";
+
+export interface CmsPageTranslation {
+  title: string;
+  badge: string;
+  summary: string;
+  body: string[];
+}
 
 export interface CmsPageOverlay {
   slug: string;
@@ -368,6 +406,7 @@ export interface CmsPageOverlay {
   sections?: CmsSectionBlock[];
   nav_placement?: CmsNavPlacement;
   nav_group?: string;
+  translations?: Record<string, CmsPageTranslation>;
   version?: number;
   sha256_hash?: string;
   updated_at?: string | null;

@@ -346,6 +346,7 @@ export function buildPreviewHtml(
   files: AppFile[],
   previewId?: string,
   visualEditMode = false,
+  previewLocale?: string,
 ): string {
   const htmlFile = files.find((f) => f.path === "index.html");
   const cssFile = files.find((f) => f.path === "src/styles.css" || f.path === "styles.css");
@@ -357,6 +358,8 @@ export function buildPreviewHtml(
     : '<div id="root"></div>';
   const css = cssFile?.content ?? "";
   const themeMeta = extractMicroThemeFromFiles(files);
+  const resolvedLocale = (previewLocale || themeMeta.defaultLocale || "en").trim() || "en";
+  const resolvedDir = resolvedLocale.toLowerCase().startsWith("ar") ? "rtl" : "ltr";
   const seoTitle = escapeHtmlAttr(themeMeta.siteTitle || "HEAV3NS-PRESS Site");
   const seoDesc = escapeHtmlAttr(themeMeta.subtitle || "Published on HEAV3NS-PRESS + HEAV3NS-MICRO");
   const pagesJs = pagesFile ? transpileTsxToJs(pagesFile.content) : "";
@@ -366,6 +369,7 @@ export function buildPreviewHtml(
     .join("\n")
     .replace(/<\/script/gi, "<\\/script");
   const safeId = JSON.stringify(previewId ?? "");
+  const safeLocale = JSON.stringify(resolvedLocale);
 
   const visualEditBridge = visualEditMode
     ? `
@@ -414,7 +418,7 @@ export function buildPreviewHtml(
     : "";
 
   return `<!doctype html>
-<html lang="en">
+<html lang="${escapeHtmlAttr(resolvedLocale)}" dir="${resolvedDir}" data-galxai-preview-locale="${escapeHtmlAttr(resolvedLocale)}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -434,6 +438,7 @@ export function buildPreviewHtml(
 <body class="min-h-screen bg-slate-50 text-slate-900 antialiased">
   ${rawBody}
   <script>
+    window.__GALXAI_PREVIEW_LOCALE__ = ${safeLocale};
     (function() {
       var pid = ${safeId};
       function emit(level, message) {
@@ -565,6 +570,9 @@ export function buildPreviewHtml(
       (vnode.children || []).forEach(function(c) {
         el.appendChild(__mountNode(c));
       });
+      if (vnode.tag === "select" && props.value !== undefined && props.value !== null) {
+        el.value = String(props.value);
+      }
       return el;
     }
 

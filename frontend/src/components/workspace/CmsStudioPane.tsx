@@ -20,8 +20,10 @@ import {
 import { BioQrModal, type BioQrTarget } from "@/components/workspace/BioQrModal";
 import { CmsDesignPanel } from "@/components/workspace/CmsDesignPanel";
 import { CmsPageNavControls } from "@/components/workspace/CmsPageNavControls";
+import { CmsPageTranslationBar } from "@/components/workspace/CmsPageTranslationBar";
 import { CmsSectionEditor } from "@/components/workspace/CmsSectionEditor";
 import { resolveSiteNavigation } from "@/lib/cms-nav";
+import { getCmsLocaleSpec, normalizeCmsLocale } from "@/lib/cms-i18n";
 import {
   buildMicroStylesCss,
   createBlueprintPage,
@@ -46,7 +48,9 @@ interface CmsStudioPaneProps {
   publishedSlug?: string;
   syncStatus?: "idle" | "saving" | "saved" | "local";
   activeSection?: StudioSection;
+  previewLocale?: string;
   onSelectSection?: (section: StudioSection) => void;
+  onPreviewLocaleChange?: (locale: string) => void;
   onOpenPreview?: () => void;
   onUpdateFile: (path: string, content: string) => void;
   onAskAgent: (prompt: string) => void;
@@ -58,7 +62,9 @@ export function CmsStudioPane({
   publishedSlug,
   syncStatus = "idle",
   activeSection,
+  previewLocale,
   onSelectSection,
+  onPreviewLocaleChange,
   onOpenPreview,
   onUpdateFile,
   onAskAgent,
@@ -76,6 +82,7 @@ export function CmsStudioPane({
   const [draggedSecIdx, setDraggedSecIdx] = useState<number | null>(null);
   const [dragOverSecIdx, setDragOverSecIdx] = useState<number | null>(null);
   const [qrTarget, setQrTarget] = useState<BioQrTarget | null>(null);
+  const [editingLocale, setEditingLocale] = useState<string>("base");
   const pages = useMemo(() => extractMicroPagesFromFiles(files), [files]);
   const theme = useMemo(() => extractMicroThemeFromFiles(files), [files]);
   const navPlan = useMemo(() => resolveSiteNavigation(pages), [pages]);
@@ -462,7 +469,7 @@ export function CmsStudioPane({
                 </button>
               </div>
               <div className="flex flex-wrap gap-1">
-                {(["bio", "pricing", "faq", "changelog", "about", "privacy", "cookies", "terms"] as const).map((bp) => (
+                {(["bio", "contact", "pricing", "faq", "changelog", "about", "privacy", "cookies", "terms"] as const).map((bp) => (
                   <button
                     key={bp}
                     type="button"
@@ -556,8 +563,15 @@ export function CmsStudioPane({
                       onClick={() => setSelectedSlug(p.slug)}
                       className="min-w-0 flex-1 text-left cursor-pointer"
                     >
-                      <div className="truncate text-xs font-medium text-foreground">
-                        {p.title}
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-medium text-foreground">
+                          {p.title}
+                        </span>
+                        {p.translations && Object.keys(p.translations).length > 0 && (
+                          <span className="rounded bg-primary/10 px-1 py-0.5 font-mono text-[9px] font-semibold text-primary shrink-0">
+                            {Object.keys(p.translations).length}L
+                          </span>
+                        )}
                       </div>
                       <div className="truncate font-mono text-[10px] text-muted-foreground">
                         /{p.slug}
@@ -637,103 +651,206 @@ export function CmsStudioPane({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="space-y-1 block">
-                  <span className="text-[11px] font-medium text-muted-foreground">
-                    Page Title
-                  </span>
-                  <input
-                    type="text"
-                    value={activePage.title}
-                    onChange={(e) => updateActivePage({ title: e.target.value })}
-                    className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
-                  />
-                </label>
-                <label className="space-y-1 block">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      URL Slug
-                    </span>
-                    {isDuplicateSlug && (
-                      <span role="alert" className="text-[10px] font-medium text-destructive">
-                        Duplicate slug
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    type="text"
-                    value={activePage.slug}
-                    aria-invalid={isDuplicateSlug}
-                    onChange={(e) =>
-                      updateActivePage({
-                        slug: e.target.value
-                          .toLowerCase()
-                          .replace(/[^a-z0-9-]+/g, "-"),
-                      })
-                    }
-                    onBlur={() =>
-                      updateActivePage({
-                        slug: slugifyPageTitle(activePage.slug),
-                      })
-                    }
-                    className={cn(
-                      "w-full rounded-lg border bg-card px-3 py-1.5 font-mono text-xs text-foreground focus:outline-none",
-                      isDuplicateSlug
-                        ? "border-destructive focus:border-destructive"
-                        : "border-border focus:border-primary",
-                    )}
-                  />
-                </label>
-              </div>
-
-              <label className="space-y-1 block">
-                <span className="text-[11px] font-medium text-muted-foreground">
-                  Section Badge
-                </span>
-                <input
-                  type="text"
-                  value={activePage.badge}
-                  onChange={(e) => updateActivePage({ badge: e.target.value })}
-                  className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
-                />
-              </label>
-
-              <CmsPageNavControls
-                page={activePage}
-                navPlan={navPlan}
-                onUpdate={updateActivePage}
+              <CmsPageTranslationBar
+                enabledLocales={theme.enabledLocales}
+                defaultLocale={theme.defaultLocale}
+                editingLocale={editingLocale}
+                translatedKeys={Object.keys(activePage.translations ?? {})}
+                hasOverride={
+                  editingLocale !== "base" &&
+                  Boolean(activePage.translations?.[editingLocale])
+                }
+                onChangeLocale={(loc) => {
+                  setEditingLocale(loc);
+                  if (loc === "base") {
+                    onPreviewLocaleChange?.(normalizeCmsLocale(theme.defaultLocale));
+                  } else {
+                    onPreviewLocaleChange?.(loc);
+                  }
+                }}
+                onCopyBase={() => {
+                  if (editingLocale === "base") return;
+                  updateActivePage({
+                    translations: {
+                      ...(activePage.translations ?? {}),
+                      [editingLocale]: {
+                        title: activePage.title,
+                        badge: activePage.badge,
+                        summary: activePage.summary,
+                        body: [...activePage.body],
+                      },
+                    },
+                  });
+                }}
+                onAskAiTranslate={() => {
+                  if (editingLocale === "base" || isStreaming) return;
+                  const spec = getCmsLocaleSpec(editingLocale);
+                  onAskAgent(
+                    `Translate page "${activePage.title}" (/${activePage.slug}) into ${spec.nativeName} (${spec.code}) inside activePage.translations["${spec.code}"], keeping the tone natural and concise.`,
+                  );
+                }}
+                onPreviewLocale={() => {
+                  if (editingLocale !== "base") {
+                    onPreviewLocaleChange?.(editingLocale);
+                  }
+                  onOpenPreview?.();
+                }}
+                onClearTranslation={() => {
+                  if (editingLocale === "base" || !activePage.translations) return;
+                  const nextMap = { ...activePage.translations };
+                  delete nextMap[editingLocale];
+                  updateActivePage({
+                    translations:
+                      Object.keys(nextMap).length > 0 ? nextMap : undefined,
+                  });
+                }}
               />
 
-              <label className="space-y-1 block">
-                <span className="text-[11px] font-medium text-muted-foreground">
-                  Lead Summary
-                </span>
-                <textarea
-                  rows={2}
-                  value={activePage.summary}
-                  onChange={(e) => updateActivePage({ summary: e.target.value })}
-                  className="w-full rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
-                />
-              </label>
+              {(() => {
+                const isTranslation = editingLocale !== "base";
+                const tr = isTranslation
+                  ? activePage.translations?.[editingLocale]
+                  : undefined;
+                const displayTitle = isTranslation ? (tr?.title ?? "") : activePage.title;
+                const displayBadge = isTranslation ? (tr?.badge ?? "") : activePage.badge;
+                const displaySummary = isTranslation
+                  ? (tr?.summary ?? "")
+                  : activePage.summary;
+                const displayBody = isTranslation
+                  ? (tr?.body ?? []).join("\n\n")
+                  : activePage.body.join("\n\n");
 
-              <label className="space-y-1 block">
-                <span className="text-[11px] font-medium text-muted-foreground">
-                  Body Paragraphs (blank line separates blocks)
-                </span>
-                <textarea
-                  rows={5}
-                  value={activePage.body.join("\n\n")}
-                  onChange={(e) =>
-                    updateActivePage({
-                      body: e.target.value
-                        .split(/\n{2,}/)
-                        .map((b) => b.trim())
-                        .filter(Boolean),
-                    })
+                const patchCopy = (
+                  field: "title" | "badge" | "summary" | "body",
+                  value: string | string[],
+                ) => {
+                  if (!isTranslation) {
+                    updateActivePage({ [field]: value } as Partial<CmsPageOverlay>);
+                    return;
                   }
-                  className="w-full rounded-lg border border-border bg-card px-3 py-2 text-xs leading-relaxed text-foreground focus:border-primary focus:outline-none"
-                />
-              </label>
+                  const current = activePage.translations?.[editingLocale] ?? {
+                    title: activePage.title,
+                    badge: activePage.badge,
+                    summary: activePage.summary,
+                    body: [...activePage.body],
+                  };
+                  updateActivePage({
+                    translations: {
+                      ...(activePage.translations ?? {}),
+                      [editingLocale]: { ...current, [field]: value },
+                    },
+                  });
+                };
+
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="space-y-1 block">
+                        <span className="text-[11px] font-medium text-muted-foreground">
+                          {isTranslation ? `Page Title (${editingLocale})` : "Page Title"}
+                        </span>
+                        <input
+                          type="text"
+                          value={displayTitle}
+                          placeholder={activePage.title}
+                          onChange={(e) => patchCopy("title", e.target.value)}
+                          className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
+                        />
+                      </label>
+                      <label className="space-y-1 block">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            URL Slug
+                          </span>
+                          {isDuplicateSlug && (
+                            <span role="alert" className="text-[10px] font-medium text-destructive">
+                              Duplicate slug
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          value={activePage.slug}
+                          aria-invalid={isDuplicateSlug}
+                          onChange={(e) =>
+                            updateActivePage({
+                              slug: e.target.value
+                                .toLowerCase()
+                                .replace(/[^a-z0-9-]+/g, "-"),
+                            })
+                          }
+                          onBlur={() =>
+                            updateActivePage({
+                              slug: slugifyPageTitle(activePage.slug),
+                            })
+                          }
+                          className={cn(
+                            "w-full rounded-lg border bg-card px-3 py-1.5 font-mono text-xs text-foreground focus:outline-none",
+                            isDuplicateSlug
+                              ? "border-destructive focus:border-destructive"
+                              : "border-border focus:border-primary",
+                          )}
+                        />
+                      </label>
+                    </div>
+
+                    <label className="space-y-1 block">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        {isTranslation ? `Section Badge (${editingLocale})` : "Section Badge"}
+                      </span>
+                      <input
+                        type="text"
+                        value={displayBadge}
+                        placeholder={activePage.badge}
+                        onChange={(e) => patchCopy("badge", e.target.value)}
+                        className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
+                      />
+                    </label>
+
+                    <CmsPageNavControls
+                      page={activePage}
+                      navPlan={navPlan}
+                      onUpdate={updateActivePage}
+                    />
+
+                    <label className="space-y-1 block">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        {isTranslation ? `Lead Summary (${editingLocale})` : "Lead Summary"}
+                      </span>
+                      <textarea
+                        rows={2}
+                        value={displaySummary}
+                        placeholder={activePage.summary}
+                        onChange={(e) => patchCopy("summary", e.target.value)}
+                        className="w-full rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
+                      />
+                    </label>
+
+                    <label className="space-y-1 block">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        {isTranslation
+                          ? `Body Paragraphs (${editingLocale})`
+                          : "Body Paragraphs (blank line separates blocks)"}
+                      </span>
+                      <textarea
+                        rows={5}
+                        value={displayBody}
+                        placeholder={activePage.body.join("\n\n")}
+                        onChange={(e) =>
+                          patchCopy(
+                            "body",
+                            e.target.value
+                              .split(/\n{2,}/)
+                              .map((b) => b.trim())
+                              .filter(Boolean),
+                          )
+                        }
+                        className="w-full rounded-lg border border-border bg-card px-3 py-2 text-xs leading-relaxed text-foreground focus:border-primary focus:outline-none"
+                      />
+                    </label>
+                  </>
+                );
+              })()}
 
               {/* Wix/Framer-style Section Blocks Builder */}
               <div className="space-y-2 border-t border-border/60 pt-3">
@@ -799,6 +916,12 @@ export function CmsStudioPane({
         <CmsDesignPanel
           theme={theme}
           pageCount={pages.length}
+          pages={pages}
+          previewLocale={previewLocale}
+          onSelectPreviewLocale={(loc) => {
+            onPreviewLocaleChange?.(loc);
+            onOpenPreview?.();
+          }}
           onUpdateTheme={updateTheme}
         />
       )}

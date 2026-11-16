@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Eye,
   GitBranch,
+  Globe,
   LayoutTemplate,
   Maximize2,
   Minimize2,
@@ -15,6 +16,7 @@ import {
   Smartphone,
   Tablet,
 } from "lucide-react";
+import { getCmsLocaleSpec } from "@/lib/cms-i18n";
 import { cn } from "@/lib/utils";
 import type { AppVersion } from "@/types/galxai";
 
@@ -37,6 +39,9 @@ interface PreviewToolbarProps {
   onOpenNewTab: () => void;
   isPreviewExpanded: boolean;
   onToggleExpand: () => void;
+  previewLocale?: string;
+  availableLocales?: string[];
+  onSelectPreviewLocale?: (locale: string) => void;
 }
 
 export function PreviewToolbar({
@@ -55,6 +60,9 @@ export function PreviewToolbar({
   onOpenNewTab,
   isPreviewExpanded,
   onToggleExpand,
+  previewLocale,
+  availableLocales,
+  onSelectPreviewLocale,
 }: PreviewToolbarProps) {
   return (
     <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3 bg-background-lighter/80">
@@ -144,6 +152,30 @@ export function PreviewToolbar({
             })}
           </div>
         )}
+
+        {activeTab === "preview" &&
+          availableLocales &&
+          availableLocales.length > 1 &&
+          onSelectPreviewLocale && (
+            <div className="hidden sm:flex items-center gap-1 rounded-lg border border-border bg-background px-1.5 py-0.5 text-xs">
+              <Globe className="h-3 w-3 text-muted-foreground shrink-0" />
+              <select
+                aria-label="Preview language"
+                value={previewLocale || availableLocales[0]}
+                onChange={(e) => onSelectPreviewLocale(e.target.value)}
+                className="bg-transparent text-[11px] font-medium text-foreground focus:outline-none cursor-pointer"
+              >
+                {availableLocales.map((code) => {
+                  const spec = getCmsLocaleSpec(code);
+                  return (
+                    <option key={spec.code} value={spec.code}>
+                      {spec.nativeName}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
 
         {versions.length > 0 && (
           <div className="flex items-center rounded-lg border border-border bg-background">

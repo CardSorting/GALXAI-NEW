@@ -16,18 +16,19 @@ use crate::domain::cms::{CreateCmsAppRequest, MicroUpdateRequest, PublishCmsRequ
 use crate::domain::FabricError;
 use crate::execution::HeavensFabric;
 use crate::ui::cms_bio_renderer::{
-    render_admin_analytics_html, render_bio_vcard, render_link_in_bio_html,
+    render_admin_analytics_html, render_bio_vcard, render_link_in_bio_html_with_locale,
 };
 use crate::ui::cms_feeds::{
     render_atom_xml, render_llms_txt, render_robots_txt, render_rss_xml, render_sitemap_xml,
 };
 use crate::ui::cms_renderer::{
-    extract_site_title_and_subtitle, render_published_site_html_with_route,
+    extract_site_title_and_subtitle, render_published_site_html_with_locale,
 };
 
 #[derive(Debug, Default, Deserialize)]
 pub struct SitePageQuery {
     pub page: Option<String>,
+    pub lang: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -39,6 +40,7 @@ pub struct BioQrQuery {
 #[derive(Debug, Default, Deserialize)]
 pub struct ViaQuery {
     pub via: Option<String>,
+    pub lang: Option<String>,
 }
 
 pub fn cms_router() -> Router<HeavensFabric> {
@@ -102,6 +104,7 @@ pub fn cms_router() -> Router<HeavensFabric> {
         .route("/v1/cms/sites/:slug/rss.xml", get(get_site_rss_handler))
         .route("/v1/cms/sites/:slug/llms.txt", get(get_site_llms_handler))
         .route("/v1/cms/resolve/:host", get(resolve_site_by_host_handler))
+        .merge(crate::ui::cms_chat_api::cms_chat_router())
 }
 
 async fn create_cms_app_handler(
@@ -286,9 +289,18 @@ async fn get_site_preview_html_handler(
                     StatusCode::OK
                 }
             };
+            let accept_lang = headers
+                .get(header::ACCEPT_LANGUAGE)
+                .and_then(|v| v.to_str().ok());
             (
                 status,
-                render_published_site_html_with_route(&app, page_req, Some(&base_href)),
+                render_published_site_html_with_locale(
+                    &app,
+                    page_req,
+                    Some(&base_href),
+                    query.lang.as_deref(),
+                    accept_lang,
+                ),
             )
                 .into_response()
         }
@@ -300,6 +312,7 @@ async fn get_site_page_preview_html_handler(
     State(fabric): State<HeavensFabric>,
     headers: HeaderMap,
     Path((slug, page_slug)): Path<(String, String)>,
+    Query(query): Query<SitePageQuery>,
 ) -> Response {
     let viewer_tenant = extract_tenant(&headers, &fabric).ok();
     match fabric
@@ -320,9 +333,18 @@ async fn get_site_page_preview_html_handler(
             } else {
                 StatusCode::NOT_FOUND
             };
+            let accept_lang = headers
+                .get(header::ACCEPT_LANGUAGE)
+                .and_then(|v| v.to_str().ok());
             (
                 status,
-                render_published_site_html_with_route(&app, Some(&page_slug), Some(&base_href)),
+                render_published_site_html_with_locale(
+                    &app,
+                    Some(&page_slug),
+                    Some(&base_href),
+                    query.lang.as_deref(),
+                    accept_lang,
+                ),
             )
                 .into_response()
         }
@@ -350,10 +372,19 @@ async fn get_site_bio_html_handler(
                 via_q.via.as_deref(),
             );
             let base_href = format!("/v1/cms/sites/{slug}/preview");
+            let accept_lang = headers
+                .get(header::ACCEPT_LANGUAGE)
+                .and_then(|v| v.to_str().ok());
             (
                 StatusCode::OK,
                 [(header::CACHE_CONTROL, "no-store")],
-                render_link_in_bio_html(&app, &slug, Some(&base_href)),
+                render_link_in_bio_html_with_locale(
+                    &app,
+                    &slug,
+                    Some(&base_href),
+                    via_q.lang.as_deref(),
+                    accept_lang,
+                ),
             )
                 .into_response()
         }
@@ -793,9 +824,18 @@ pub async fn serve_published_host_handler(
         Some(s) if !app.pages.iter().any(|p| p.slug == s) => StatusCode::NOT_FOUND,
         _ => StatusCode::OK,
     };
+    let accept_lang = headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|v| v.to_str().ok());
     (
         status,
-        render_published_site_html_with_route(&app, page_req, None),
+        render_published_site_html_with_locale(
+            &app,
+            page_req,
+            None,
+            query.lang.as_deref(),
+            accept_lang,
+        ),
     )
         .into_response()
 }

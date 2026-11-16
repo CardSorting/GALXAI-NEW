@@ -863,3 +863,342 @@ async fn test_cms_link_in_bio_and_zero_maintenance_analytics() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn test_cms_contact_messenger_live_chat_and_thread_isolation() {
+    let dir = std::env::temp_dir().join(format!("galxai_cms_chat_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let fabric = build_production_fabric("secret", Some(&dir), true).unwrap();
+    fabric
+        .ledger
+        .register_tenant_token("tenant_chat", "tok_chat");
+    let router = build_router(fabric);
+
+    let (st, created) = send_json(
+        router.clone(),
+        "POST",
+        "/v1/cms/apps",
+        Some("tok_chat"),
+        Some(json!({
+            "name": "Aurora Support",
+            "description": "Live Messenger Contact",
+            "model": "gpt-4o",
+            "pages": [{
+                "slug": "contact",
+                "title": "Contact",
+                "badge": "Support",
+                "summary": "Message our team live.",
+                "body": ["We reply in real time."]
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let app_id = created["app_id"].as_str().unwrap().to_string();
+
+    let (pub_st, _) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/publish"),
+        Some("tok_chat"),
+        Some(json!({ "slug": "aurora-chat", "visibility": "public" })),
+    )
+    .await;
+    assert_eq!(pub_st, StatusCode::OK);
+
+    // 1. Contact page renders Facebook Messenger-style widget
+    let contact_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/aurora-chat/pages/contact")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(contact_res.status(), StatusCode::OK);
+    let contact_bytes = axum::body::to_bytes(contact_res.into_body(), 256 * 1024)
+        .await
+        .unwrap();
+    let contact_html = String::from_utf8(contact_bytes.to_vec()).unwrap();
+    assert!(contact_html.contains("msgr-shell"));
+    assert!(contact_html.contains("Live Messenger chat"));
+    assert!(contact_html.contains("msgr-topics"));
+    assert!(contact_html.contains("msgr-like-btn"));
+
+    // 2. Visitor creates a new chat thread with email, topic, and page trail
+    let (msg_st, msg_json) = send_json(
+        router.clone(),
+        "POST",
+        "/v1/cms/sites/aurora-chat/chat/messages",
+        None,
+        Some(json!({
+            "sender_name": "Alex",
+            "visitor_email": "alex@example.com",
+            "source_page": "/pricing",
+            "topic": "Pricing",
+            "visited_pages": ["/", "/features", "/pricing"],
+            "body": "Hello! Do you offer enterprise plans?"
+        })),
+    )
+    .await;
+    assert_eq!(msg_st, StatusCode::CREATED);
+    let thread_id = msg_json["thread"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let visitor_token = msg_json["visitor_token"].as_str().unwrap().to_string();
+    assert_eq!(
+        msg_json["thread"]["unread_owner_count"].as_u64().unwrap(),
+        1
+    );
+    assert_eq!(
+        msg_json["thread"]["visitor_email"].as_str().unwrap(),
+        "alex@example.com"
+    );
+    assert_eq!(
+        msg_json["thread"]["source_page"].as_str().unwrap(),
+        "/pricing"
+    );
+    assert_eq!(msg_json["thread"]["topic"].as_str().unwrap(), "Pricing");
+    assert_eq!(
+        msg_json["thread"]["visited_pages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(msg_json["thread"]["status"].as_str().unwrap(), "open");
+
+    // 3. Another visitor without matching visitor_token is rejected (401)
+    let (unauth_st, _) = send_json(
+        router.clone(),
+        "GET",
+        &format!("/v1/cms/sites/aurora-chat/chat/threads/{thread_id}?visitor_token=wrong"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(unauth_st, StatusCode::UNAUTHORIZED);
+
+    // 4. Owner presence, seen receipt, typing signal, list, reply, and resolve workflow
+    let (pres_st, _) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/chat/presence"),
+        Some("tok_chat"),
+        Some(json!({ "online": true })),
+    )
+    .await;
+    assert_eq!(pres_st, StatusCode::OK);
+
+    let (pub_pres_st, pub_pres_val) = send_json(
+        router.clone(),
+        "GET",
+        "/v1/cms/sites/aurora-chat/chat/presence",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(pub_pres_st, StatusCode::OK);
+    assert!(pub_pres_val["online"].as_bool().unwrap());
+
+    let (seen_st, seen_val) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/chat/threads/{thread_id}/seen"),
+        Some("tok_chat"),
+        None,
+    )
+    .await;
+    assert_eq!(seen_st, StatusCode::OK);
+    assert_eq!(seen_val["unread_owner_count"].as_u64().unwrap(), 0);
+
+    let (typ_st, _) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/chat/threads/{thread_id}/typing"),
+        Some("tok_chat"),
+        Some(json!({ "is_typing": true })),
+    )
+    .await;
+    assert_eq!(typ_st, StatusCode::NO_CONTENT);
+
+    let (list_st, threads_val) = send_json(
+        router.clone(),
+        "GET",
+        &format!("/v1/cms/apps/{app_id}/chat/threads"),
+        Some("tok_chat"),
+        None,
+    )
+    .await;
+    assert_eq!(list_st, StatusCode::OK);
+    assert_eq!(threads_val.as_array().unwrap().len(), 1);
+
+    let (rep_st, rep_val) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/chat/threads/{thread_id}/reply"),
+        Some("tok_chat"),
+        Some(json!({ "sender_name": "Owner", "body": "Yes! Happy to share details." })),
+    )
+    .await;
+    assert_eq!(rep_st, StatusCode::OK);
+    assert_eq!(rep_val["thread"]["unread_owner_count"].as_u64().unwrap(), 0);
+    assert_eq!(
+        rep_val["thread"]["unread_visitor_count"].as_u64().unwrap(),
+        1
+    );
+
+    // Owner requests AI suggested draft grounded in published site context
+    let (sug_st, sug_val) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/chat/threads/{thread_id}/suggest"),
+        Some("tok_chat"),
+        None,
+    )
+    .await;
+    assert_eq!(sug_st, StatusCode::OK);
+    assert!(!sug_val["suggested_reply"]
+        .as_str()
+        .unwrap()
+        .trim()
+        .is_empty());
+
+    // Owner adds tags and a private internal whisper note (never exposed to visitor)
+    let (tag_st, tag_val) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/chat/threads/{thread_id}/tags"),
+        Some("tok_chat"),
+        Some(json!({ "tags": ["VIP Lead", "Enterprise"] })),
+    )
+    .await;
+    assert_eq!(tag_st, StatusCode::OK);
+    assert_eq!(
+        tag_val["tags"].as_array().unwrap(),
+        &vec![json!("vip-lead"), json!("enterprise")]
+    );
+
+    let (note_st, note_val) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/chat/threads/{thread_id}/reply"),
+        Some("tok_chat"),
+        Some(json!({
+            "sender_name": "Owner",
+            "is_internal": true,
+            "body": "Internal note: verify annual billing discount before quoting."
+        })),
+    )
+    .await;
+    assert_eq!(note_st, StatusCode::OK);
+    assert!(note_val["message"]["is_internal"].as_bool().unwrap());
+    // Private notes must NOT increment unread_visitor_count or overwrite last public preview
+    assert_eq!(
+        note_val["thread"]["unread_visitor_count"].as_u64().unwrap(),
+        1
+    );
+    assert_eq!(
+        note_val["thread"]["last_message_preview"].as_str().unwrap(),
+        "Yes! Happy to share details."
+    );
+
+    let (res_st, res_val) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/chat/threads/{thread_id}/status"),
+        Some("tok_chat"),
+        Some(json!({ "status": "resolved" })),
+    )
+    .await;
+    assert_eq!(res_st, StatusCode::OK);
+    assert_eq!(res_val["status"].as_str().unwrap(), "resolved");
+
+    // Visitor submits CSAT rating + comment on resolved thread
+    let (csat_st, csat_val) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/sites/aurora-chat/chat/threads/{thread_id}/csat"),
+        None,
+        Some(json!({
+            "visitor_token": visitor_token,
+            "rating": 5,
+            "comment": "Super fast help!"
+        })),
+    )
+    .await;
+    assert_eq!(csat_st, StatusCode::OK);
+    assert_eq!(csat_val["csat_rating"].as_u64().unwrap(), 5);
+    assert_eq!(
+        csat_val["csat_comment"].as_str().unwrap(),
+        "Super fast help!"
+    );
+
+    // Non-contact preview includes interactive floating Messenger drawer + proactive teaser
+    let prev_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/aurora-chat/preview")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let prev_bytes = axum::body::to_bytes(prev_res.into_body(), 256 * 1024)
+        .await
+        .unwrap();
+    let prev_html = String::from_utf8(prev_bytes.to_vec()).unwrap();
+    assert!(prev_html.contains("msgr-float-drawer"));
+    assert!(prev_html.contains("msgr-float-tease"));
+
+    // 5. Visitor reads full conversation (internal note MUST be redacted from visitor view)
+    let (get_st, thr_val) = send_json(
+        router.clone(),
+        "GET",
+        &format!(
+            "/v1/cms/sites/aurora-chat/chat/threads/{thread_id}?visitor_token={visitor_token}"
+        ),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(get_st, StatusCode::OK);
+    let msgs = thr_val["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0]["sender_role"].as_str().unwrap(), "visitor");
+    assert_eq!(msgs[1]["sender_role"].as_str().unwrap(), "owner");
+
+    // 6. Owner sets Away -> new visitor thread triggers automatic away receipt confirmation
+    let (away_st, _) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/chat/presence"),
+        Some("tok_chat"),
+        Some(json!({ "online": false })),
+    )
+    .await;
+    assert_eq!(away_st, StatusCode::OK);
+
+    let (away_msg_st, away_msg_val) = send_json(
+        router,
+        "POST",
+        "/v1/cms/sites/aurora-chat/chat/messages",
+        None,
+        Some(json!({ "sender_name": "Sam", "body": "Anyone around on weekend?" })),
+    )
+    .await;
+    assert_eq!(away_msg_st, StatusCode::CREATED);
+    assert!(away_msg_val["auto_reply"]["body"]
+        .as_str()
+        .unwrap()
+        .contains("currently away"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

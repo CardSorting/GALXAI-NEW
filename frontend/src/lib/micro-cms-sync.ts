@@ -17,6 +17,8 @@ export interface MicroThemeConfig {
   radius: MicroRadius;
   layout?: MicroLayout;
   density?: MicroDensity;
+  defaultLocale?: string;
+  enabledLocales?: string[];
 }
 
 export interface MicroDesignPreset {
@@ -242,6 +244,15 @@ export function extractMicroThemeFromFiles(files: AppFile[]): MicroThemeConfig {
     ) {
       result.density = parsed.density;
     }
+    if (typeof parsed.defaultLocale === "string" && parsed.defaultLocale.trim()) {
+      result.defaultLocale = parsed.defaultLocale.trim();
+    }
+    if (Array.isArray(parsed.enabledLocales)) {
+      const cleaned = parsed.enabledLocales
+        .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        .map((x) => x.trim());
+      if (cleaned.length > 0) result.enabledLocales = cleaned;
+    }
     return result;
   } catch {
     return { ...DEFAULT_THEME };
@@ -265,6 +276,10 @@ export function serializeMicroPagesFile(
     radius: theme.radius,
     ...(theme.layout ? { layout: theme.layout } : {}),
     ...(theme.density ? { density: theme.density } : {}),
+    ...(theme.defaultLocale ? { defaultLocale: theme.defaultLocale } : {}),
+    ...(theme.enabledLocales && theme.enabledLocales.length > 0
+      ? { enabledLocales: theme.enabledLocales }
+      : {}),
   };
   return `// HEAV3NS-MICRO Page & Customization Overlay (edits here never mutate HEAV3NS-PRESS core)
 export type CmsSectionBlock =
@@ -272,6 +287,13 @@ export type CmsSectionBlock =
   | { id: string; type: "cards"; heading: string; items: { title: string; tag: string; description: string }[] }
   | { id: string; type: "faq"; heading: string; items: { question: string; answer: string }[] }
   | { id: string; type: "cta"; heading: string; subtext: string; buttonLabel: string };
+
+export interface CmsPageTranslation {
+  title: string;
+  badge: string;
+  summary: string;
+  body: string[];
+}
 
 export interface CmsPage {
   slug: string;
@@ -282,6 +304,7 @@ export interface CmsPage {
   sections?: CmsSectionBlock[];
   nav_placement?: "auto" | "header" | "footer" | "hidden";
   nav_group?: string;
+  translations?: Record<string, CmsPageTranslation>;
 }
 
 export interface MicroTheme {
@@ -293,6 +316,8 @@ export interface MicroTheme {
   radius: "sharp" | "rounded" | "pill";
   layout?: "showcase" | "editorial" | "docs" | "garden";
   density?: "compact" | "comfortable" | "airy";
+  defaultLocale?: string;
+  enabledLocales?: string[];
 }
 
 export const MICRO_THEME: MicroTheme = ${JSON.stringify(normalizedTheme, null, 2)};

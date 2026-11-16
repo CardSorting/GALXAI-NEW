@@ -3,13 +3,17 @@
 
 use axum::response::Html;
 
-use crate::domain::cms::{CmsAppRecord, CmsPageOverlay};
+use crate::domain::cms::{
+    find_cms_locale, negotiate_cms_locale, resolve_page_fields, ui_strings_for_locale,
+    CmsAppRecord, CmsPageOverlay, CmsUiStrings,
+};
 use crate::plumbing::escape_html;
 use crate::ui::cms_feeds::render_seo_head_tags;
 use crate::ui::cms_nav::{
-    build_site_nav_plan, overview_route_href, page_route_href, render_breadcrumb_html,
-    render_docs_outline_html, render_header_navigation_html, render_page_stepper_html,
-    render_structured_footer_html,
+    build_site_nav_plan, overview_route_href_with_lang, page_route_href_with_lang,
+    render_breadcrumb_html_with_lang, render_docs_outline_html_with_lang,
+    render_header_navigation_html_with_lang, render_language_picker_html,
+    render_page_stepper_html_with_lang, render_structured_footer_html_with_lang,
 };
 
 #[derive(Debug, Default)]
@@ -22,6 +26,8 @@ pub(crate) struct MicroSiteTheme {
     pub(crate) radius: String,
     pub(crate) layout: String,
     pub(crate) density: String,
+    pub(crate) default_locale: Option<String>,
+    pub(crate) enabled_locales: Vec<String>,
 }
 
 pub(crate) fn extract_micro_theme(app: &CmsAppRecord) -> MicroSiteTheme {
@@ -104,6 +110,18 @@ pub(crate) fn extract_micro_theme(app: &CmsAppRecord) -> MicroSiteTheme {
         }
         if let Some(s) = val.get("density").and_then(|v| v.as_str()) {
             theme.density = s.to_string();
+        }
+        if let Some(s) = val.get("defaultLocale").and_then(|v| v.as_str()) {
+            if !s.trim().is_empty() {
+                theme.default_locale = Some(s.trim().to_string());
+            }
+        }
+        if let Some(arr) = val.get("enabledLocales").and_then(|v| v.as_array()) {
+            theme.enabled_locales = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect();
         }
     }
     theme
@@ -263,6 +281,8 @@ fn render_page_article_html(
     p: &CmsPageOverlay,
     base_preview_href: Option<&str>,
     is_focused_view: bool,
+    ui: &CmsUiStrings,
+    nav_lang: Option<&str>,
 ) -> String {
     let body = p
         .body
@@ -281,7 +301,7 @@ fn render_page_article_html(
         render_page_sections_html(&p.sections)
     };
     let slug_esc = escape_html(&p.slug);
-    let route_href = page_route_href(&p.slug, base_preview_href);
+    let route_href = page_route_href_with_lang(&p.slug, base_preview_href, nav_lang);
     let route_action = if is_focused_view {
         format!(
             "<a class=\"anchor-link\" href=\"#page-{slug_esc}\" aria-label=\"Permalink to {}\">#</a>",
@@ -294,8 +314,21 @@ fn render_page_article_html(
         )
     };
     let heading_tag = if is_focused_view { "h1" } else { "h2" };
+    let messenger_html =
+        if is_focused_view && (p.slug == "contact" || p.slug.starts_with("contact-")) {
+            let site_slug = base_preview_href
+                .and_then(|h| h.strip_prefix("/v1/cms/sites/"))
+                .and_then(|rest| rest.split('/').next())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("site");
+            crate::ui::cms_messenger_renderer::render_contact_messenger_html_with_ui(
+                &p.title, site_slug, ui,
+            )
+        } else {
+            String::new()
+        };
     format!(
-        "<article id=\"page-{slug_esc}\" class=\"card\" data-slug=\"{slug_esc}\"><div class=\"card-head\"><div class=\"card-title-row\">{badge_html}{route_action}</div><{heading_tag}>{}</{heading_tag}></div><p class=\"card-summary\">{}</p><div class=\"card-prose\">{body}</div>{sections_html}</article>",
+        "<article id=\"page-{slug_esc}\" class=\"card\" data-slug=\"{slug_esc}\"><div class=\"card-head\"><div class=\"card-title-row\">{badge_html}{route_action}</div><{heading_tag}>{}</{heading_tag}></div><p class=\"card-summary\">{}</p><div class=\"card-prose\">{body}</div>{sections_html}{messenger_html}</article>",
         escape_html(&p.title),
         escape_html(&p.summary),
     )
@@ -314,12 +347,59 @@ pub(crate) fn extract_site_title_and_subtitle(app: &CmsAppRecord) -> (String, St
     )
 }
 
+#[cfg(test)]
 pub(crate) fn render_published_site_html_with_route(
     app: &CmsAppRecord,
     requested_slug: Option<&str>,
     base_preview_href: Option<&str>,
 ) -> Html<String> {
+    render_published_site_html_with_locale(app, requested_slug, base_preview_href, None, None)
+}
+
+pub(crate) fn render_published_site_html_with_locale(
+    app: &CmsAppRecord,
+    requested_slug: Option<&str>,
+    base_preview_href: Option<&str>,
+    requested_lang: Option<&str>,
+    accept_lang: Option<&str>,
+) -> Html<String> {
     let theme = extract_micro_theme(app);
+    let active_locale = negotiate_cms_locale(
+        requested_lang,
+        accept_lang,
+        theme.default_locale.as_deref(),
+        &theme.enabled_locales,
+    );
+    let locale_spec = find_cms_locale(active_locale);
+    let ui = ui_strings_for_locale(locale_spec.code);
+    let localized_pages: Vec<CmsPageOverlay> = app
+        .pages
+        .iter()
+        .map(|p| {
+            let (title, badge, summary, body) = resolve_page_fields(
+                &p.title,
+                &p.badge,
+                &p.summary,
+                &p.body,
+                &p.translations,
+                locale_spec.code,
+            );
+            CmsPageOverlay {
+                slug: p.slug.clone(),
+                title: title.to_string(),
+                badge: badge.to_string(),
+                summary: summary.to_string(),
+                body: body.to_vec(),
+                sections: p.sections.clone(),
+                nav_placement: p.nav_placement.clone(),
+                nav_group: p.nav_group.clone(),
+                translations: p.translations.clone(),
+                version: p.version,
+                sha256_hash: p.sha256_hash.clone(),
+                updated_at: p.updated_at,
+            }
+        })
+        .collect();
     let site_title = theme.site_title.as_deref().unwrap_or(&app.name);
     let site_subtitle = theme.subtitle.as_deref().unwrap_or(&app.description);
     let canonical_url = app
@@ -438,21 +518,40 @@ pub(crate) fn render_published_site_html_with_route(
         )
     };
 
-    let nav_plan = build_site_nav_plan(&app.pages);
+    let nav_lang = if requested_lang.is_some()
+        || locale_spec.code
+            != crate::domain::cms::normalize_cms_locale(theme.default_locale.as_deref())
+    {
+        Some(locale_spec.code)
+    } else {
+        None
+    };
+    let nav_plan = build_site_nav_plan(&localized_pages);
     let requested_clean = requested_slug.map(str::trim).filter(|s| !s.is_empty());
-    let focused_page = requested_clean.and_then(|s| app.pages.iter().find(|p| p.slug == s));
+    let focused_page = requested_clean.and_then(|s| localized_pages.iter().find(|p| p.slug == s));
     let active_slug = focused_page.map(|p| p.slug.as_str());
-    let header_nav_html = render_header_navigation_html(&nav_plan, active_slug, base_preview_href);
-    let overview_href = overview_route_href(base_preview_href);
+    let header_nav_html = render_header_navigation_html_with_lang(
+        &nav_plan,
+        active_slug,
+        base_preview_href,
+        nav_lang,
+    );
+    let lang_picker_html = render_language_picker_html(
+        &theme.enabled_locales,
+        locale_spec.code,
+        active_slug,
+        base_preview_href,
+        ui.language_label,
+    );
+    let overview_href = overview_route_href_with_lang(base_preview_href, nav_lang);
 
-    let public_pages: Vec<&CmsPageOverlay> = app
-        .pages
+    let public_pages: Vec<&CmsPageOverlay> = localized_pages
         .iter()
         .filter(|p| p.nav_placement.as_deref() != Some("hidden"))
         .collect();
     let pages_html: String = public_pages
         .iter()
-        .map(|p| render_page_article_html(p, base_preview_href, false))
+        .map(|p| render_page_article_html(p, base_preview_href, false, &ui, nav_lang))
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -475,6 +574,8 @@ html { scroll-behavior: smooth; }
 body { margin: 0; font-family: var(--font-body); background: radial-gradient(1200px 600px at 15% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%), radial-gradient(900px 500px at 90% 0%, color-mix(in srgb, var(--accent2) 14%, transparent), transparent 55%), var(--bg); color: var(--text); line-height: 1.6; }
 .skip-link { position: absolute; left: -9999px; top: 0.5rem; z-index: 100; padding: 0.5rem 0.9rem; border-radius: 8px; background: var(--accent-solid); color: #ffffff; font-weight: 600; text-decoration: none; }
 .skip-link:focus { left: 0.75rem; }
+[dir="rtl"] .skip-link { left: auto; right: -9999px; }
+[dir="rtl"] .skip-link:focus { left: auto; right: 0.75rem; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 .topbar { position: sticky; top: 0; backdrop-filter: blur(12px); background: var(--surface-2); border-bottom: 1px solid var(--border); z-index: 10; }
 .topbar-inner { max-width: 1080px; margin: 0 auto; padding: 0.85rem 1.5rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
@@ -490,6 +591,8 @@ body { margin: 0; font-family: var(--font-body); background: radial-gradient(120
 .nav-more > summary::-webkit-details-marker, .mobile-nav > summary::-webkit-details-marker { display: none; }
 .nav-more-btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; padding: 0.32rem 0.65rem; font-size: 0.82rem; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .nav-more-panel, .mobile-nav-panel { position: absolute; right: 0; top: calc(100% + 0.45rem); min-width: 220px; max-height: 70vh; overflow-y: auto; padding: 0.45rem; border-radius: var(--radius-card); background: var(--surface); border: 1px solid var(--border); box-shadow: 0 14px 36px rgba(0,0,0,0.22); z-index: 40; display: flex; flex-direction: column; gap: 0.2rem; }
+[dir="rtl"] .nav-more-panel, [dir="rtl"] .mobile-nav-panel { right: auto; left: 0; }
+.lang-picker .nav-more-panel { min-width: 196px; }
 .nav-more-link, .mobile-nav-link { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.42rem 0.6rem; border-radius: 6px; color: var(--text); text-decoration: none; font-size: 0.84rem; }
 .nav-more-link:hover, .mobile-nav-link:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .nav-more-link-active { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-weight: 600; }
@@ -578,15 +681,16 @@ footer a:hover { color: var(--accent); }
 "#;
 
     let docs_outline = if layout_name == "docs" && !nav_plan.routable.is_empty() {
-        render_docs_outline_html(&nav_plan, active_slug, base_preview_href)
+        render_docs_outline_html_with_lang(&nav_plan, active_slug, base_preview_href, nav_lang)
     } else {
         String::new()
     };
 
     let main_content = if let Some(page) = focused_page {
-        let crumb = render_breadcrumb_html(site_title, page, base_preview_href);
-        let article = render_page_article_html(page, base_preview_href, true);
-        let pager = render_page_stepper_html(&nav_plan, &page.slug, base_preview_href);
+        let crumb = render_breadcrumb_html_with_lang(site_title, page, base_preview_href, nav_lang);
+        let article = render_page_article_html(page, base_preview_href, true, &ui, nav_lang);
+        let pager =
+            render_page_stepper_html_with_lang(&nav_plan, &page.slug, base_preview_href, nav_lang);
         let body_section = if layout_name == "docs" && !docs_outline.is_empty() {
             format!(
                 "<div class=\"docs-shell\"><aside class=\"docs-nav\" aria-label=\"Page outline\">{docs_outline}</aside><div class=\"docs-stream\">{article}{pager}</div></div>"
@@ -596,10 +700,19 @@ footer a:hover { color: var(--accent); }
         };
         format!("{crumb}{body_section}")
     } else if let Some(missing) = requested_clean {
+        let not_found_btn = if locale_spec.code == "en" {
+            format!("Return to {} Overview", escape_html(site_title))
+        } else {
+            format!(
+                "{} — {}",
+                escape_html(ui.not_found_action),
+                escape_html(site_title)
+            )
+        };
         format!(
-            "<section class=\"card\" role=\"region\" aria-label=\"Page not found\"><span class=\"badge\">404 · Route Not Found</span><h1>Page “{}” not found</h1><p class=\"card-summary\">This route is unavailable in {}.</p><p class=\"card-body\"><a class=\"pager-btn pager-btn-primary\" href=\"{overview_href}\">Return to {} Overview</a></p></section>",
+            "<section class=\"card\" role=\"region\" aria-label=\"Page not found\"><span class=\"badge\">{}</span><h1>Page “{}” not found</h1><p class=\"card-summary\">This route is unavailable in {}.</p><p class=\"card-body\"><a class=\"pager-btn pager-btn-primary\" href=\"{overview_href}\">{not_found_btn}</a></p></section>",
+            escape_html(ui.not_found_badge),
             escape_html(missing),
-            escape_html(site_title),
             escape_html(site_title),
         )
     } else {
@@ -620,13 +733,23 @@ footer a:hover { color: var(--accent); }
         )
     };
 
-    let footer_html = render_structured_footer_html(
+    let footer_html = render_structured_footer_html_with_lang(
         site_title,
         site_subtitle,
         slug_label,
         &nav_plan,
         base_preview_href,
+        nav_lang,
     );
+    let is_contact_view =
+        focused_page.is_some_and(|p| p.slug == "contact" || p.slug.starts_with("contact-"));
+    let launcher_html = if !is_contact_view && base_preview_href.is_some() {
+        crate::ui::cms_messenger_renderer::render_floating_messenger_launcher_html_with_ui(
+            site_title, slug_label, &ui,
+        )
+    } else {
+        String::new()
+    };
     let page_doc_title = match focused_page {
         Some(p) => format!("{} — {}", p.title, site_title),
         None => site_title.to_string(),
@@ -639,9 +762,11 @@ footer a:hover { color: var(--accent); }
         slug_label,
         base_preview_href,
     );
+    let doc_dir = if locale_spec.rtl { "rtl" } else { "ltr" };
 
     let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/><title>{}</title><link rel=\"canonical\" href=\"{}\"/><meta name=\"generator\" content=\"HEAV3NS-PRESS + HEAV3NS-MICRO\"/>{seo_head_tags}<style>{theme_vars_css}\n{base_css}</style>{}</head><body id=\"top\" data-layout=\"{layout_name}\" data-density=\"{density_name}\"><a class=\"skip-link\" href=\"#main-content\">Skip to content</a><header class=\"topbar\"><div class=\"topbar-inner\"><a class=\"brand\" href=\"{overview_href}\"><span class=\"brand-dot\" aria-hidden=\"true\"></span><span>{}</span></a><div class=\"nav-wrap\">{header_nav_html}<input id=\"theme-toggle\" class=\"theme-input\" type=\"checkbox\" aria-label=\"Toggle color theme\"/><label for=\"theme-toggle\" class=\"theme-btn\">Theme</label></div></div></header><main id=\"main-content\">{main_content}</main>{footer_html}</body></html>",
+        "<!doctype html><html lang=\"{}\" dir=\"{doc_dir}\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/><title>{}</title><link rel=\"canonical\" href=\"{}\"/><meta name=\"generator\" content=\"HEAV3NS-PRESS + HEAV3NS-MICRO\"/>{seo_head_tags}<style>{theme_vars_css}\n{base_css}</style>{}</head><body id=\"top\" data-layout=\"{layout_name}\" data-density=\"{density_name}\" data-locale=\"{}\"><a class=\"skip-link\" href=\"#main-content\">{}</a><header class=\"topbar\"><div class=\"topbar-inner\"><a class=\"brand\" href=\"{overview_href}\"><span class=\"brand-dot\" aria-hidden=\"true\"></span><span>{}</span></a><div class=\"nav-wrap\">{header_nav_html}{lang_picker_html}<input id=\"theme-toggle\" class=\"theme-input\" type=\"checkbox\" aria-label=\"Toggle color theme\"/><label for=\"theme-toggle\" class=\"theme-btn\">{}</label></div></div></header><main id=\"main-content\">{main_content}</main>{footer_html}{launcher_html}</body></html>",
+        escape_html(locale_spec.code),
         escape_html(&page_doc_title),
         escape_html(canonical_url),
         if custom_css.is_empty() {
@@ -649,7 +774,10 @@ footer a:hover { color: var(--accent); }
         } else {
             format!("<style data-layer=\"react-client\">{custom_css}</style>")
         },
+        escape_html(locale_spec.code),
+        escape_html(ui.skip_to_content),
         escape_html(site_title),
+        escape_html(ui.theme),
     );
 
     Html(html)
@@ -714,6 +842,7 @@ mod tests {
                 updated_at: Some(now),
                 nav_placement: None,
                 nav_group: None,
+                translations: Default::default(),
             }],
             micro_revision: 3,
             published: Some(CmsPublishRecord {
@@ -778,6 +907,7 @@ mod tests {
                 updated_at: Some(now),
                 nav_placement: None,
                 nav_group: None,
+                translations: Default::default(),
             }],
             micro_revision: 1,
             published: None,
@@ -790,5 +920,141 @@ mod tests {
         assert!(html.contains("data-layout=\"docs\""));
         assert!(html.contains("data-density=\"airy\""));
         assert!(html.contains("<aside class=\"docs-nav\""));
+    }
+
+    #[test]
+    fn render_multilingual_site_supports_all_19_locales_and_rtl_arabic() {
+        use crate::domain::cms::{supported_cms_locales, LocalizedPageCopy};
+        let now = Utc::now();
+        let mut translations = std::collections::BTreeMap::new();
+        translations.insert(
+            "ja-JP".to_string(),
+            LocalizedPageCopy {
+                title: "ホーム".to_string(),
+                badge: "v1".to_string(),
+                summary: "日本語の概要".to_string(),
+                body: vec!["日本語の本文".to_string()],
+            },
+        );
+        translations.insert(
+            "ar".to_string(),
+            LocalizedPageCopy {
+                title: "الرئيسية".to_string(),
+                badge: "الإصدار".to_string(),
+                summary: "ملخص عربي".to_string(),
+                body: vec!["محتوى عربي".to_string()],
+            },
+        );
+        let app = CmsAppRecord {
+            app_id: "cms_i18n".to_string(),
+            tenant_id: "tenant_A".to_string(),
+            name: "Global Studio".to_string(),
+            description: "Worldwide CMS".to_string(),
+            model: "gpt-4o".to_string(),
+            pool_id: None,
+            runtime_manifest: PressRuntimeManifest::for_site("Global Studio"),
+            files: vec![CmsAppFile {
+                path: "src/micro/pages.ts".to_string(),
+                content: r#"export const MICRO_THEME: MicroTheme = {"siteTitle":"Global Studio","subtitle":"Worldwide","accentClass":"indigo","surface":"dark","font":"sans","radius":"rounded","defaultLocale":"en"};"#.to_string(),
+                language: "tsx".to_string(),
+                read_only: false,
+                layer: CmsFileLayer::ReactClient,
+            }],
+            pages: vec![CmsPageOverlay {
+                slug: "home".to_string(),
+                title: "Home".to_string(),
+                badge: "v1".to_string(),
+                summary: "English summary".to_string(),
+                body: vec!["English body".to_string()],
+                sections: vec![],
+                version: 1,
+                sha256_hash: String::new(),
+                updated_at: Some(now),
+                nav_placement: None,
+                nav_group: None,
+                translations,
+            }],
+            micro_revision: 1,
+            published: Some(CmsPublishRecord {
+                is_published: true,
+                publish_target: CmsPublishTarget::Heav3nsPress,
+                micro_engine: "HEAV3NS-MICRO".to_string(),
+                micro_revision: 1,
+                slug: "global-studio".to_string(),
+                domain: "global-studio.galx.ai".to_string(),
+                published_url: "https://global-studio.galx.ai".to_string(),
+                visibility: CmsVisibility::Public,
+                custom_domain: None,
+                bundle_cas_hash: "abc".to_string(),
+                published_at: now,
+            }),
+            created_at: now,
+            updated_at: now,
+        };
+
+        assert_eq!(supported_cms_locales().len(), 19);
+        for spec in supported_cms_locales() {
+            let static_html =
+                render_published_site_html_with_locale(&app, None, None, Some(spec.code), None).0;
+            assert!(!static_html.contains("<script>"));
+            let html = render_published_site_html_with_locale(
+                &app,
+                None,
+                Some("/v1/cms/sites/global-studio/preview"),
+                Some(spec.code),
+                None,
+            )
+            .0;
+            assert!(html.contains(&format!("lang=\"{}\"", spec.code)));
+            assert!(html.contains(spec.native_name));
+            let expected_dir = if spec.rtl {
+                "dir=\"rtl\""
+            } else {
+                "dir=\"ltr\""
+            };
+            assert!(html.contains(expected_dir));
+        }
+
+        let ja_html = render_published_site_html_with_locale(
+            &app,
+            Some("home"),
+            Some("/v1/cms/sites/global-studio/preview"),
+            Some("ja-JP"),
+            None,
+        )
+        .0;
+        assert!(ja_html.contains("日本語の本文"));
+        assert!(ja_html.contains("テーマ"));
+        assert!(ja_html.contains("preview?page=home&lang=ja-JP"));
+        assert!(ja_html.contains("preview?lang=ja-JP"));
+
+        let ar_html = render_published_site_html_with_locale(
+            &app,
+            Some("home"),
+            Some("/v1/cms/sites/global-studio/preview"),
+            Some("ar"),
+            None,
+        )
+        .0;
+        assert!(ar_html.contains("<html lang=\"ar\" dir=\"rtl\">"));
+        assert!(ar_html.contains("محتوى عربي"));
+
+        let ar_bio = crate::ui::cms_bio_renderer::render_link_in_bio_html_with_locale(
+            &app,
+            "global-studio",
+            Some("/v1/cms/sites/global-studio/preview"),
+            Some("ar"),
+            None,
+        )
+        .0;
+        assert!(ar_bio.contains("<html lang=\"ar\" dir=\"rtl\">"));
+
+        let sitemap = crate::ui::cms_feeds::render_sitemap_xml(&app);
+        for code in [
+            "zh-CN", "ja-JP", "vi", "id", "ko-KR", "es-419", "pt-BR", "ru", "uk", "fr", "de",
+            "zh-TW", "hi", "tr", "it", "pl", "ar", "ca",
+        ] {
+            assert!(sitemap.contains(&format!("hreflang=\"{code}\"")));
+        }
     }
 }

@@ -1,6 +1,7 @@
 // [LAYER: INFRASTRUCTURE]
 pub mod cloudflare;
 mod cms_analytics;
+mod cms_chat;
 pub mod distributed;
 mod ledger_ops;
 mod ledger_trait;

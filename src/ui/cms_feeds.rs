@@ -4,7 +4,7 @@
 
 use serde_json::json;
 
-use crate::domain::cms::{CmsAppRecord, CmsPageOverlay};
+use crate::domain::cms::{find_cms_locale, supported_cms_locales, CmsAppRecord, CmsPageOverlay};
 use crate::plumbing::escape_html;
 
 fn is_hidden_page(page: &CmsPageOverlay) -> bool {
@@ -79,6 +79,23 @@ pub fn render_seo_head_tags(
         format!("/v1/cms/sites/{}", escape_html(slug_label))
     };
 
+    let hreflang_links = if slug_label.is_empty() {
+        String::new()
+    } else {
+        let sep = if focused_page.is_some() { "&" } else { "?" };
+        supported_cms_locales()
+            .iter()
+            .map(|spec| {
+                format!(
+                    "<link rel=\"alternate\" hreflang=\"{}\" href=\"{}{sep}lang={}\"/>",
+                    escape_html(spec.code),
+                    escape_html(&page_url),
+                    escape_html(spec.code),
+                )
+            })
+            .collect::<String>()
+    };
+
     let feed_links = if slug_label.is_empty() {
         String::new()
     } else {
@@ -135,7 +152,7 @@ pub fn render_seo_head_tags(
 <meta name=\"twitter:card\" content=\"summary\"/>\
 <meta name=\"twitter:title\" content=\"{}\"/>\
 <meta name=\"twitter:description\" content=\"{}\"/>\
-{feed_links}\
+{feed_links}{hreflang_links}\
 <script type=\"application/ld+json\">{ld_json}</script>",
         escape_html(&description),
         escape_html(site_title),
@@ -168,12 +185,23 @@ pub fn render_sitemap_xml(app: &CmsAppRecord) -> String {
             escape_html(&base_url),
             escape_html(&page.slug)
         );
+        let alt_links: String = supported_cms_locales()
+            .iter()
+            .map(|spec| {
+                let s = find_cms_locale(spec.code);
+                format!(
+                    "    <xhtml:link rel=\"alternate\" hreflang=\"{}\" href=\"{loc}&amp;lang={}\"/>\n",
+                    escape_html(s.code),
+                    escape_html(s.code),
+                )
+            })
+            .collect();
         urls.push_str(&format!(
-            "  <url><loc>{loc}</loc><lastmod>{lastmod}</lastmod><changefreq>weekly</changefreq><priority>{priority}</priority></url>\n"
+            "  <url><loc>{loc}</loc><lastmod>{lastmod}</lastmod><changefreq>weekly</changefreq><priority>{priority}</priority>\n{alt_links}  </url>\n"
         ));
     }
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n{urls}</urlset>\n"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">\n{urls}</urlset>\n"
     )
 }
 
@@ -291,6 +319,7 @@ mod tests {
                     sections: vec![],
                     nav_placement: Some("header".to_string()),
                     nav_group: Some("Product".to_string()),
+                    translations: Default::default(),
                     version: 1,
                     sha256_hash: String::new(),
                     updated_at: Some(now),
@@ -304,6 +333,7 @@ mod tests {
                     sections: vec![],
                     nav_placement: Some("footer".to_string()),
                     nav_group: Some("Legal".to_string()),
+                    translations: Default::default(),
                     version: 1,
                     sha256_hash: String::new(),
                     updated_at: Some(now),
@@ -317,6 +347,7 @@ mod tests {
                     sections: vec![],
                     nav_placement: Some("hidden".to_string()),
                     nav_group: None,
+                    translations: Default::default(),
                     version: 1,
                     sha256_hash: String::new(),
                     updated_at: Some(now),

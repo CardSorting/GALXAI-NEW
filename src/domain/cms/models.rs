@@ -1,8 +1,12 @@
 // [LAYER: DOMAIN]
 //! CMS publishing target, visibility, and HEAV3NS-MICRO page overlay models (0% I/O).
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+use crate::domain::cms::i18n::LocalizedPageCopy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +38,8 @@ pub struct CmsPageOverlay {
     pub nav_placement: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nav_group: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, LocalizedPageCopy>,
     #[serde(default = "default_page_version")]
     pub version: u64,
     #[serde(default)]

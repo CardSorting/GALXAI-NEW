@@ -191,4 +191,79 @@ pub trait ICmsBridge: Send + Sync {
         slug: &str,
         viewer_tenant_id: Option<&str>,
     ) -> Result<crate::domain::types::CmsSiteAnalytics, FabricError>;
+
+    fn post_chat_message(
+        &self,
+        input: crate::domain::types::PostChatMessageInput<'_>,
+    ) -> Result<crate::domain::types::PostChatOutcome, FabricError>;
+
+    fn get_chat_thread(
+        &self,
+        slug: &str,
+        thread_id: &str,
+        visitor_secret: Option<&str>,
+        owner_tenant_id: Option<&str>,
+    ) -> Result<
+        (
+            crate::domain::types::CmsChatThread,
+            Vec<crate::domain::types::CmsChatMessage>,
+        ),
+        FabricError,
+    >;
+
+    fn list_owner_chat_threads(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+    ) -> Result<Vec<crate::domain::types::CmsChatThread>, FabricError>;
+
+    fn set_chat_thread_status(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        thread_id: &str,
+        status: &str,
+    ) -> Result<crate::domain::types::CmsChatThread, FabricError>;
+
+    fn set_chat_thread_tags(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        thread_id: &str,
+        tags: &[String],
+    ) -> Result<crate::domain::types::CmsChatThread, FabricError>;
+
+    fn suggest_owner_chat_reply(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        thread_id: &str,
+    ) -> Result<(String, Vec<String>), FabricError>;
+
+    fn mark_chat_thread_seen(
+        &self,
+        slug: &str,
+        thread_id: &str,
+        viewer_role: crate::domain::types::ChatSenderRole,
+        visitor_secret: Option<&str>,
+        owner_tenant_id: Option<&str>,
+    ) -> Result<crate::domain::types::CmsChatThread, FabricError>;
+
+    fn set_owner_chat_presence(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        online: bool,
+    ) -> Result<(), FabricError>;
+
+    fn get_owner_chat_presence(&self, slug: &str) -> Result<bool, FabricError>;
+
+    fn rate_chat_thread(
+        &self,
+        slug: &str,
+        thread_id: &str,
+        visitor_secret: Option<&str>,
+        rating: u8,
+        comment: Option<&str>,
+    ) -> Result<crate::domain::types::CmsChatThread, FabricError>;
 }

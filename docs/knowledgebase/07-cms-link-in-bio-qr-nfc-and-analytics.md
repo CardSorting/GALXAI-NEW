@@ -10,7 +10,7 @@ Every published **HEAV3NS-PRESS** / **HEAV3NS-MICRO** CMS site supports a zero-m
 
 | Layer | Module(s) | Responsibility |
 | :--- | :--- | :--- |
-| `DOMAIN` | [`src/domain/cms/analytics.rs`](../../src/domain/cms/analytics.rs), [`src/domain/interfaces/mod.rs`](../../src/domain/interfaces/mod.rs) | Pure 0% I/O `CmsSiteAnalytics`, `DailyVisitBucket`, `BioLinkRef`, `sanitize_external_url`, `normalize_share_channel`, `extract_bio_links_from_pages`, `extract_bio_profile`, and `ICmsBridge` analytics ports. |
+| `DOMAIN` | [`src/domain/cms/analytics.rs`](../../src/domain/cms/analytics.rs), [`src/domain/cms/i18n.rs`](../../src/domain/cms/i18n.rs), [`src/domain/interfaces/mod.rs`](../../src/domain/interfaces/mod.rs) | Pure 0% I/O `CmsSiteAnalytics`, `DailyVisitBucket`, `BioLinkRef`, `sanitize_external_url`, `normalize_share_channel`, `extract_bio_links_from_pages`, `extract_bio_profile`, 19-locale `SUPPORTED_CMS_LOCALES` + `negotiate_cms_locale` + RTL (`ar`) catalog, and `ICmsBridge` analytics ports. |
 | `PLUMBING` | [`src/plumbing/qr.rs`](../../src/plumbing/qr.rs) | Zero-dependency ISO/IEC 18004 Byte-mode QR SVG encoder (Versions 1–14 ECC-M, up to 361 bytes) with `shape-rendering="crispEdges"` and `64..=1024` pixel bounds. |
 | `INFRASTRUCTURE` | [`src/infrastructure/cms_analytics.rs`](../../src/infrastructure/cms_analytics.rs), [`src/infrastructure/press_bridge.rs`](../../src/infrastructure/press_bridge.rs) | R2-backed `CmsAnalyticsStore` (`cms/analytics/{slug}.json`) with bounded `visitor_hashes` (10,000), `daily_visits` (30 days), and `referrer_counts` (100 hosts, overflow folded to `other`). |
 | `UI` (Rust) | [`src/ui/cms_bio_renderer.rs`](../../src/ui/cms_bio_renderer.rs), [`src/ui/cms_api.rs`](../../src/ui/cms_api.rs), [`src/ui/cms_renderer.rs`](../../src/ui/cms_renderer.rs) | Theme-matched SSR `/bio` page, `/admin` analytics dashboard, `/go/:link_id` validated redirect, `/qr.svg` ETag-cached endpoint, and `/contact.vcf` vCard 3.0 export. |
@@ -22,7 +22,7 @@ Every published **HEAV3NS-PRESS** / **HEAV3NS-MICRO** CMS site supports a zero-m
 
 | Endpoint | Auth | Caching | Behavior |
 | :--- | :--- | :--- | :--- |
-| `GET /v1/cms/sites/:slug/bio` | Visibility-checked | `Cache-Control: no-store` | Renders Linktree-style Bio page matching `MICRO_THEME`. Accepts optional `?via=qr|nfc`; records `bio_visits` and `channel_counts`. |
+| `GET /v1/cms/sites/:slug/bio` | Visibility-checked | `Cache-Control: no-store` | Renders Linktree-style Bio page matching `MICRO_THEME` with `<html lang dir>` localization via `?lang=` or `Accept-Language`. Accepts optional `?via=qr|nfc`; records `bio_visits` and `channel_counts`. |
 | `GET /v1/cms/sites/:slug/go/:link_id` | Public (published site) | `Cache-Control: no-store` | Validates `link_id` against the site's `links` sections (`404` if missing/unsafe — never an open redirect), increments `link_clicks` and `channel_counts`, and returns `302 Found`. |
 | `GET /v1/cms/sites/:slug/qr.svg` | Visibility-checked | `public, max-age=60`, `ETag`, `Vary: Host, X-Forwarded-Host, X-Forwarded-Proto` | Generates crisp vector QR SVG for `/bio` or `?link=<link_id>`. Passing `&mode=tracked` encodes `?via=qr` for scan attribution; returns `304 Not Modified` on matching `If-None-Match`. |
 | `GET /v1/cms/sites/:slug/contact.vcf` | Visibility-checked | Attachment download | Generates vCard 3.0 (`FN`, `NICKNAME`, `NOTE`, `EMAIL`, `URL;TYPE=<platform>:...`) with CRLF injection stripping and host-header validation. |

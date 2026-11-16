@@ -326,6 +326,65 @@ impl DispatchQueue {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CmsChatSignal {
+    Message {
+        app_id: String,
+        message: crate::domain::types::CmsChatMessage,
+    },
+    Typing {
+        app_id: String,
+        thread_id: String,
+        sender_role: crate::domain::types::ChatSenderRole,
+        is_typing: bool,
+    },
+    Seen {
+        app_id: String,
+        thread_id: String,
+        viewer_role: crate::domain::types::ChatSenderRole,
+    },
+    Status {
+        app_id: String,
+        thread_id: String,
+        status: String,
+    },
+    Csat {
+        app_id: String,
+        thread_id: String,
+        rating: u8,
+        comment: Option<String>,
+    },
+    Presence {
+        app_id: String,
+        online: bool,
+    },
+}
+
+impl CmsChatSignal {
+    pub fn app_id(&self) -> &str {
+        match self {
+            Self::Message { app_id, .. }
+            | Self::Typing { app_id, .. }
+            | Self::Seen { app_id, .. }
+            | Self::Status { app_id, .. }
+            | Self::Csat { app_id, .. }
+            | Self::Presence { app_id, .. } => app_id,
+        }
+    }
+
+    pub fn thread_id(&self) -> Option<&str> {
+        match self {
+            Self::Message { message, .. } => Some(&message.thread_id),
+            Self::Typing { thread_id, .. }
+            | Self::Seen { thread_id, .. }
+            | Self::Status { thread_id, .. }
+            | Self::Csat { thread_id, .. } => Some(thread_id),
+            Self::Presence { .. } => None,
+        }
+    }
+}
+
 /// Complete HEAV3NS Federated Inference Fabric Engine combining Control, Execution, Durability,
 /// In-Process JoyRide Execution Reuse, and Single-Flight Coordination Planes.
 #[derive(Clone)]
@@ -341,6 +400,7 @@ pub struct HeavensFabric {
     pub efficiency_metrics: SharedState<InfrastructureEfficiencyMetrics>,
     pub single_flight: Arc<SingleFlightCoordinator>,
     pub cms_bridge: Arc<dyn ICmsBridge>,
+    pub cms_chat_tx: tokio::sync::broadcast::Sender<CmsChatSignal>,
 }
 
 impl HeavensFabric {
@@ -358,6 +418,7 @@ impl HeavensFabric {
         single_flight: Arc<SingleFlightCoordinator>,
         cms_bridge: Arc<dyn ICmsBridge>,
     ) -> Self {
+        let (cms_chat_tx, _) = tokio::sync::broadcast::channel(256);
         Self {
             ledger,
             shard_registry,
@@ -370,7 +431,23 @@ impl HeavensFabric {
             efficiency_metrics,
             single_flight,
             cms_bridge,
+            cms_chat_tx,
         }
+    }
+
+    pub fn broadcast_cms_chat(&self, app_id: &str, message: crate::domain::types::CmsChatMessage) {
+        let _ = self.cms_chat_tx.send(CmsChatSignal::Message {
+            app_id: app_id.to_string(),
+            message,
+        });
+    }
+
+    pub fn broadcast_cms_chat_signal(&self, signal: CmsChatSignal) {
+        let _ = self.cms_chat_tx.send(signal);
+    }
+
+    pub fn subscribe_cms_chat(&self) -> tokio::sync::broadcast::Receiver<CmsChatSignal> {
+        self.cms_chat_tx.subscribe()
     }
 
     /// End-to-end submission flow:

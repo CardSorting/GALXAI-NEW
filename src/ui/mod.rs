@@ -2,7 +2,9 @@
 pub mod cas_api;
 pub mod cms_api;
 pub mod cms_bio_renderer;
+pub mod cms_chat_api;
 pub mod cms_feeds;
+pub mod cms_messenger_renderer;
 pub mod cms_nav;
 pub mod cms_renderer;
 

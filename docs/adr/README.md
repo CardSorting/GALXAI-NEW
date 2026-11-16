@@ -17,6 +17,7 @@ This directory contains the **Architecture Decision Records (ADRs)** for the GAL
 | [**ADR-0005**](ADR-0005-unknown-run-state-and-no-unsafe-retry-on-timeout.md) | `UNKNOWN` Run State & Execution-Authority Policy Against Unsafe Retries | **Accepted** | [`src/execution.rs`](../../src/execution.rs), [`src/domain/run.rs`](../../src/domain/run.rs) |
 | [**ADR-0006**](ADR-0006-joy-zoning-v10-ddd-and-poison-resilient-state.md) | Joy-Zoning v10 Layer Sovereignty, DDD Specifications, JoyRide Cache & `SharedState<T>` | **Accepted** | [`src/plumbing/joy_zoning.rs`](../../src/plumbing/joy_zoning.rs), [`src/plumbing/sync.rs`](../../src/plumbing/sync.rs), [`src/core/joyride/`](../../src/core/joyride/mod.rs) |
 | [**ADR-0007**](ADR-0007-selective-execution-with-direct-bypass.md) | Selective Execution with Explicit Direct Bypass | **Accepted for offline study only** | [`src/core/simulation/production_candidate.rs`](../../src/core/simulation/production_candidate.rs), [`src/core/simulation/capacity_study.rs`](../../src/core/simulation/capacity_study.rs), [`src/domain/simulation.rs`](../../src/domain/simulation.rs) |
+| [**ADR-0008**](ADR-0008-cms-live-messenger-chat-and-tenant-isolation.md) | CMS Live Messenger Chat Isolation, O(1) SSE Routing & Grounded Draft Synthesis | **Accepted** | [`src/domain/cms/chat.rs`](../../src/domain/cms/chat.rs), [`src/infrastructure/cms_chat.rs`](../../src/infrastructure/cms_chat.rs), [`src/ui/cms_chat_api.rs`](../../src/ui/cms_chat_api.rs) |
 
 ## Template
 

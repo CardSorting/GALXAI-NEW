@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::domain::cms::CmsPageOverlay;
+use crate::domain::cms::{find_cms_locale, supported_cms_locales, CmsPageOverlay};
 use crate::plumbing::escape_html;
 
 const MAX_INLINE_NO_OVERFLOW: usize = 5;
@@ -34,15 +34,99 @@ fn norm_group(page: &CmsPageOverlay, fallback: &str) -> String {
 }
 
 pub fn page_route_href(page_slug: &str, base_preview_href: Option<&str>) -> String {
+    page_route_href_with_lang(page_slug, base_preview_href, None)
+}
+
+pub fn page_route_href_with_lang(
+    page_slug: &str,
+    base_preview_href: Option<&str>,
+    lang: Option<&str>,
+) -> String {
     let encoded = escape_html(page_slug);
+    let lang_suffix = lang
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|l| format!("&lang={}", escape_html(l)))
+        .unwrap_or_default();
     match base_preview_href {
-        Some(base) => format!("{base}?page={encoded}"),
-        None => format!("?page={encoded}"),
+        Some(base) => format!("{base}?page={encoded}{lang_suffix}"),
+        None => format!("?page={encoded}{lang_suffix}"),
     }
 }
 
 pub fn overview_route_href(base_preview_href: Option<&str>) -> String {
-    base_preview_href.unwrap_or("?").to_string()
+    overview_route_href_with_lang(base_preview_href, None)
+}
+
+pub fn overview_route_href_with_lang(
+    base_preview_href: Option<&str>,
+    lang: Option<&str>,
+) -> String {
+    let base = base_preview_href.unwrap_or("?");
+    match lang.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(l) if base == "?" => format!("?lang={}", escape_html(l)),
+        Some(l) => format!("{base}?lang={}", escape_html(l)),
+        None => base.to_string(),
+    }
+}
+
+pub fn render_language_picker_html(
+    enabled_locales: &[String],
+    active_locale: &str,
+    active_slug: Option<&str>,
+    base_preview_href: Option<&str>,
+    aria_label: &str,
+) -> String {
+    let specs: Vec<_> = if enabled_locales.is_empty() {
+        supported_cms_locales().iter().collect()
+    } else {
+        if enabled_locales.len() <= 1 {
+            return String::new();
+        }
+        let mut out = Vec::new();
+        for code in enabled_locales {
+            let spec = find_cms_locale(code);
+            if !out
+                .iter()
+                .any(|s: &&crate::domain::cms::CmsLocaleSpec| s.code == spec.code)
+            {
+                out.push(spec);
+            }
+        }
+        out
+    };
+    let current = find_cms_locale(active_locale);
+    let base = base_preview_href.unwrap_or("");
+    let links: String = specs
+        .into_iter()
+        .map(|spec| {
+            let href = match active_slug {
+                Some(slug) => format!(
+                    "{base}?page={}&lang={}",
+                    escape_html(slug),
+                    escape_html(spec.code)
+                ),
+                None => format!("{base}?lang={}", escape_html(spec.code)),
+            };
+            let active_cls = if spec.code == current.code {
+                "nav-more-link nav-more-link-active"
+            } else {
+                "nav-more-link"
+            };
+            let dir_attr = if spec.rtl { " dir=\"rtl\"" } else { "" };
+            format!(
+                "<a class=\"{active_cls}\" href=\"{href}\" hreflang=\"{}\" lang=\"{}\"{dir_attr}><span>{}</span></a>",
+                escape_html(spec.code),
+                escape_html(spec.code),
+                escape_html(spec.native_name),
+            )
+        })
+        .collect();
+    format!(
+        "<details class=\"nav-more lang-picker\"><summary class=\"nav-more-btn\" aria-label=\"{}\">🌐 {} ▾</summary><div class=\"nav-more-panel\" role=\"menu\">{links}</div></details>",
+        escape_html(aria_label),
+        escape_html(current.native_name),
+    )
 }
 
 /// Partitions site pages into uncluttered primary header items, overflow menu items,
@@ -107,14 +191,24 @@ pub fn build_site_nav_plan<'a>(pages: &'a [CmsPageOverlay]) -> SiteNavPlan<'a> {
     }
 }
 
+#[allow(dead_code)]
 pub fn render_header_navigation_html(
     plan: &SiteNavPlan<'_>,
     active_slug: Option<&str>,
     base_preview_href: Option<&str>,
 ) -> String {
+    render_header_navigation_html_with_lang(plan, active_slug, base_preview_href, None)
+}
+
+pub fn render_header_navigation_html_with_lang(
+    plan: &SiteNavPlan<'_>,
+    active_slug: Option<&str>,
+    base_preview_href: Option<&str>,
+    lang: Option<&str>,
+) -> String {
     let mut inline_links = String::new();
     for page in &plan.primary {
-        let href = page_route_href(&page.slug, base_preview_href);
+        let href = page_route_href_with_lang(&page.slug, base_preview_href, lang);
         let active_attr = if active_slug == Some(page.slug.as_str()) {
             " aria-current=\"page\""
         } else {
@@ -158,7 +252,7 @@ pub fn render_header_navigation_html(
                     escape_html(&grp)
                 ));
                 for p in list {
-                    let href = page_route_href(&p.slug, base_preview_href);
+                    let href = page_route_href_with_lang(&p.slug, base_preview_href, lang);
                     let cls = if active_slug == Some(p.slug.as_str()) {
                         "nav-more-link nav-more-link-active"
                     } else {
@@ -184,7 +278,7 @@ pub fn render_header_navigation_html(
             let links: String = list
                 .iter()
                 .map(|p| {
-                    let href = page_route_href(&p.slug, base_preview_href);
+                    let href = page_route_href_with_lang(&p.slug, base_preview_href, lang);
                     let cls = if active_slug == Some(p.slug.as_str()) {
                         "mobile-nav-link nav-more-link-active"
                     } else {
@@ -213,12 +307,22 @@ pub fn render_header_navigation_html(
     )
 }
 
+#[allow(dead_code)]
 pub fn render_breadcrumb_html(
     site_title: &str,
     page: &CmsPageOverlay,
     base_preview_href: Option<&str>,
 ) -> String {
-    let home_href = overview_route_href(base_preview_href);
+    render_breadcrumb_html_with_lang(site_title, page, base_preview_href, None)
+}
+
+pub fn render_breadcrumb_html_with_lang(
+    site_title: &str,
+    page: &CmsPageOverlay,
+    base_preview_href: Option<&str>,
+    lang: Option<&str>,
+) -> String {
+    let home_href = overview_route_href_with_lang(base_preview_href, lang);
     let group_crumb = page
         .nav_group
         .as_deref()
@@ -238,10 +342,20 @@ pub fn render_breadcrumb_html(
     )
 }
 
+#[allow(dead_code)]
 pub fn render_page_stepper_html(
     plan: &SiteNavPlan<'_>,
     active_slug: &str,
     base_preview_href: Option<&str>,
+) -> String {
+    render_page_stepper_html_with_lang(plan, active_slug, base_preview_href, None)
+}
+
+pub fn render_page_stepper_html_with_lang(
+    plan: &SiteNavPlan<'_>,
+    active_slug: &str,
+    base_preview_href: Option<&str>,
+    lang: Option<&str>,
 ) -> String {
     let idx = plan.routable.iter().position(|p| p.slug == active_slug);
     let Some(pos) = idx else {
@@ -253,12 +367,12 @@ pub fn render_page_stepper_html(
         None
     };
     let next = plan.routable.get(pos + 1).copied();
-    let overview_href = overview_route_href(base_preview_href);
+    let overview_href = overview_route_href_with_lang(base_preview_href, lang);
 
     let prev_html = match prev {
         Some(p) => format!(
             "<a class=\"pager-btn\" href=\"{}\">&larr; {}</a>",
-            page_route_href(&p.slug, base_preview_href),
+            page_route_href_with_lang(&p.slug, base_preview_href, lang),
             escape_html(&p.title)
         ),
         None => format!("<a class=\"pager-btn\" href=\"{overview_href}\">&larr; Overview</a>"),
@@ -266,7 +380,7 @@ pub fn render_page_stepper_html(
     let next_html = match next {
         Some(p) => format!(
             "<a class=\"pager-btn pager-btn-primary\" href=\"{}\">{} &rarr;</a>",
-            page_route_href(&p.slug, base_preview_href),
+            page_route_href_with_lang(&p.slug, base_preview_href, lang),
             escape_html(&p.title)
         ),
         None => format!("<a class=\"pager-btn\" href=\"{overview_href}\">All Pages &rarr;</a>"),
@@ -279,10 +393,20 @@ pub fn render_page_stepper_html(
     )
 }
 
+#[allow(dead_code)]
 pub fn render_docs_outline_html(
     plan: &SiteNavPlan<'_>,
     active_slug: Option<&str>,
     base_preview_href: Option<&str>,
+) -> String {
+    render_docs_outline_html_with_lang(plan, active_slug, base_preview_href, None)
+}
+
+pub fn render_docs_outline_html_with_lang(
+    plan: &SiteNavPlan<'_>,
+    active_slug: Option<&str>,
+    base_preview_href: Option<&str>,
+    lang: Option<&str>,
 ) -> String {
     plan.footer_groups
         .iter()
@@ -290,7 +414,7 @@ pub fn render_docs_outline_html(
             let links: String = group_pages
                 .iter()
                 .map(|p| {
-                    let href = page_route_href(&p.slug, base_preview_href);
+                    let href = page_route_href_with_lang(&p.slug, base_preview_href, lang);
                     let active_cls = if active_slug == Some(p.slug.as_str()) {
                         "docs-nav-link docs-nav-link-active"
                     } else {
@@ -307,12 +431,31 @@ pub fn render_docs_outline_html(
         .collect()
 }
 
+#[allow(dead_code)]
 pub fn render_structured_footer_html(
     site_title: &str,
     site_subtitle: &str,
     slug_label: &str,
     plan: &SiteNavPlan<'_>,
     base_preview_href: Option<&str>,
+) -> String {
+    render_structured_footer_html_with_lang(
+        site_title,
+        site_subtitle,
+        slug_label,
+        plan,
+        base_preview_href,
+        None,
+    )
+}
+
+pub fn render_structured_footer_html_with_lang(
+    site_title: &str,
+    site_subtitle: &str,
+    slug_label: &str,
+    plan: &SiteNavPlan<'_>,
+    base_preview_href: Option<&str>,
+    lang: Option<&str>,
 ) -> String {
     let is_legal_bar_slug = |slug: &str| {
         let lower = slug.to_ascii_lowercase();
@@ -350,7 +493,7 @@ pub fn render_structured_footer_html(
                 .map(|p| {
                     format!(
                         "<a href=\"{}\">{}</a>",
-                        page_route_href(&p.slug, base_preview_href),
+                        page_route_href_with_lang(&p.slug, base_preview_href, lang),
                         escape_html(&p.title)
                     )
                 })
@@ -366,7 +509,7 @@ pub fn render_structured_footer_html(
         String::new()
     } else {
         let slug_esc = escape_html(slug_label);
-        let home_href = overview_route_href(base_preview_href);
+        let home_href = overview_route_href_with_lang(base_preview_href, lang);
         let prefix = if base_preview_href.is_some() {
             format!("/v1/cms/sites/{slug_esc}")
         } else {
@@ -384,7 +527,7 @@ pub fn render_structured_footer_html(
         .map(|p| {
             format!(
                 "<a href=\"{}\">{}</a>",
-                page_route_href(&p.slug, base_preview_href),
+                page_route_href_with_lang(&p.slug, base_preview_href, lang),
                 escape_html(&p.title)
             )
         })
@@ -427,6 +570,7 @@ mod tests {
             sections: vec![],
             nav_placement: placement.map(str::to_string),
             nav_group: group.map(str::to_string),
+            translations: std::collections::BTreeMap::new(),
             version: 1,
             sha256_hash: String::new(),
             updated_at: None,

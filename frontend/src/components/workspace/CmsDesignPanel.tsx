@@ -1,5 +1,6 @@
 // [LAYER: UI]
 import { Lock, RotateCcw, Sparkles } from "lucide-react";
+import { CmsLocaleSettingsCard } from "@/components/workspace/CmsLocaleSettingsCard";
 import {
   ACCENT_HEX_MAP,
   DESIGN_PRESETS,
@@ -13,10 +14,14 @@ import {
   type MicroThemeConfig,
 } from "@/lib/micro-cms-sync";
 import { cn } from "@/lib/utils";
+import type { CmsPageOverlay } from "@/types/galxai";
 
 interface CmsDesignPanelProps {
   theme: MicroThemeConfig;
   pageCount: number;
+  pages?: CmsPageOverlay[];
+  previewLocale?: string;
+  onSelectPreviewLocale?: (locale: string) => void;
   onUpdateTheme: (patch: Partial<MicroThemeConfig>) => void;
 }
 
@@ -42,6 +47,9 @@ const LAYOUT_OPTIONS: { id: MicroLayout; label: string; desc: string }[] = [
 export function CmsDesignPanel({
   theme,
   pageCount,
+  pages,
+  previewLocale,
+  onSelectPreviewLocale,
   onUpdateTheme,
 }: CmsDesignPanelProps) {
   const accentKey = normalizeAccentKey(theme.accentClass);
@@ -439,6 +447,14 @@ export function CmsDesignPanel({
           </div>
         </div>
       </div>
+
+      <CmsLocaleSettingsCard
+        theme={theme}
+        pages={pages}
+        previewLocale={previewLocale}
+        onUpdateTheme={onUpdateTheme}
+        onSelectPreviewLocale={onSelectPreviewLocale}
+      />
 
       <div className="rounded-xl border border-border bg-background-lighter/60 p-3.5 text-xs space-y-1">
         <div className="flex items-center gap-1.5 font-semibold text-foreground">

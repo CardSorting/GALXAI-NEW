@@ -4,7 +4,10 @@
 
 pub mod analytics;
 pub mod app;
+pub mod chat;
+pub mod chat_commands;
 pub mod commands;
+pub mod i18n;
 pub mod models;
 pub mod policy;
 pub mod runtime;
@@ -14,7 +17,19 @@ pub use analytics::{
     sanitize_external_url, BioLinkRef, CmsSiteAnalytics, DailyVisitBucket,
 };
 pub use app::{CmsAppRecord, CmsPublishRecord, CmsSyndicationFeed};
+pub use chat::{
+    draft_owner_reply_from_site, normalize_chat_thread_status, sanitize_chat_csat_comment,
+    sanitize_chat_email, sanitize_chat_sender_name, sanitize_chat_source_page, sanitize_chat_tags,
+    sanitize_chat_topic, sanitize_chat_visited_pages, validate_chat_body, ChatSenderRole,
+    CmsChatMessage, CmsChatThread,
+};
+pub use chat_commands::{PostChatMessageInput, PostChatOutcome};
 pub use commands::{CreateCmsAppRequest, MicroUpdateRequest, PublishCmsRequest};
+pub use i18n::{
+    find_cms_locale, negotiate_cms_locale, normalize_cms_locale, resolve_page_fields,
+    supported_cms_locales, ui_strings_for_locale, CmsLocaleSpec, CmsUiStrings, LocalizedPageCopy,
+    SUPPORTED_CMS_LOCALES,
+};
 pub use models::{CmsPageOverlay, CmsPublishTarget, CmsVisibility};
 pub use policy::{
     allocate_unique_slug, build_app_domain, build_app_url, build_immutable_press_manifest_file,
