@@ -1,5 +1,15 @@
 // [LAYER: UI]
 
+import {
+  buildCmsExplorerAndFooterSection,
+  buildCmsMobileChromeSection,
+} from "./cms-app-chrome.ts";
+import {
+  buildCmsClientPortalSection,
+  buildCmsClientPortalTypes,
+  buildCmsSpaLocaleSource,
+} from "./cms-portal-source.ts";
+
 /**
  * Generates the modern React + TypeScript client entrypoint (`src/App.tsx`) for created CMS apps.
  * Features hash-synchronized SPA routing, adaptive uncluttered header overflow ("More ▾"),
@@ -26,64 +36,9 @@ interface NavFooterColumn {
   pages: CmsPage[];
 }
 
-interface SiteLocaleOption {
-  code: string;
-  label: string;
-  rtl?: boolean;
-}
+${buildCmsClientPortalTypes()}
 
-interface SpaUiLabels {
-  search: string;
-  find: string;
-  close: string;
-  more: string;
-  menu: string;
-  overview: string;
-}
-
-const SPA_UI_LABELS: Record<string, SpaUiLabels> = {
-  en: { search: "Search pages...", find: "Find", close: "Close", more: "More", menu: "Menu", overview: "Overview" },
-  "zh-CN": { search: "搜索页面...", find: "查找", close: "关闭", more: "更多", menu: "菜单", overview: "概览" },
-  "ja-JP": { search: "ページを検索...", find: "検索", close: "閉じる", more: "その他", menu: "メニュー", overview: "概要" },
-  vi: { search: "Tìm trang...", find: "Tìm", close: "Đóng", more: "Thêm", menu: "Menu", overview: "Tổng quan" },
-  id: { search: "Cari halaman...", find: "Cari", close: "Tutup", more: "Lainnya", menu: "Menu", overview: "Ringkasan" },
-  "ko-KR": { search: "페이지 검색...", find: "찾기", close: "닫기", more: "더보기", menu: "메뉴", overview: "개요" },
-  "es-419": { search: "Buscar páginas...", find: "Buscar", close: "Cerrar", more: "Más", menu: "Menú", overview: "Resumen" },
-  "pt-BR": { search: "Buscar páginas...", find: "Buscar", close: "Fechar", more: "Mais", menu: "Menu", overview: "Visão geral" },
-  ru: { search: "Поиск страниц...", find: "Найти", close: "Закрыть", more: "Ещё", menu: "Меню", overview: "Обзор" },
-  uk: { search: "Пошук сторінок...", find: "Знайти", close: "Закрити", more: "Більше", menu: "Меню", overview: "Огляд" },
-  fr: { search: "Rechercher...", find: "Trouver", close: "Fermer", more: "Plus", menu: "Menu", overview: "Aperçu" },
-  de: { search: "Seiten suchen...", find: "Suchen", close: "Schließen", more: "Mehr", menu: "Menü", overview: "Übersicht" },
-  "zh-TW": { search: "搜尋頁面...", find: "尋找", close: "關閉", more: "更多", menu: "選單", overview: "概覽" },
-  hi: { search: "पेज खोजें...", find: "खोजें", close: "बंद करें", more: "अधिक", menu: "मेनू", overview: "अवलोकन" },
-  tr: { search: "Sayfalarda ara...", find: "Bul", close: "Kapat", more: "Diğer", menu: "Menü", overview: "Genel Bakış" },
-  it: { search: "Cerca pagine...", find: "Cerca", close: "Chiudi", more: "Altro", menu: "Menu", overview: "Panoramica" },
-  pl: { search: "Szukaj stron...", find: "Szukaj", close: "Zamknij", more: "Więcej", menu: "Menu", overview: "Przegląd" },
-  ar: { search: "ابحث في الصفحات...", find: "بحث", close: "إغلاق", more: "المزيد", menu: "القائمة", overview: "نظرة عامة" },
-  ca: { search: "Cerca pàgines...", find: "Cerca", close: "Tanca", more: "Més", menu: "Menú", overview: "Resum" },
-};
-
-const SITE_LOCALES: SiteLocaleOption[] = [
-  { code: "en", label: "English" },
-  { code: "zh-CN", label: "简体中文" },
-  { code: "ja-JP", label: "日本語" },
-  { code: "vi", label: "Tiếng Việt" },
-  { code: "id", label: "Bahasa Indonesia" },
-  { code: "ko-KR", label: "한국어" },
-  { code: "es-419", label: "Español" },
-  { code: "pt-BR", label: "Português" },
-  { code: "ru", label: "Русский" },
-  { code: "uk", label: "Українська" },
-  { code: "fr", label: "Français" },
-  { code: "de", label: "Deutsch" },
-  { code: "zh-TW", label: "繁體中文" },
-  { code: "hi", label: "हिन्दी" },
-  { code: "tr", label: "Türkçe" },
-  { code: "it", label: "Italiano" },
-  { code: "pl", label: "Polski" },
-  { code: "ar", label: "العربية", rtl: true },
-  { code: "ca", label: "Català" },
-];
+${buildCmsSpaLocaleSource()}
 
 export function App(): React.ReactElement {
   const homeSlug = CMS_PAGES[0]?.slug ?? "home";
@@ -113,6 +68,135 @@ export function App(): React.ReactElement {
   ]);
   const [chatDraft, setChatDraft] = useState<string>("");
   const [chatTopic, setChatTopic] = useState<string>("General");
+  const liveSlug = (() => {
+    try {
+      const m = window.location.pathname.match(new RegExp("/v1/cms/sites/([^/]+)"));
+      return m ? decodeURIComponent(m[1]) : "";
+    } catch { return ""; }
+  })();
+  const portalTokenKey = "galxai_client_portal_tok_" + (liveSlug || "preview");
+  const [portalToken, setPortalToken] = useState<string>(() => {
+    try { return localStorage.getItem(portalTokenKey) || ""; } catch { return ""; }
+  });
+  const [portalUser, setPortalUser] = useState<ClientPortalUser | null>(null);
+  const [portalAuthMode, setPortalAuthMode] = useState<string>("customer_in");
+  const [portalName, setPortalName] = useState<string>("");
+  const [portalEmail, setPortalEmail] = useState<string>("");
+  const [portalPass, setPortalPass] = useState<string>("");
+  const [portalErr, setPortalErr] = useState<string>("");
+  const [portalProducts, setPortalProducts] = useState<ClientPortalProduct[]>([
+    { product_id: "prod_core_pro", sku: "ZN-PRO-01", title: "Pro Workspace License", price_cents: 4900 },
+    { product_id: "prod_hardware_key", sku: "ZN-KEY-02", title: "NFC Titanium Pass", price_cents: 7900 },
+  ]);
+  const [portalOrders, setPortalOrders] = useState<ClientPortalOrder[]>([]);
+
+  const hydratePortalOverview = async (tok: string) => {
+    if (!liveSlug || !tok) return;
+    try {
+      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/overview", {
+        headers: { "x-portal-token": tok },
+      });
+      if (res.status === 401 || res.status === 403) {
+        setPortalToken("");
+        setPortalUser(null);
+        setPortalOrders([]);
+        try { localStorage.removeItem(portalTokenKey); } catch {}
+        return;
+      }
+      if (!res.ok) return;
+      const snap = await res.json();
+      if (snap && snap.viewer) setPortalUser(snap.viewer);
+      if (snap && Array.isArray(snap.products) && snap.products.length > 0) setPortalProducts(snap.products);
+      if (snap && Array.isArray(snap.orders)) setPortalOrders(snap.orders);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!liveSlug) return;
+    if (portalToken && !portalUser) {
+      void hydratePortalOverview(portalToken);
+      return;
+    }
+    void fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/catalog")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((prods) => {
+        if (Array.isArray(prods) && prods.length > 0) setPortalProducts(prods);
+      })
+      .catch(() => {});
+  }, [liveSlug, portalToken]);
+
+  const signOutPortal = async () => {
+    if (liveSlug && portalToken) {
+      await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/auth/logout", {
+        method: "POST",
+        headers: { "x-portal-token": portalToken },
+      }).catch(() => {});
+    }
+    setPortalUser(null);
+    setPortalToken("");
+    setPortalOrders([]);
+    try { localStorage.removeItem(portalTokenKey); } catch {}
+  };
+
+  const submitPortalAuth = async () => {
+    setPortalErr("");
+    if (portalPass.length < 8) {
+      setPortalErr("Password must be at least 8 characters.");
+      return;
+    }
+    if (liveSlug) {
+      try {
+        const ep = portalAuthMode === "customer_up" ? "/auth/register" : "/auth/login";
+        const body = portalAuthMode === "customer_up"
+          ? { display_name: portalName, email: portalEmail, password: portalPass }
+          : { email: portalEmail, password: portalPass, required_portal: portalAuthMode === "admin_in" ? "admin" : "customer" };
+        const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + ep, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setPortalErr((data && data.error && data.error.message) || "Authentication failed.");
+          return;
+        }
+        setPortalToken(data.token);
+        setPortalUser(data.user);
+        try { localStorage.setItem(portalTokenKey, data.token); } catch {}
+        void hydratePortalOverview(data.token);
+        return;
+      } catch (e) {
+        setPortalErr("Network error during authentication.");
+        return;
+      }
+    }
+    if (portalAuthMode === "admin_in" && portalEmail.toLowerCase().includes("customer")) {
+      setPortalErr("Customer accounts cannot sign in to Staff Admin RBAC.");
+      return;
+    }
+    const mockKind = portalAuthMode === "admin_in" ? "staff" : "customer";
+    const mockRole = portalAuthMode === "admin_in" ? "ops_admin" : "customer_standard";
+    setPortalUser({ email: portalEmail, display_name: portalName || portalEmail.split("@")[0] || "User", account_kind: mockKind, role: mockRole });
+  };
+
+  const placePortalOrder = async (prod: ClientPortalProduct) => {
+    if (liveSlug && portalToken) {
+      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-portal-token": portalToken },
+        body: JSON.stringify({ items: [{ product_id: prod.product_id, quantity: 1 }] }),
+      });
+      if (res.ok) {
+        const ord = await res.json();
+        setPortalOrders((prev: ClientPortalOrder[]) => [ord, ...prev]);
+        return;
+      }
+    }
+    setPortalOrders((prev: ClientPortalOrder[]) => [
+      { order_id: "ord_preview_" + Date.now().toString(36), total_cents: prod.price_cents, status: "confirmed", created_at: new Date().toISOString() },
+      ...prev,
+    ]);
+  };
 
   useEffect(() => {
     const onHashChange = () => {
@@ -699,6 +783,13 @@ export function App(): React.ReactElement {
             </div>
             <button
               type="button"
+              onClick={() => navigateTo("portal", true)}
+              className={activeSlug === "portal" ? "accent-btn px-2.5 py-1 text-xs font-semibold" : "cms-surface border px-2.5 py-1 text-xs font-medium"}
+            >
+              {portalUser ? portalUser.display_name : "Portal"}
+            </button>
+            <button
+              type="button"
               aria-expanded={searchBarOpen}
               aria-label="Toggle search bar"
               onClick={() => setSearchBarOpen(!searchBarOpen)}
@@ -717,65 +808,13 @@ export function App(): React.ReactElement {
             </button>
           </div>
         </div>
-
-        {searchBarOpen && (
-          <div className="md:hidden border-t border-current/10 mt-2.5 pt-2.5 flex items-center gap-2">
-            <input
-              type="text"
-              value={query}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
-              placeholder={uiText.search}
-              aria-label="Search compact pages"
-              className="cms-surface border w-full px-3 py-1.5 text-xs focus:outline-none"
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="Clear compact page search"
-                onClick={() => setQuery("")}
-                className="cms-muted px-2 py-1 text-xs"
-              >
-                ×
-              </button>
-            )}
-          </div>
-        )}
-
-        {mobileMenuOpen && (
-          <div className="cms-mobile-toggle flex-col w-full border-t border-current/10 mt-3 pt-3 space-y-2">
-            <input
-              type="text"
-              value={query}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
-              placeholder={uiText.search}
-              aria-label="Search site pages"
-              className="cms-surface border w-full px-3 py-1.5 text-xs focus:outline-none"
-            />
-            <div className="grid grid-cols-1 gap-1 max-h-72 overflow-y-auto">
-              {publicPages.map((page: CmsPage) => {
-                const isActive = activePage && activePage.slug === page.slug;
-                return (
-                  <button
-                    key={page.slug}
-                    type="button"
-                    onClick={() => navigateTo(page.slug)}
-                    className={
-                      isActive
-                        ? "accent-btn px-3 py-1.5 text-left text-xs font-medium"
-                        : "cms-muted px-3 py-1.5 text-left text-xs"
-                    }
-                  >
-                    {page.title}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        ${buildCmsMobileChromeSection()}
       </header>
 
       <main className="cms-main w-full flex-1">
-        {activeLayout === "docs" ? (
+        {activeSlug === "portal" ? (
+          ${buildCmsClientPortalSection()}
+        ) : activeLayout === "docs" ? (
           <div className="cms-docs-grid">
             <aside className="cms-surface border p-4 space-y-2">
               <div className="cms-muted text-[10px] font-semibold uppercase tracking-wider">
@@ -806,169 +845,7 @@ export function App(): React.ReactElement {
         ) : (
           activeArticle
         )}
-
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="cms-muted text-xs font-semibold uppercase tracking-wider">
-              Explore Pages ({filteredPages.length})
-            </h3>
-            {navGroups.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setActiveGroup("all")}
-                  className={
-                    activeGroup === "all"
-                      ? "accent-badge rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
-                      : "cms-muted px-2.5 py-0.5 text-[10px] font-medium hover:opacity-80"
-                  }
-                >
-                  All
-                </button>
-                {navGroups.map((grp: string) => (
-                  <button
-                    key={grp}
-                    type="button"
-                    onClick={() => setActiveGroup(grp)}
-                    className={
-                      activeGroup === grp
-                        ? "accent-badge rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
-                        : "cms-muted px-2.5 py-0.5 text-[10px] font-medium hover:opacity-80"
-                    }
-                  >
-                    {grp}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          {filteredPages.length === 0 ? (
-            <div className="cms-surface border p-6 text-center space-y-2">
-              <p className="cms-muted text-xs">No pages match &ldquo;{query}&rdquo;.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery("");
-                  setActiveGroup("all");
-                }}
-                className="accent-badge rounded-full px-3 py-1 text-xs font-semibold"
-              >
-                Reset filters
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {visibleDirectoryPages.map((page: CmsPage) => {
-                const isActive = activePage && activePage.slug === page.slug;
-                return (
-                  <button
-                    key={page.slug}
-                    type="button"
-                    onClick={() => navigateTo(page.slug)}
-                    className={
-                      isActive
-                        ? "cms-surface border-2 p-5 text-left shadow-sm"
-                        : "cms-surface border p-5 text-left transition-transform hover:-translate-y-0.5"
-                    }
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="accent-badge rounded-full px-2 py-0.5 text-[10px] font-semibold">
-                        {page.badge}
-                      </span>
-                      <span className="cms-muted font-mono text-[10px]">/{page.slug}</span>
-                    </div>
-                    <div className="mt-3 text-sm font-semibold">{page.title}</div>
-                    <p className="cms-muted mt-1.5 line-clamp-2 text-xs leading-relaxed">
-                      {page.summary}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {filteredPages.length > 6 && !query.trim() && activeGroup === "all" && (
-            <div className="text-center pt-2">
-              <button
-                type="button"
-                onClick={() => setShowAllDirectory(!showAllDirectory)}
-                className="cms-surface border px-4 py-1.5 text-xs font-medium hover:opacity-80"
-              >
-                {showAllDirectory
-                  ? "Show fewer pages"
-                  : "Show all " + filteredPages.length + " pages"}
-              </button>
-            </div>
-          )}
-        </section>
-      </main>
-
-      <footer className="cms-surface cms-footer mt-auto border-t px-6 py-8">
-        <div className="mx-auto max-w-6xl grid grid-cols-1 md:grid-cols-4 gap-8 text-xs">
-          <div className="space-y-2">
-            <div className="text-sm font-semibold tracking-tight">{MICRO_THEME.siteTitle}</div>
-            <p className="cms-muted leading-relaxed">{MICRO_THEME.subtitle}</p>
-            <div className="cms-muted font-mono text-[10px]">
-              Core: HEAV3NS-PRESS (CAS + WAL) · HEAV3NS-MICRO
-            </div>
-          </div>
-          {footerColumns.map((col) => (
-            <div key={col.label} className="space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider">{col.label}</div>
-              <div className="flex flex-col gap-1.5">
-                {col.pages.map((p: CmsPage) => (
-                  <button
-                    key={p.slug}
-                    type="button"
-                    onClick={() => navigateTo(p.slug)}
-                    className="cms-muted text-left hover:opacity-80"
-                  >
-                    {p.title}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
-          <div className="space-y-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wider">Discovery &amp; Feeds</div>
-            <div className="cms-muted flex flex-col gap-1.5 font-mono text-[11px]">
-              <button type="button" onClick={() => navigateTo(homeSlug, true)} className="text-left hover:opacity-80 font-sans font-medium">
-                Site Overview
-              </button>
-              <span>/sitemap.xml</span>
-              <span>/robots.txt</span>
-              <span>/atom.xml</span>
-              <span>/rss.xml</span>
-              <span>/llms.txt</span>
-            </div>
-          </div>
-        </div>
-        <div className="mx-auto max-w-6xl mt-6 pt-5 border-t border-current/10 flex flex-wrap items-center justify-between gap-3 text-[11px]">
-          <span className="cms-muted">
-            © {MICRO_THEME.siteTitle} · Built on HEAV3NS-PRESS + HEAV3NS-MICRO
-          </span>
-          <div className="flex flex-wrap items-center gap-3">
-            {compliancePages.map((p: CmsPage) => (
-              <button
-                key={p.slug}
-                type="button"
-                onClick={() => navigateTo(p.slug)}
-                className="cms-muted hover:opacity-80"
-              >
-                {p.title}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch {}
-              }}
-              className="cms-muted hover:opacity-80"
-            >
-              Back to top ↑
-            </button>
-          </div>
-        </div>
-      </footer>
+        ${buildCmsExplorerAndFooterSection()}
     </div>
   );
 }`;

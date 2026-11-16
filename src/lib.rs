@@ -47,6 +47,7 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
     let efficiency_metrics = SharedState::new(InfrastructureEfficiencyMetrics::default());
     let single_flight = Arc::new(SingleFlightCoordinator::new());
     let cms_bridge = Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone()));
+    let cms_ops = Arc::new(infrastructure::CmsOpsStore::new(r2.clone()));
 
     HeavensFabric::new(
         ledger,
@@ -60,6 +61,7 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
         efficiency_metrics,
         single_flight,
         cms_bridge,
+        cms_ops,
     )
 }
 
@@ -92,20 +94,29 @@ pub fn build_production_fabric_with_redis(
     let vault = CredentialVault::new(master_secret);
     let shard_registry = ShardRegistry::new(ledger.clone(), vault);
     let router = FederationRouter::new(ledger.clone());
-    let (stream_hub, queue) = if let Some(url) = redis_url {
+    let (stream_hub, queue, cms_bridge, cms_ops) = if let Some(url) = redis_url {
         let redis = Arc::new(infrastructure::RedisBus::connect_url(url)?);
         (
             StreamHubDO::with_redis(Arc::clone(&redis)),
-            DispatchQueue::with_redis(redis),
+            DispatchQueue::with_redis(Arc::clone(&redis)),
+            Arc::new(infrastructure::Heav3nsPressBridge::with_redis(
+                r2.clone(),
+                Arc::clone(&redis),
+            )),
+            Arc::new(infrastructure::CmsOpsStore::with_redis(r2.clone(), redis)),
         )
     } else {
-        (StreamHubDO::new(), DispatchQueue::new())
+        (
+            StreamHubDO::new(),
+            DispatchQueue::new(),
+            Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone())),
+            Arc::new(infrastructure::CmsOpsStore::new(r2.clone())),
+        )
     };
     let providers = ProviderAdapterRegistry::with_heav3ns_runtime(allow_loopback_http);
     let joyride = Arc::new(JoyRideEngine::default());
     let efficiency_metrics = SharedState::new(InfrastructureEfficiencyMetrics::default());
     let single_flight = Arc::new(SingleFlightCoordinator::new());
-    let cms_bridge = Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone()));
 
     let fabric = HeavensFabric::new(
         ledger,
@@ -119,12 +130,13 @@ pub fn build_production_fabric_with_redis(
         efficiency_metrics,
         single_flight,
         cms_bridge,
+        cms_ops,
     );
     let _ = fabric.recover_on_startup();
     Ok(fabric)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CloudflareBackendConfig {
     pub account_id: String,
     pub api_token: String,
@@ -137,10 +149,15 @@ pub struct CloudflareBackendConfig {
     pub r2_access_key_id: Option<String>,
     pub r2_secret_access_key: Option<String>,
     pub stream_hub_url: Option<String>,
+    /// Optional Cloudflare Worker URL hosting `CmsCoordinationDO` (`/internal/coordination/:ns/*`).
+    /// When set alongside `internal_secret`, replaces Redis completely with Cloudflare Durable Object SQLite CAS & leases.
+    pub coordination_url: Option<String>,
+    pub internal_secret: Option<String>,
 }
 
-/// Builds a production `HeavensFabric` wired directly to Cloudflare D1, Cloudflare Queues,
-/// Cloudflare R2, and optional `StreamHubDO` publish URL + `GALXAI_CF_AI_GATEWAY`.
+/// Builds a 100% Cloudflare-native production `HeavensFabric` wired to Cloudflare D1,
+/// Cloudflare Queues, Cloudflare R2 (conditional S3 ETag CAS + leases), optional `StreamHubDO`,
+/// optional `CmsCoordinationDO` SQLite coordinator, and `GALXAI_CF_AI_GATEWAY` — with zero Redis.
 pub fn build_production_fabric_with_cloudflare(
     master_secret: &str,
     data_dir: Option<&std::path::Path>,
@@ -208,7 +225,28 @@ pub fn build_production_fabric_with_cloudflare(
     let joyride = Arc::new(JoyRideEngine::default());
     let efficiency_metrics = SharedState::new(InfrastructureEfficiencyMetrics::default());
     let single_flight = Arc::new(SingleFlightCoordinator::new());
-    let cms_bridge = Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone()));
+    let (cms_bridge, cms_ops) = if let Some(coord_url) = cf.coordination_url.as_deref() {
+        let secret = cf.internal_secret.as_deref().unwrap_or("");
+        let ops_do = Arc::new(infrastructure::CloudflareCoordinationClient::new(
+            coord_url, "cms_ops", secret,
+        ));
+        let press_do = Arc::new(ops_do.with_namespace("cms_press"));
+        (
+            Arc::new(infrastructure::Heav3nsPressBridge::with_cloudflare_do(
+                r2.clone(),
+                press_do,
+            )),
+            Arc::new(infrastructure::CmsOpsStore::with_cloudflare_do(
+                r2.clone(),
+                ops_do,
+            )),
+        )
+    } else {
+        (
+            Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone())),
+            Arc::new(infrastructure::CmsOpsStore::new(r2.clone())),
+        )
+    };
 
     let fabric = HeavensFabric::new(
         ledger,
@@ -222,6 +260,7 @@ pub fn build_production_fabric_with_cloudflare(
         efficiency_metrics,
         single_flight,
         cms_bridge,
+        cms_ops,
     );
     let _ = fabric.recover_on_startup();
     Ok(fabric)

@@ -1,0 +1,291 @@
+// [LAYER: DOMAIN]
+//! Relationships, Commerce, Catalog, Order Lifecycle, Inventory, and Fulfillment models (0% I/O).
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::domain::FabricError;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomerAddress {
+    pub label: String,
+    pub line1: String,
+    pub city: String,
+    pub country: String,
+    pub postal_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmsCustomer {
+    pub customer_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    pub email: String,
+    pub name: String,
+    pub segment: String,
+    pub status: String,
+    #[serde(default)]
+    pub addresses: Vec<CustomerAddress>,
+    #[serde(default)]
+    pub internal_notes: Vec<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmsSupplier {
+    pub supplier_id: String,
+    pub name: String,
+    pub contact_email: String,
+    pub lead_time_days: u32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmsProduct {
+    pub product_id: String,
+    pub sku: String,
+    pub title: String,
+    pub category: String,
+    pub price_cents: i64,
+    pub currency: String,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmsWarehouse {
+    pub warehouse_id: String,
+    pub code: String,
+    pub name: String,
+    pub location: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InventoryLevel {
+    pub product_id: String,
+    pub warehouse_id: String,
+    pub on_hand: i64,
+    pub reserved: i64,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl InventoryLevel {
+    pub fn available(&self) -> i64 {
+        (self.on_hand - self.reserved).max(0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementKind {
+    Restock,
+    Reserve,
+    Release,
+    Fulfill,
+    ReturnRestock,
+    ManualAdjust,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InventoryMovement {
+    pub movement_id: String,
+    pub product_id: String,
+    pub warehouse_id: String,
+    pub kind: MovementKind,
+    pub delta: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_id: Option<String>,
+    pub reason: String,
+    pub actor_user_id: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockReservation {
+    pub reservation_id: String,
+    pub order_id: String,
+    pub product_id: String,
+    pub warehouse_id: String,
+    pub quantity: i64,
+    pub active: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderStatus {
+    Pending,
+    Confirmed,
+    Processing,
+    Fulfilled,
+    Completed,
+    Cancelled,
+    Refunded,
+}
+
+impl OrderStatus {
+    pub fn can_transition_to(self, next: Self) -> bool {
+        if self == next {
+            return true;
+        }
+        matches!(
+            (self, next),
+            (Self::Pending, Self::Confirmed | Self::Cancelled)
+                | (
+                    Self::Confirmed,
+                    Self::Processing | Self::Fulfilled | Self::Cancelled | Self::Refunded
+                )
+                | (
+                    Self::Processing,
+                    Self::Fulfilled | Self::Cancelled | Self::Refunded
+                )
+                | (Self::Fulfilled, Self::Completed | Self::Refunded)
+                | (Self::Completed, Self::Refunded)
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentStatus {
+    Authorized,
+    Captured,
+    PartiallyRefunded,
+    Refunded,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderLineItem {
+    pub product_id: String,
+    pub sku: String,
+    pub title: String,
+    pub quantity: i64,
+    pub unit_price_cents: i64,
+    pub line_total_cents: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmsOrder {
+    pub order_id: String,
+    pub customer_id: String,
+    pub warehouse_id: String,
+    pub items: Vec<OrderLineItem>,
+    pub subtotal_cents: i64,
+    pub discount_cents: i64,
+    pub tax_cents: i64,
+    pub total_cents: i64,
+    pub status: OrderStatus,
+    pub payment_status: PaymentStatus,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmsPayment {
+    pub payment_id: String,
+    pub order_id: String,
+    pub customer_id: String,
+    pub amount_cents: i64,
+    pub refunded_cents: i64,
+    pub status: PaymentStatus,
+    pub method: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmsRefund {
+    pub refund_id: String,
+    pub order_id: String,
+    pub payment_id: String,
+    pub amount_cents: i64,
+    pub reason: String,
+    pub approved_by_user_id: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmsShipment {
+    pub shipment_id: String,
+    pub order_id: String,
+    pub customer_id: String,
+    pub warehouse_id: String,
+    pub carrier: String,
+    pub tracking_number: String,
+    pub status: String,
+    pub shipped_at: DateTime<Utc>,
+}
+
+/// Computes `(subtotal_cents, discount_cents, tax_cents, total_cents)` using integer cents.
+pub fn compute_order_totals(
+    items: &[OrderLineItem],
+    discount_cents: i64,
+    tax_bps: i64,
+) -> Result<(i64, i64, i64, i64), FabricError> {
+    if items.is_empty() {
+        return Err(FabricError::BadRequest(
+            "order must include at least one item".to_string(),
+        ));
+    }
+    let mut subtotal: i64 = 0;
+    for item in items {
+        if item.line_total_cents < 0 {
+            return Err(FabricError::BadRequest(
+                "order line total must be non-negative".to_string(),
+            ));
+        }
+        subtotal = subtotal
+            .checked_add(item.line_total_cents)
+            .ok_or_else(|| FabricError::BadRequest("order subtotal overflows".to_string()))?;
+    }
+    if discount_cents < 0 {
+        return Err(FabricError::BadRequest(
+            "discount_cents must be non-negative".to_string(),
+        ));
+    }
+    if !(0..=5000).contains(&tax_bps) {
+        return Err(FabricError::BadRequest(
+            "tax_bps must be between 0 and 5000".to_string(),
+        ));
+    }
+    let clamped_discount = discount_cents.min(subtotal);
+    let taxable = subtotal - clamped_discount;
+    let tax = taxable
+        .checked_mul(tax_bps)
+        .and_then(|v| v.checked_add(5000))
+        .map(|v| v / 10_000)
+        .ok_or_else(|| FabricError::BadRequest("order tax calculation overflows".to_string()))?;
+    let total = taxable
+        .checked_add(tax)
+        .ok_or_else(|| FabricError::BadRequest("order total overflows".to_string()))?;
+    Ok((subtotal, clamped_discount, tax, total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_fsm_and_totals_enforce_invariants() {
+        assert!(OrderStatus::Confirmed.can_transition_to(OrderStatus::Fulfilled));
+        assert!(!OrderStatus::Cancelled.can_transition_to(OrderStatus::Fulfilled));
+        assert!(!OrderStatus::Pending.can_transition_to(OrderStatus::Completed));
+
+        let lines = vec![OrderLineItem {
+            product_id: "prod_1".to_string(),
+            sku: "SKU-1".to_string(),
+            title: "Plan".to_string(),
+            quantity: 2,
+            unit_price_cents: 2500,
+            line_total_cents: 5000,
+        }];
+        let (sub, disc, tax, total) = compute_order_totals(&lines, 500, 1000).unwrap();
+        assert_eq!(sub, 5000);
+        assert_eq!(disc, 500);
+        assert_eq!(tax, 450);
+        assert_eq!(total, 4950);
+    }
+}

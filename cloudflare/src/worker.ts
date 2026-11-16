@@ -10,6 +10,7 @@ export interface Env {
   STREAM_HUB: DurableObjectNamespace;
   SINGLE_FLIGHT: DurableObjectNamespace;
   GALXAI_CONTAINER: DurableObjectNamespace;
+  CMS_COORDINATION: DurableObjectNamespace;
   GALXAI_MASTER_SECRET: string;
   GALXAI_INTERNAL_SECRET?: string;
   CF_AI_GATEWAY_ID: string;
@@ -288,6 +289,30 @@ export default {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: request.body,
+      });
+    }
+
+    // Internal container -> CmsCoordinationDO linearizable state/CAS/lease bridge (replaces Redis in Cloudflare production)
+    const coordMatch = url.pathname.match(/^\/internal\/coordination\/([^/]+)(\/.*)$/);
+    if (coordMatch) {
+      if (!env.GALXAI_INTERNAL_SECRET) {
+        return Response.json({ error: "internal_secret_not_configured" }, { status: 503 });
+      }
+      const provided = request.headers.get("x-galxai-internal-secret") ?? "";
+      if (!constantTimeEqual(provided, env.GALXAI_INTERNAL_SECRET)) {
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
+      const [, namespace, subPath] = coordMatch;
+      const doId = env.CMS_COORDINATION.idFromName(decodeURIComponent(namespace));
+      const doUrl = new URL(`http://do.internal${subPath}${url.search}`);
+      const hasBody = request.method !== "GET" && request.method !== "HEAD";
+      return env.CMS_COORDINATION.get(doId).fetch(doUrl.toString(), {
+        method: request.method,
+        headers: {
+          "content-type": request.headers.get("content-type") ?? "application/json",
+          ...(request.headers.get("upgrade") ? { upgrade: request.headers.get("upgrade")! } : {}),
+        },
+        body: hasBody ? request.body : undefined,
       });
     }
 
@@ -755,4 +780,9 @@ export default {
 };
 
 
-export { GalxaiContainer, SingleFlightDO, StreamHubDO } from "./durable_objects";
+export {
+  CmsCoordinationDO,
+  GalxaiContainer,
+  SingleFlightDO,
+  StreamHubDO,
+} from "./durable_objects";

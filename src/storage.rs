@@ -12,7 +12,12 @@ use crate::domain::types::{
     ChatMessage, FabricError, NormalizedResult, ProviderKind, ResultManifest, RunEvent, RunStatus,
     UsageRecord,
 };
+use crate::infrastructure::r2_coherence::{
+    acquire_lock_at, cf_acquire_lease_blocking, cf_head_and_fetch_if_stale, cf_put_cas_blocking,
+    cf_release_lease_blocking, run_cf_blocking,
+};
 use crate::infrastructure::CloudflareR2Client;
+pub use crate::infrastructure::DiskFileLock;
 use crate::plumbing::sync::SharedState;
 
 /// R2 Object Store abstraction representing Cloudflare R2 with strong read-after-write
@@ -21,6 +26,7 @@ use crate::plumbing::sync::SharedState;
 #[derive(Clone, Default)]
 pub struct R2ObjectStore {
     objects: SharedState<HashMap<String, Vec<u8>>>,
+    cf_etags: SharedState<HashMap<String, String>>,
     root_dir: Option<PathBuf>,
     cf_r2: Option<Arc<CloudflareR2Client>>,
     cf_write_tx:
@@ -41,6 +47,7 @@ impl R2ObjectStore {
         Self::load_dir_recursive(&dir, &dir, &mut loaded)?;
         Ok(Self {
             objects: SharedState::new(loaded),
+            cf_etags: SharedState::default(),
             root_dir: Some(dir),
             cf_r2: None,
             cf_write_tx: Arc::new(std::sync::Mutex::new(None)),
@@ -151,8 +158,7 @@ impl R2ObjectStore {
         }
     }
 
-    fn persist_object(&self, key: &str, data: &[u8]) {
-        self.enqueue_cloudflare_put(key, data);
+    fn persist_local_object(&self, key: &str, data: &[u8]) {
         let Some(ref root) = self.root_dir else {
             return;
         };
@@ -175,7 +181,17 @@ impl R2ObjectStore {
         }
     }
 
+    fn persist_object(&self, key: &str, data: &[u8]) {
+        self.enqueue_cloudflare_put(key, data);
+        self.persist_local_object(key, data);
+    }
+
     fn remove_persisted_object(&self, key: &str) {
+        self.cf_etags.write().remove(key);
+        if let Some(ref cf) = self.cf_r2 {
+            let k = key.to_string();
+            let _ = run_cf_blocking(cf, move |c| async move { c.delete_object(&k).await });
+        }
         let Some(ref root) = self.root_dir else {
             return;
         };
@@ -328,6 +344,81 @@ impl R2ObjectStore {
         guard.insert(key.to_string(), data);
     }
 
+    pub fn cached_cf_etag(&self, key: &str) -> Option<String> {
+        self.cf_etags.read().get(key).cloned()
+    }
+
+    pub fn put_bytes_cas(
+        &self,
+        key: &str,
+        data: Vec<u8>,
+        expected_etag: Option<&str>,
+    ) -> Result<Option<String>, FabricError> {
+        self.put_bytes_with_precondition(key, data, expected_etag, expected_etag.is_none())
+    }
+
+    fn put_bytes_with_precondition(
+        &self,
+        key: &str,
+        data: Vec<u8>,
+        expected_etag: Option<&str>,
+        if_absent: bool,
+    ) -> Result<Option<String>, FabricError> {
+        let mut new_etag = None;
+        if let Some(ref cf) = self.cf_r2 {
+            let ctype = if key.ends_with(".json") {
+                "application/json"
+            } else {
+                "application/octet-stream"
+            };
+            new_etag = cf_put_cas_blocking(
+                cf,
+                key.to_string(),
+                data.clone(),
+                ctype,
+                expected_etag.map(ToString::to_string),
+                if_absent,
+            )?;
+            let mut etags = self.cf_etags.write();
+            match &new_etag {
+                Some(etag) => {
+                    etags.insert(key.to_string(), etag.clone());
+                }
+                None => {
+                    etags.remove(key);
+                }
+            }
+        }
+        self.persist_local_object(key, &data);
+        self.objects.write().insert(key.to_string(), data);
+        Ok(new_etag)
+    }
+
+    pub fn acquire_cf_lease(
+        &self,
+        lock_key: &str,
+        owner: &str,
+        ttl_ms: u64,
+    ) -> Result<bool, FabricError> {
+        let Some(ref cf) = self.cf_r2 else {
+            return Ok(true);
+        };
+        cf_acquire_lease_blocking(cf, lock_key.to_string(), owner.to_string(), ttl_ms)
+    }
+
+    pub fn release_cf_lease(&self, lock_key: &str, owner: &str) {
+        if let Some(ref cf) = self.cf_r2 {
+            let _ = cf_release_lease_blocking(cf, lock_key.to_string(), owner.to_string());
+        }
+    }
+
+    /// Synchronously uploads mutable coordination state to remote Cloudflare R2 (when configured),
+    /// refreshes cached ETag metadata, and updates local disk + RAM mirrors.
+    pub fn put_bytes_coherent(&self, key: &str, data: Vec<u8>) -> Result<(), FabricError> {
+        let _ = self.put_bytes_with_precondition(key, data, None, false)?;
+        Ok(())
+    }
+
     /// Conditional write: only stores if the key does not already exist (immutable event segments).
     pub fn put_if_absent(&self, key: &str, data: Vec<u8>) -> bool {
         let mut guard = self.objects.write();
@@ -353,6 +444,112 @@ impl R2ObjectStore {
             }
         }
         Err(FabricError::ArtifactNotFound(key.to_string()))
+    }
+
+    /// Removes an object from memory and persistent storage (if enabled).
+    pub fn delete_bytes(&self, key: &str) -> bool {
+        let removed = self.objects.write().remove(key).is_some();
+        self.remove_persisted_object(key);
+        removed
+    }
+
+    /// Returns `(modified_nanos_since_unix_epoch, file_len)` when disk persistence is enabled.
+    /// Allows multi-replica readers sharing a volume to detect remote writes with a single `stat`.
+    pub fn disk_version_token(&self, key: &str) -> Option<(u128, u64)> {
+        let root = self.root_dir.as_ref()?;
+        let path = Self::safe_object_path(root, key)?;
+        let meta = fs::metadata(path).ok()?;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Some((modified, meta.len()))
+    }
+
+    /// Reads the latest committed bytes directly from remote Cloudflare R2 (via ETag coherence
+    /// check) or shared disk when configured, bypassing stale process-local RAM cache.
+    pub fn get_bytes_fresh(&self, key: &str) -> Result<Vec<u8>, FabricError> {
+        if let Some(ref cf) = self.cf_r2 {
+            let known_etag = self
+                .cf_etags
+                .read()
+                .get(key)
+                .filter(|_| self.objects.read().contains_key(key))
+                .cloned();
+            match cf_head_and_fetch_if_stale(cf, key.to_string(), known_etag)? {
+                None => {
+                    self.cf_etags.write().remove(key);
+                    self.objects.write().remove(key);
+                    if let Some(ref root) = self.root_dir {
+                        if let Some(path) = Self::safe_object_path(root, key) {
+                            let _ = fs::remove_file(path);
+                        }
+                    }
+                    return Err(FabricError::ArtifactNotFound(key.to_string()));
+                }
+                Some((etag, None)) => {
+                    if let Some(cached) = self.objects.read().get(key).cloned() {
+                        return Ok(cached);
+                    }
+                    // Rare race between etag check and eviction: refetch without known_etag
+                    if let Some((_, Some(bytes))) =
+                        cf_head_and_fetch_if_stale(cf, key.to_string(), None)?
+                    {
+                        self.cf_etags.write().insert(key.to_string(), etag);
+                        self.persist_local_object(key, &bytes);
+                        self.objects.write().insert(key.to_string(), bytes.clone());
+                        return Ok(bytes);
+                    }
+                    return Err(FabricError::ArtifactNotFound(key.to_string()));
+                }
+                Some((etag, Some(bytes))) => {
+                    self.cf_etags.write().insert(key.to_string(), etag);
+                    self.persist_local_object(key, &bytes);
+                    self.objects.write().insert(key.to_string(), bytes.clone());
+                    return Ok(bytes);
+                }
+            }
+        }
+        if let Some(ref root) = self.root_dir {
+            if let Some(path) = Self::safe_object_path(root, key) {
+                match fs::read(&path) {
+                    Ok(bytes) => {
+                        self.objects.write().insert(key.to_string(), bytes.clone());
+                        return Ok(bytes);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        self.objects.write().remove(key);
+                        return Err(FabricError::ArtifactNotFound(key.to_string()));
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        self.get_bytes(key)
+    }
+
+    /// Acquires a cross-process advisory lock file under `root_dir` (when configured) and returns an
+    /// RAII guard that removes the lockfile on drop. Returns `Ok(None)` when running purely in-memory.
+    pub fn acquire_file_lock(&self, lock_key: &str) -> Result<Option<DiskFileLock>, FabricError> {
+        let Some(ref root) = self.root_dir else {
+            return Ok(None);
+        };
+        let Some(lock_path) = Self::safe_object_path(root, lock_key) else {
+            return Ok(None);
+        };
+        acquire_lock_at(lock_path, lock_key).map(Some)
+    }
+
+    /// Acquires a cross-process advisory lock file under `root_dir` (when configured) with
+    /// bounded wait and stale-lock recovery so concurrent replicas sharing a disk volume serialize mutations.
+    pub fn try_with_file_lock<F, T>(&self, lock_key: &str, f: F) -> Result<T, FabricError>
+    where
+        F: FnOnce() -> Result<T, FabricError>,
+    {
+        let _guard = self.acquire_file_lock(lock_key)?;
+        f()
     }
 
     /// Async read-through: checks memory, then local disk, then remote Cloudflare R2.

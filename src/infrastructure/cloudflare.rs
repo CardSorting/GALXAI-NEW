@@ -288,6 +288,13 @@ impl CloudflareQueueClient {
     }
 }
 
+/// Outcome of a conditional Cloudflare R2 `PUT` using S3 `If-Match` / `If-None-Match` preconditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CasPutOutcome {
+    Committed(Option<String>),
+    Conflict,
+}
+
 /// Cloudflare R2 S3-compatible object store client with pure-Rust AWS SigV4 signing.
 #[derive(Debug, Clone)]
 pub struct CloudflareR2Client {
@@ -353,8 +360,33 @@ impl CloudflareR2Client {
         body: Vec<u8>,
         content_type: &str,
     ) -> Result<(), FabricError> {
+        let _ = self
+            .put_object_conditional(key, body, content_type, None, false)
+            .await?;
+        Ok(())
+    }
+
+    /// Executes an atomic conditional `PUT` directly against Cloudflare R2 using S3
+    /// `If-Match: <etag>` or `If-None-Match: *` headers signed in AWS SigV4.
+    /// Returns `CasPutOutcome::Conflict` on HTTP `412 Precondition Failed` or `409`.
+    pub async fn put_object_conditional(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        content_type: &str,
+        if_match: Option<&str>,
+        if_none_match_star: bool,
+    ) -> Result<CasPutOutcome, FabricError> {
         let (url, uri) = self.object_url_and_uri(key);
-        let headers = self.signed_headers("PUT", &uri, &body, Utc::now(), Some(content_type))?;
+        let headers = self.signed_headers_with_preconditions(
+            "PUT",
+            &uri,
+            &body,
+            Utc::now(),
+            Some(content_type),
+            if_match,
+            if_none_match_star,
+        )?;
         let resp = self
             .http
             .put(&url)
@@ -363,13 +395,22 @@ impl CloudflareR2Client {
             .send()
             .await
             .map_err(|e| FabricError::BadRequest(format!("Cloudflare R2 PUT failed: {e}")))?;
+        let code = resp.status().as_u16();
+        if code == 412 || code == 409 {
+            return Ok(CasPutOutcome::Conflict);
+        }
         if !resp.status().is_success() {
             return Err(FabricError::BadRequest(format!(
                 "Cloudflare R2 PUT returned HTTP {}",
                 resp.status()
             )));
         }
-        Ok(())
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        Ok(CasPutOutcome::Committed(etag))
     }
 
     pub async fn get_object(&self, key: &str) -> Result<Option<Vec<u8>>, FabricError> {
@@ -399,6 +440,10 @@ impl CloudflareR2Client {
     }
 
     pub async fn head_object(&self, key: &str) -> Result<bool, FabricError> {
+        Ok(self.head_object_etag(key).await?.is_some())
+    }
+
+    pub async fn head_object_etag(&self, key: &str) -> Result<Option<String>, FabricError> {
         let (url, uri) = self.object_url_and_uri(key);
         let headers = self.signed_headers("HEAD", &uri, b"", Utc::now(), None)?;
         let resp = self
@@ -409,9 +454,46 @@ impl CloudflareR2Client {
             .await
             .map_err(|e| FabricError::BadRequest(format!("Cloudflare R2 HEAD failed: {e}")))?;
         if resp.status().as_u16() == 404 {
-            return Ok(false);
+            return Ok(None);
         }
-        Ok(resp.status().is_success())
+        if !resp.status().is_success() {
+            return Err(FabricError::BadRequest(format!(
+                "Cloudflare R2 HEAD returned HTTP {}",
+                resp.status()
+            )));
+        }
+        let tag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string)
+            .or_else(|| {
+                resp.headers()
+                    .get("content-length")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|l| format!("len:{l}"))
+            })
+            .unwrap_or_else(|| "present".to_string());
+        Ok(Some(tag))
+    }
+
+    pub async fn delete_object(&self, key: &str) -> Result<(), FabricError> {
+        let (url, uri) = self.object_url_and_uri(key);
+        let headers = self.signed_headers("DELETE", &uri, b"", Utc::now(), None)?;
+        let resp = self
+            .http
+            .delete(&url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|e| FabricError::BadRequest(format!("Cloudflare R2 DELETE failed: {e}")))?;
+        if !resp.status().is_success() && resp.status().as_u16() != 404 {
+            return Err(FabricError::BadRequest(format!(
+                "Cloudflare R2 DELETE returned HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
     }
 
     pub fn signed_headers(
@@ -422,14 +504,52 @@ impl CloudflareR2Client {
         now: DateTime<Utc>,
         content_type: Option<&str>,
     ) -> Result<HeaderMap, FabricError> {
+        self.signed_headers_with_preconditions(
+            method,
+            canonical_uri,
+            payload,
+            now,
+            content_type,
+            None,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn signed_headers_with_preconditions(
+        &self,
+        method: &str,
+        canonical_uri: &str,
+        payload: &[u8],
+        now: DateTime<Utc>,
+        content_type: Option<&str>,
+        if_match: Option<&str>,
+        if_none_match_star: bool,
+    ) -> Result<HeaderMap, FabricError> {
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
         let date_stamp = now.format("%Y%m%d").to_string();
         let payload_hash = sha256_hex(payload);
         let host = self.host_header();
 
-        let canonical_headers =
-            format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
-        let signed_headers_list = "host;x-amz-content-sha256;x-amz-date";
+        // Alphabetical order for SigV4 canonical headers:
+        // host < if-match < if-none-match < x-amz-content-sha256 < x-amz-date
+        let mut canonical_headers = format!("host:{host}\n");
+        let mut signed_names = vec!["host"];
+        if let Some(etag) = if_match {
+            canonical_headers.push_str(&format!("if-match:{}\n", etag.trim()));
+            signed_names.push("if-match");
+        }
+        if if_none_match_star {
+            canonical_headers.push_str("if-none-match:*\n");
+            signed_names.push("if-none-match");
+        }
+        canonical_headers.push_str(&format!(
+            "x-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
+        ));
+        signed_names.push("x-amz-content-sha256");
+        signed_names.push("x-amz-date");
+        let signed_headers_list = signed_names.join(";");
+
         let canonical_request = format!(
             "{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers_list}\n{payload_hash}"
         );
@@ -460,6 +580,20 @@ impl CloudflareR2Client {
             HeaderValue::from_str(&host)
                 .map_err(|e| FabricError::BadRequest(format!("invalid host header: {e}")))?,
         );
+        if let Some(etag) = if_match {
+            headers.insert(
+                HeaderName::from_static("if-match"),
+                HeaderValue::from_str(etag.trim()).map_err(|e| {
+                    FabricError::BadRequest(format!("invalid if-match header: {e}"))
+                })?,
+            );
+        }
+        if if_none_match_star {
+            headers.insert(
+                HeaderName::from_static("if-none-match"),
+                HeaderValue::from_static("*"),
+            );
+        }
         headers.insert(
             HeaderName::from_static("x-amz-date"),
             HeaderValue::from_str(&amz_date)

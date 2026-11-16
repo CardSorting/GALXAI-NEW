@@ -11,6 +11,14 @@ use crate::plumbing::crypto::CryptoError;
 pub enum FabricError {
     #[error("unauthorized tenant access")]
     Unauthorized,
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("internal error: {0}")]
+    Internal(String),
     #[error("cross-tenant access denied: expected {expected}, got {actual}")]
     CrossTenantAccess { expected: String, actual: String },
     #[error("encryption error: {0}")]

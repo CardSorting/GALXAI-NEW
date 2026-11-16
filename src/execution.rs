@@ -11,8 +11,9 @@ use crate::core::joyride::{
     SingleFlightCoordinator, TokenCompressionService,
 };
 use crate::domain::{
-    ExecutionRun, FabricError, ICmsBridge, InfrastructureEfficiencyMetrics, NormalizedResult,
-    ProviderKind, RunEvent, RunStatus, RunSubmissionRequest, RunSubmissionResponse,
+    ExecutionRun, FabricError, ICmsBridge, ICmsOpsBridge, InfrastructureEfficiencyMetrics,
+    NormalizedResult, ProviderKind, RunEvent, RunStatus, RunSubmissionRequest,
+    RunSubmissionResponse,
 };
 use crate::federation::{FederationRouter, ShardRegistry};
 use crate::infrastructure::{CloudflareQueueClient, RedisBus};
@@ -400,6 +401,7 @@ pub struct HeavensFabric {
     pub efficiency_metrics: SharedState<InfrastructureEfficiencyMetrics>,
     pub single_flight: Arc<SingleFlightCoordinator>,
     pub cms_bridge: Arc<dyn ICmsBridge>,
+    pub cms_ops: Arc<dyn ICmsOpsBridge>,
     pub cms_chat_tx: tokio::sync::broadcast::Sender<CmsChatSignal>,
 }
 
@@ -417,6 +419,7 @@ impl HeavensFabric {
         efficiency_metrics: SharedState<InfrastructureEfficiencyMetrics>,
         single_flight: Arc<SingleFlightCoordinator>,
         cms_bridge: Arc<dyn ICmsBridge>,
+        cms_ops: Arc<dyn ICmsOpsBridge>,
     ) -> Self {
         let (cms_chat_tx, _) = tokio::sync::broadcast::channel(256);
         Self {
@@ -431,6 +434,7 @@ impl HeavensFabric {
             efficiency_metrics,
             single_flight,
             cms_bridge,
+            cms_ops,
             cms_chat_tx,
         }
     }

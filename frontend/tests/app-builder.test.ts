@@ -653,3 +653,20 @@ test("Multilingual CMS supports all 19 locales including RTL Arabic, theme persi
   assert.ok(rtlPreview.includes('window.__GALXAI_PREVIEW_LOCALE__ = "ar"'));
   assert.ok(jsOut.includes("SPA_UI_LABELS"));
 });
+
+test("Every generated CMS bundle embeds separated Customer Auth & Staff Admin RBAC Portal", () => {
+  for (const prompt of [
+    "Build a SaaS brand site for Zenith",
+    "Build a developer docs portal",
+    "Create an editorial journal",
+    "Create a link in bio page",
+  ]) {
+    const bundle = generateAppFromPrompt(prompt, "build");
+    const appTsx = bundle.files.find((f) => f.path === "src/App.tsx");
+    assert.ok(appTsx, `Expected src/App.tsx for prompt: ${prompt}`);
+    assert.ok(appTsx.content.includes("Account &amp; RBAC Portal"));
+    assert.ok(appTsx.content.includes("submitPortalAuth"));
+    assert.ok(appTsx.content.includes("customer_standard"));
+    assert.ok(appTsx.content.includes("ops_admin"));
+  }
+});

@@ -212,6 +212,12 @@ fn parse_serve_config(args: &[String]) -> Result<ServeConfig, String> {
     if local && use_cloudflare {
         return Err("--local and --cloudflare are mutually exclusive".to_string());
     }
+    if use_cloudflare && redis_url.is_some() {
+        return Err(
+            "production --cloudflare mode uses Cloudflare-native Durable Objects, R2 conditional CAS, D1, and Queues instead of Redis; remove --redis-url / GALXAI_REDIS_URL"
+                .to_string(),
+        );
+    }
 
     if local {
         allow_loopback_http = true;
@@ -282,6 +288,8 @@ fn load_cloudflare_backend_from_env() -> Result<galxai::CloudflareBackendConfig,
         r2_access_key_id: env_opt("CLOUDFLARE_R2_ACCESS_KEY_ID"),
         r2_secret_access_key: env_opt("CLOUDFLARE_R2_SECRET_ACCESS_KEY"),
         stream_hub_url: env_opt("GALXAI_CF_STREAM_HUB_URL"),
+        coordination_url: env_opt("GALXAI_CF_COORDINATION_URL"),
+        internal_secret: env_opt("GALXAI_INTERNAL_SECRET"),
     })
 }
 
@@ -292,6 +300,17 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
     } else if cfg.use_cloudflare {
         let cf_cfg = load_cloudflare_backend_from_env()
             .map_err(|e| format!("cloudflare configuration error: {e}"))?;
+        if cf_cfg.coordination_url.is_some()
+            && cf_cfg
+                .internal_secret
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+        {
+            return Err(
+                "GALXAI_INTERNAL_SECRET is required when GALXAI_CF_COORDINATION_URL is set".into(),
+            );
+        }
         build_production_fabric_with_cloudflare(
             &cfg.master_secret,
             cfg.data_dir.as_deref(),
@@ -331,6 +350,8 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
     } else {
         None
     };
+    let _ = fabric.cms_bridge.start_coherence_subscriber();
+    let _ = fabric.cms_ops.start_coherence_subscriber();
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut worker_handles = Vec::new();
@@ -687,5 +708,20 @@ mod tests {
             .err()
             .expect("--local and --cloudflare must be mutually exclusive");
         assert!(err.contains("mutually exclusive"));
+    }
+
+    #[test]
+    fn parse_serve_config_rejects_cloudflare_and_redis_together() {
+        let args = vec![
+            "--cloudflare".to_string(),
+            "--redis-url".to_string(),
+            "redis://127.0.0.1:6379".to_string(),
+            "--master-secret".to_string(),
+            "test-secret-0123456789".to_string(),
+        ];
+        let err = parse_serve_config(&args)
+            .err()
+            .expect("--cloudflare must reject --redis-url in production");
+        assert!(err.contains("Cloudflare-native"));
     }
 }

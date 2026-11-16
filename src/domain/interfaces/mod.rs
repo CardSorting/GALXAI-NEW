@@ -266,4 +266,212 @@ pub trait ICmsBridge: Send + Sync {
         rating: u8,
         comment: Option<&str>,
     ) -> Result<crate::domain::types::CmsChatThread, FabricError>;
+
+    /// Starts optional cross-replica cache invalidation listener (`PSUBSCRIBE`), returning `true`
+    /// if distributed Pub/Sub invalidation is enabled.
+    fn start_coherence_subscriber(&self) -> bool {
+        false
+    }
+}
+
+/// Formal contract for multi-tenant CMS Customer/Admin Auth, RBAC, and Commission 16 Operations.
+pub trait ICmsOpsBridge: Send + Sync {
+    fn register_user(
+        &self,
+        slug: &str,
+        app_id: &str,
+        req: crate::domain::types::RegisterPortalUserRequest,
+        actor_token: Option<&str>,
+        is_tenant_owner: bool,
+    ) -> Result<crate::domain::types::AuthSessionView, FabricError>;
+
+    fn login_user(
+        &self,
+        slug: &str,
+        app_id: &str,
+        req: crate::domain::types::LoginPortalRequest,
+    ) -> Result<crate::domain::types::AuthSessionView, FabricError>;
+
+    fn owner_sso_login(
+        &self,
+        slug: &str,
+        app_id: &str,
+        tenant_id: &str,
+        display_name: &str,
+    ) -> Result<crate::domain::types::AuthSessionView, FabricError>;
+
+    fn logout_user(&self, slug: &str, token: &str) -> Result<(), FabricError>;
+
+    fn get_auth_me(
+        &self,
+        slug: &str,
+        token: &str,
+    ) -> Result<crate::domain::types::AuthSessionView, FabricError>;
+
+    fn get_workspace_snapshot(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: &str,
+    ) -> Result<crate::domain::types::OpsWorkspaceSnapshot, FabricError>;
+
+    fn list_public_catalog(
+        &self,
+        slug: &str,
+        app_id: &str,
+    ) -> Result<Vec<crate::domain::types::CmsProduct>, FabricError>;
+
+    fn list_users(
+        &self,
+        slug: &str,
+        token: &str,
+    ) -> Result<Vec<crate::domain::types::PortalUser>, FabricError>;
+
+    fn update_user_role(
+        &self,
+        slug: &str,
+        token: &str,
+        target_user_id: &str,
+        req: crate::domain::types::UpdateUserRoleRequest,
+    ) -> Result<crate::domain::types::PortalUser, FabricError>;
+
+    fn create_customer(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::CreateCustomerRequest,
+    ) -> Result<crate::domain::types::CmsCustomer, FabricError>;
+
+    fn get_customer_detail(
+        &self,
+        slug: &str,
+        token: &str,
+        customer_id: &str,
+    ) -> Result<crate::domain::types::CustomerDetailView, FabricError>;
+
+    fn create_supplier(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::CreateSupplierRequest,
+    ) -> Result<crate::domain::types::CmsSupplier, FabricError>;
+
+    fn create_product(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::CreateProductRequest,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError>;
+
+    fn adjust_inventory(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::AdjustInventoryRequest,
+    ) -> Result<crate::domain::types::InventoryLevel, FabricError>;
+
+    fn create_order(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: &str,
+        req: crate::domain::types::CreateOrderRequest,
+    ) -> Result<crate::domain::types::CmsOrder, FabricError>;
+
+    fn transition_order(
+        &self,
+        slug: &str,
+        token: &str,
+        order_id: &str,
+        req: crate::domain::types::TransitionOrderRequest,
+    ) -> Result<crate::domain::types::CmsOrder, FabricError>;
+
+    fn fulfill_order(
+        &self,
+        slug: &str,
+        token: &str,
+        order_id: &str,
+        req: crate::domain::types::FulfillOrderRequest,
+    ) -> Result<crate::domain::types::CmsShipment, FabricError>;
+
+    fn issue_refund(
+        &self,
+        slug: &str,
+        token: &str,
+        order_id: &str,
+        req: crate::domain::types::IssueRefundRequest,
+    ) -> Result<crate::domain::types::CmsRefund, FabricError>;
+
+    fn create_ticket(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::CreateTicketRequest,
+    ) -> Result<crate::domain::types::CmsTicket, FabricError>;
+
+    fn add_ticket_message(
+        &self,
+        slug: &str,
+        token: &str,
+        ticket_id: &str,
+        req: crate::domain::types::AddTicketMessageRequest,
+    ) -> Result<crate::domain::types::CmsTicket, FabricError>;
+
+    fn update_ticket(
+        &self,
+        slug: &str,
+        token: &str,
+        ticket_id: &str,
+        req: crate::domain::types::UpdateTicketRequest,
+    ) -> Result<crate::domain::types::CmsTicket, FabricError>;
+
+    fn create_return(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::CreateReturnRequest,
+    ) -> Result<crate::domain::types::CmsReturnRequest, FabricError>;
+
+    fn process_return(
+        &self,
+        slug: &str,
+        token: &str,
+        return_id: &str,
+        req: crate::domain::types::ProcessReturnRequest,
+    ) -> Result<crate::domain::types::CmsReturnRequest, FabricError>;
+
+    fn create_task(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::CreateTaskRequest,
+    ) -> Result<crate::domain::types::CmsTaskApproval, FabricError>;
+
+    fn resolve_task(
+        &self,
+        slug: &str,
+        token: &str,
+        task_id: &str,
+        req: crate::domain::types::ResolveTaskRequest,
+    ) -> Result<crate::domain::types::CmsTaskApproval, FabricError>;
+
+    fn change_password(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::ChangePasswordRequest,
+    ) -> Result<(), FabricError>;
+
+    fn revoke_user_sessions(
+        &self,
+        slug: &str,
+        token: &str,
+        target_user_id: &str,
+    ) -> Result<crate::domain::types::RevokeUserSessionsResponse, FabricError>;
+
+    fn delete_site_state(&self, site_key: &str);
+
+    fn start_coherence_subscriber(&self) -> bool {
+        false
+    }
 }

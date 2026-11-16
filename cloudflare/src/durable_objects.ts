@@ -210,3 +210,186 @@ export class GalxaiContainer {
     );
   }
 }
+
+/**
+ * Cloudflare Durable Object SQLite coordinator replacing Redis in production
+ * for linearizable state CAS, lease locks, and change-cursor invalidation across
+ * horizontal GalxaiContainer replicas.
+ */
+export class CmsCoordinationDO {
+  constructor(private state: DurableObjectState, _env: Env) {
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS coord_state (
+        state_key TEXT PRIMARY KEY,
+        version INTEGER NOT NULL,
+        value_b64 TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS coord_leases (
+        lock_key TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        expires_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS coord_changes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        state_key TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        deleted INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+  }
+
+  private emitChange(stateKey: string, version: number, deleted: boolean): void {
+    const { seq } = this.state.storage.sql
+      .exec<{ seq: number }>(
+        `INSERT INTO coord_changes (state_key, version, deleted) VALUES (?1, ?2, ?3) RETURNING seq`,
+        stateKey,
+        version,
+        deleted ? 1 : 0
+      )
+      .one();
+    this.state.storage.sql.exec(`DELETE FROM coord_changes WHERE seq <= ?1`, seq - 2000);
+    const frame = JSON.stringify({ seq, key: stateKey, version, deleted });
+    for (const ws of this.state.getWebSockets()) {
+      try {
+        ws.send(frame);
+      } catch {
+        ws.close(1011, "send_failed");
+      }
+    }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const nowMs = Date.now();
+
+    if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.state.acceptWebSocket(server);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (request.method === "GET" && path.endsWith("/ver")) {
+      const key = url.searchParams.get("key") ?? "";
+      const row = this.state.storage.sql
+        .exec<{ version: number }>(`SELECT version FROM coord_state WHERE state_key = ?1`, key)
+        .toArray()[0];
+      return Response.json({ version: row?.version ?? 0 });
+    }
+
+    if (request.method === "GET" && path.endsWith("/state")) {
+      const key = url.searchParams.get("key") ?? "";
+      const row = this.state.storage.sql
+        .exec<{ version: number; value_b64: string }>(
+          `SELECT version, value_b64 FROM coord_state WHERE state_key = ?1`,
+          key
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json({ exists: false, version: 0, value_b64: null });
+      }
+      return Response.json({ exists: true, version: row.version, value_b64: row.value_b64 });
+    }
+
+    if (request.method === "GET" && path.endsWith("/changes")) {
+      const since = Number(url.searchParams.get("since") ?? "0") || 0;
+      const changes = this.state.storage.sql
+        .exec<{ seq: number; state_key: string; version: number; deleted: number }>(
+          `SELECT seq, state_key, version, deleted FROM coord_changes WHERE seq > ?1 ORDER BY seq ASC LIMIT 200`,
+          since
+        )
+        .toArray();
+      return Response.json({ changes });
+    }
+
+    if (request.method === "POST" && path.endsWith("/cas")) {
+      const body = (await request.json()) as {
+        key: string;
+        expected_ver?: number | null;
+        next_ver?: number | null;
+        value_b64: string;
+      };
+      const row = this.state.storage.sql
+        .exec<{ version: number }>(
+          `SELECT version FROM coord_state WHERE state_key = ?1`,
+          body.key
+        )
+        .toArray()[0];
+      const cur = row?.version ?? 0;
+      if (body.expected_ver !== undefined && body.expected_ver !== null && cur !== body.expected_ver) {
+        return Response.json({ committed: false, version: cur }, { status: 409 });
+      }
+      const nextVer = body.next_ver ?? Math.max(cur + 1, 1);
+      this.state.storage.sql.exec(
+        `INSERT INTO coord_state (state_key, version, value_b64, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(state_key) DO UPDATE SET
+           version = excluded.version,
+           value_b64 = excluded.value_b64,
+           updated_at_ms = excluded.updated_at_ms`,
+        body.key,
+        nextVer,
+        body.value_b64,
+        nowMs
+      );
+      this.emitChange(body.key, nextVer, false);
+      return Response.json({ committed: true, version: nextVer });
+    }
+
+    if (request.method === "POST" && path.endsWith("/del")) {
+      const body = (await request.json()) as { keys: string[] };
+      for (const k of body.keys ?? []) {
+        this.state.storage.sql.exec(`DELETE FROM coord_state WHERE state_key = ?1`, k);
+        this.emitChange(k, 0, true);
+      }
+      return Response.json({ deleted: true });
+    }
+
+    if (request.method === "POST" && path.endsWith("/lease/acquire")) {
+      const body = (await request.json()) as { key: string; owner: string; ttl_ms: number };
+      const ttl = Math.max(100, body.ttl_ms || 10_000);
+      const cur = this.state.storage.sql
+        .exec<{ owner: string; expires_at_ms: number }>(
+          `SELECT owner, expires_at_ms FROM coord_leases WHERE lock_key = ?1`,
+          body.key
+        )
+        .toArray()[0];
+      if (cur && cur.expires_at_ms > nowMs && cur.owner !== body.owner) {
+        return Response.json({ acquired: false }, { status: 409 });
+      }
+      this.state.storage.sql.exec(
+        `INSERT INTO coord_leases (lock_key, owner, expires_at_ms) VALUES (?1, ?2, ?3)
+         ON CONFLICT(lock_key) DO UPDATE SET owner = excluded.owner, expires_at_ms = excluded.expires_at_ms`,
+        body.key,
+        body.owner,
+        nowMs + ttl
+      );
+      return Response.json({ acquired: true });
+    }
+
+    if (request.method === "POST" && path.endsWith("/lease/release")) {
+      const body = (await request.json()) as { key: string; owner: string };
+      const cur = this.state.storage.sql
+        .exec<{ owner: string }>(`SELECT owner FROM coord_leases WHERE lock_key = ?1`, body.key)
+        .toArray()[0];
+      if (!cur || cur.owner !== body.owner) {
+        return Response.json({ released: false });
+      }
+      this.state.storage.sql.exec(
+        `DELETE FROM coord_leases WHERE lock_key = ?1 AND owner = ?2`,
+        body.key,
+        body.owner
+      );
+      return Response.json({ released: true });
+    }
+
+    return Response.json({ error: "not_found" }, { status: 404 });
+  }
+
+  async webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): Promise<void> {}
+  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    ws.close(code, reason);
+  }
+}

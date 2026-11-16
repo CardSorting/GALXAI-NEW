@@ -194,6 +194,7 @@ async fn shard_quota_enforces_daily_run_limit_and_mirrors_to_d1() {
         r2_access_key_id: None,
         r2_secret_access_key: None,
         stream_hub_url: None,
+        ..Default::default()
     };
 
     let fabric =

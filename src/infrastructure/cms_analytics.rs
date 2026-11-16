@@ -9,6 +9,7 @@ use chrono::Utc;
 use crate::domain::types::{
     normalize_share_channel, CmsSiteAnalytics, DailyVisitBucket, FabricError,
 };
+use crate::infrastructure::cms_coherence::CoherenceCoordinator;
 use crate::plumbing::crypto::sha256_hex;
 use crate::plumbing::sync::SharedState;
 use crate::storage::R2ObjectStore;
@@ -20,6 +21,7 @@ const MAX_REFERRER_KEYS: usize = 100;
 #[derive(Clone)]
 pub(crate) struct CmsAnalyticsStore {
     r2: R2ObjectStore,
+    coordinator: Option<CoherenceCoordinator>,
     cache: SharedState<HashMap<String, CmsSiteAnalytics>>,
     write_lock: Arc<Mutex<()>>,
 }
@@ -28,6 +30,19 @@ impl CmsAnalyticsStore {
     pub(crate) fn new(r2: R2ObjectStore) -> Self {
         Self {
             r2,
+            coordinator: None,
+            cache: SharedState::default(),
+            write_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    pub(crate) fn with_coordinator(
+        r2: R2ObjectStore,
+        coordinator: Option<CoherenceCoordinator>,
+    ) -> Self {
+        Self {
+            r2,
+            coordinator,
             cache: SharedState::default(),
             write_lock: Arc::new(Mutex::new(())),
         }
@@ -37,15 +52,30 @@ impl CmsAnalyticsStore {
         format!("cms/analytics/{slug}.json")
     }
 
+    fn coord_key(slug: &str) -> String {
+        format!("galxai:cms_analytics:{slug}")
+    }
+
     pub(crate) fn load(&self, app_id: &str, slug: &str) -> CmsSiteAnalytics {
+        if let Some(ref coord) = self.coordinator {
+            if let Ok(Some(bytes)) = coord.get_bytes_sync(&Self::coord_key(slug)) {
+                if let Ok(parsed) = serde_json::from_slice::<CmsSiteAnalytics>(&bytes) {
+                    self.cache.write().insert(slug.to_string(), parsed.clone());
+                    return parsed;
+                }
+            }
+        }
+        let key = Self::r2_key(slug);
+        if self.r2.has_cloudflare() || !self.cache.read().contains_key(slug) {
+            if let Ok(bytes) = self.r2.get_bytes_fresh(&key) {
+                if let Ok(parsed) = serde_json::from_slice::<CmsSiteAnalytics>(&bytes) {
+                    self.cache.write().insert(slug.to_string(), parsed.clone());
+                    return parsed;
+                }
+            }
+        }
         if let Some(existing) = self.cache.read().get(slug).cloned() {
             return existing;
-        }
-        if let Ok(bytes) = self.r2.get_bytes(&Self::r2_key(slug)) {
-            if let Ok(parsed) = serde_json::from_slice::<CmsSiteAnalytics>(&bytes) {
-                self.cache.write().insert(slug.to_string(), parsed.clone());
-                return parsed;
-            }
         }
         CmsSiteAnalytics::empty(app_id, slug)
     }
@@ -53,7 +83,16 @@ impl CmsAnalyticsStore {
     fn persist(&self, record: &CmsSiteAnalytics) -> Result<(), FabricError> {
         let json_bytes = serde_json::to_vec(record)
             .map_err(|e| FabricError::BadRequest(format!("analytics serialization failed: {e}")))?;
-        self.r2.put_bytes(&Self::r2_key(&record.slug), json_bytes);
+        if let Some(ref coord) = self.coordinator {
+            coord.set_bytes_sync(
+                &Self::coord_key(&record.slug),
+                &json_bytes,
+                "galxai:cms_analytics:invalidate",
+                record.slug.as_bytes(),
+            )?;
+        }
+        self.r2
+            .put_bytes_coherent(&Self::r2_key(&record.slug), json_bytes)?;
         self.cache
             .write()
             .insert(record.slug.clone(), record.clone());
@@ -104,6 +143,14 @@ impl CmsAnalyticsStore {
             .write_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _peer = CoherenceCoordinator::acquire_distributed_lock(
+            self.coordinator.as_ref(),
+            &self.r2,
+            &format!("galxai:cms_analytics:lock:{slug}"),
+            &format!("cms/analytics/{slug}.lease.json"),
+            &format!("cms/analytics/{slug}.lock"),
+            5_000,
+        )?;
         let mut record = self.load(app_id, slug);
         record.app_id = app_id.to_string();
         record.total_visits += 1;
@@ -145,6 +192,14 @@ impl CmsAnalyticsStore {
             .write_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _peer = CoherenceCoordinator::acquire_distributed_lock(
+            self.coordinator.as_ref(),
+            &self.r2,
+            &format!("galxai:cms_analytics:lock:{slug}"),
+            &format!("cms/analytics/{slug}.lease.json"),
+            &format!("cms/analytics/{slug}.lock"),
+            5_000,
+        )?;
         let mut record = self.load(app_id, slug);
         record.app_id = app_id.to_string();
         record.total_link_clicks += 1;

@@ -2,7 +2,7 @@
 //! Multi-tenant CMS HTTP endpoints bridging GALXAI API to `HEAV3NS-PRESS` & `HEAV3NS-MICRO`.
 
 use axum::{
-    extract::{OriginalUri, Path, Query, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -18,18 +18,9 @@ use crate::execution::HeavensFabric;
 use crate::ui::cms_bio_renderer::{
     render_admin_analytics_html, render_bio_vcard, render_link_in_bio_html_with_locale,
 };
-use crate::ui::cms_feeds::{
-    render_atom_xml, render_llms_txt, render_robots_txt, render_rss_xml, render_sitemap_xml,
-};
-use crate::ui::cms_renderer::{
-    extract_site_title_and_subtitle, render_published_site_html_with_locale,
-};
-
-#[derive(Debug, Default, Deserialize)]
-pub struct SitePageQuery {
-    pub page: Option<String>,
-    pub lang: Option<String>,
-}
+use crate::ui::cms_host::{handle_site_discovery, DiscoveryAssetKind};
+pub use crate::ui::cms_host::{serve_published_host_handler, SitePageQuery};
+use crate::ui::cms_renderer::render_published_site_html_with_locale;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct BioQrQuery {
@@ -41,6 +32,14 @@ pub struct BioQrQuery {
 pub struct ViaQuery {
     pub via: Option<String>,
     pub lang: Option<String>,
+}
+
+fn discovery_route(kind: DiscoveryAssetKind) -> axum::routing::MethodRouter<HeavensFabric> {
+    get(
+        move |State(fabric): State<HeavensFabric>, headers: HeaderMap, Path(slug): Path<String>| async move {
+            handle_site_discovery(&fabric, &headers, &slug, kind).await
+        },
+    )
 }
 
 pub fn cms_router() -> Router<HeavensFabric> {
@@ -94,15 +93,24 @@ pub fn cms_router() -> Router<HeavensFabric> {
         .route("/v1/cms/sites/:slug/feed.json", get(get_site_feed_handler))
         .route(
             "/v1/cms/sites/:slug/sitemap.xml",
-            get(get_site_sitemap_handler),
+            discovery_route(DiscoveryAssetKind::SitemapXml),
         )
         .route(
             "/v1/cms/sites/:slug/robots.txt",
-            get(get_site_robots_handler),
+            discovery_route(DiscoveryAssetKind::RobotsTxt),
         )
-        .route("/v1/cms/sites/:slug/atom.xml", get(get_site_atom_handler))
-        .route("/v1/cms/sites/:slug/rss.xml", get(get_site_rss_handler))
-        .route("/v1/cms/sites/:slug/llms.txt", get(get_site_llms_handler))
+        .route(
+            "/v1/cms/sites/:slug/atom.xml",
+            discovery_route(DiscoveryAssetKind::AtomXml),
+        )
+        .route(
+            "/v1/cms/sites/:slug/rss.xml",
+            discovery_route(DiscoveryAssetKind::RssXml),
+        )
+        .route(
+            "/v1/cms/sites/:slug/llms.txt",
+            discovery_route(DiscoveryAssetKind::LlmsTxt),
+        )
         .route("/v1/cms/resolve/:host", get(resolve_site_by_host_handler))
         .merge(crate::ui::cms_chat_api::cms_chat_router())
 }
@@ -171,7 +179,10 @@ async fn delete_cms_app_handler(
         Err(e) => return map_error(e),
     };
     match fabric.cms_bridge.delete_app(&tenant_id, &app_id) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            fabric.cms_ops.delete_site_state(&app_id);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => map_error(e),
     }
 }
@@ -624,104 +635,6 @@ async fn get_site_feed_handler(
     }
 }
 
-#[derive(Clone, Copy)]
-enum DiscoveryAssetKind {
-    SitemapXml,
-    RobotsTxt,
-    AtomXml,
-    RssXml,
-    LlmsTxt,
-}
-
-fn render_discovery_asset(
-    kind: DiscoveryAssetKind,
-    app: &crate::domain::cms::CmsAppRecord,
-    feed_prefix: Option<&str>,
-) -> Response {
-    let (site_title, site_subtitle) = extract_site_title_and_subtitle(app);
-    let (content_type, body) = match kind {
-        DiscoveryAssetKind::SitemapXml => {
-            ("application/xml; charset=utf-8", render_sitemap_xml(app))
-        }
-        DiscoveryAssetKind::RobotsTxt => (
-            "text/plain; charset=utf-8",
-            render_robots_txt(app, feed_prefix),
-        ),
-        DiscoveryAssetKind::AtomXml => (
-            "application/atom+xml; charset=utf-8",
-            render_atom_xml(app, &site_title, &site_subtitle),
-        ),
-        DiscoveryAssetKind::RssXml => (
-            "application/rss+xml; charset=utf-8",
-            render_rss_xml(app, &site_title, &site_subtitle),
-        ),
-        DiscoveryAssetKind::LlmsTxt => (
-            "text/plain; charset=utf-8",
-            render_llms_txt(app, &site_title, &site_subtitle, feed_prefix),
-        ),
-    };
-    (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body).into_response()
-}
-
-async fn handle_site_discovery(
-    fabric: &HeavensFabric,
-    headers: &HeaderMap,
-    slug: &str,
-    kind: DiscoveryAssetKind,
-) -> Response {
-    let viewer_tenant = extract_tenant(headers, fabric).ok();
-    match fabric
-        .cms_bridge
-        .get_published_by_slug(slug, viewer_tenant.as_deref())
-    {
-        Ok(app) => {
-            let prefix = format!("/v1/cms/sites/{slug}");
-            render_discovery_asset(kind, &app, Some(&prefix))
-        }
-        Err(e) => map_error(e),
-    }
-}
-
-async fn get_site_sitemap_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Path(slug): Path<String>,
-) -> Response {
-    handle_site_discovery(&fabric, &headers, &slug, DiscoveryAssetKind::SitemapXml).await
-}
-
-async fn get_site_robots_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Path(slug): Path<String>,
-) -> Response {
-    handle_site_discovery(&fabric, &headers, &slug, DiscoveryAssetKind::RobotsTxt).await
-}
-
-async fn get_site_atom_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Path(slug): Path<String>,
-) -> Response {
-    handle_site_discovery(&fabric, &headers, &slug, DiscoveryAssetKind::AtomXml).await
-}
-
-async fn get_site_rss_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Path(slug): Path<String>,
-) -> Response {
-    handle_site_discovery(&fabric, &headers, &slug, DiscoveryAssetKind::RssXml).await
-}
-
-async fn get_site_llms_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Path(slug): Path<String>,
-) -> Response {
-    handle_site_discovery(&fabric, &headers, &slug, DiscoveryAssetKind::LlmsTxt).await
-}
-
 async fn resolve_site_by_host_handler(
     State(fabric): State<HeavensFabric>,
     headers: HeaderMap,
@@ -735,107 +648,4 @@ async fn resolve_site_by_host_handler(
         Ok(app) => (StatusCode::OK, Json(app)).into_response(),
         Err(e) => map_error(e),
     }
-}
-
-fn is_control_plane_host(host_only: &str) -> bool {
-    host_only.is_empty()
-        || host_only == "localhost"
-        || host_only == "127.0.0.1"
-        || host_only == "::1"
-        || host_only == crate::domain::cms::PARENT_CMS_DOMAIN
-        || host_only == format!("www.{}", crate::domain::cms::PARENT_CMS_DOMAIN)
-        || host_only == format!("api.{}", crate::domain::cms::PARENT_CMS_DOMAIN)
-}
-
-/// Host-based multi-tenant site serving fallback for `<slug>.galx.ai` and registered custom domains.
-pub async fn serve_published_host_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    OriginalUri(uri): OriginalUri,
-    Query(query): Query<SitePageQuery>,
-) -> Response {
-    let raw_host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(header::HOST))
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .split(',')
-        .next()
-        .unwrap_or("")
-        .trim();
-
-    let host_only = raw_host
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-
-    if is_control_plane_host(&host_only) {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "not_found", "code": "not_found" })),
-        )
-            .into_response();
-    }
-
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
-    let app = match fabric
-        .cms_bridge
-        .resolve_site_by_host(raw_host, viewer_tenant.as_deref())
-    {
-        Ok(app) => app,
-        Err(e) => return map_error(e),
-    };
-
-    let req_path = uri.path();
-    let host_asset = match req_path {
-        "/sitemap.xml" => Some(DiscoveryAssetKind::SitemapXml),
-        "/robots.txt" => Some(DiscoveryAssetKind::RobotsTxt),
-        "/atom.xml" => Some(DiscoveryAssetKind::AtomXml),
-        "/rss.xml" => Some(DiscoveryAssetKind::RssXml),
-        "/llms.txt" => Some(DiscoveryAssetKind::LlmsTxt),
-        _ => None,
-    };
-    if let Some(kind) = host_asset {
-        return render_discovery_asset(kind, &app, None);
-    }
-
-    let wants_json = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|a| a.contains("application/json"));
-    if wants_json {
-        return (StatusCode::OK, Json(app)).into_response();
-    }
-
-    let path_page = req_path
-        .strip_prefix("/pages/")
-        .map(|s| s.trim_matches('/'))
-        .filter(|s| !s.is_empty());
-    let page_req = path_page.or_else(|| {
-        query
-            .page
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    });
-    let status = match page_req {
-        Some(s) if !app.pages.iter().any(|p| p.slug == s) => StatusCode::NOT_FOUND,
-        _ => StatusCode::OK,
-    };
-    let accept_lang = headers
-        .get(header::ACCEPT_LANGUAGE)
-        .and_then(|v| v.to_str().ok());
-    (
-        status,
-        render_published_site_html_with_locale(
-            &app,
-            page_req,
-            None,
-            query.lang.as_deref(),
-            accept_lang,
-        ),
-    )
-        .into_response()
 }

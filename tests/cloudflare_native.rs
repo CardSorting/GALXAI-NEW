@@ -170,6 +170,7 @@ async fn test_end_to_end_fabric_with_cloudflare_queues_and_r2() {
         r2_access_key_id: Some("r2_ak".to_string()),
         r2_secret_access_key: Some("r2_sk".to_string()),
         stream_hub_url: Some(format!("{cf_base}/stream")),
+        ..Default::default()
     };
 
     let fabric =
@@ -599,6 +600,7 @@ async fn test_cold_container_hydrates_from_cloudflare_d1_and_executes_via_intern
         r2_access_key_id: Some("r2_ak".to_string()),
         r2_secret_access_key: Some("r2_sk".to_string()),
         stream_hub_url: Some(format!("{cf_base}/stream")),
+        ..Default::default()
     };
 
     // Container A registers shard, pool, and submits a run

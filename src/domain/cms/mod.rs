@@ -9,6 +9,10 @@ pub mod chat_commands;
 pub mod commands;
 pub mod i18n;
 pub mod models;
+pub mod ops_auth;
+pub mod ops_commands;
+pub mod ops_commerce;
+pub mod ops_support;
 pub mod policy;
 pub mod runtime;
 
@@ -31,6 +35,14 @@ pub use i18n::{
     SUPPORTED_CMS_LOCALES,
 };
 pub use models::{CmsPageOverlay, CmsPublishTarget, CmsVisibility};
+pub use ops_auth::{
+    authorize_role_change, authorize_staff, normalize_email, normalize_reason,
+    permissions_for_role, role_has_permission, validate_display_name, AccountKind, AuditOutcome,
+    AuditRecord, CmsPermission, CmsRole, PortalSession, PortalUser, UserStatus,
+};
+pub use ops_commands::*;
+pub use ops_commerce::*;
+pub use ops_support::*;
 pub use policy::{
     allocate_unique_slug, build_app_domain, build_app_url, build_immutable_press_manifest_file,
     extract_subdomain_from_host, validate_cms_slug, validate_custom_domain, validate_micro_files,

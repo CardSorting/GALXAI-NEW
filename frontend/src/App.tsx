@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/Button";
 import { CommandPalette } from "@/components/ui/CommandPalette";
 import { Dialog } from "@/components/ui/Dialog";
 import { ToastProvider, useToast } from "@/components/ui/Toast";
+import { CmsAdminPanel } from "@/components/workspace/CmsAdminPanel";
 import { CmsAnalyticsPage } from "@/components/workspace/CmsAnalyticsPage";
 import { CmsChatInbox } from "@/components/workspace/CmsChatInbox";
 import { WorkspaceView } from "@/components/WorkspaceView";
@@ -259,6 +260,10 @@ function AppShell() {
                 <Route
                   path={`${APP_ROUTES.analytics}/:appId`}
                   element={<CmsAnalyticsPage apps={ws.apps} settings={ws.settings} />}
+                />
+                <Route
+                  path={`${APP_ROUTES.admin}/:appId`}
+                  element={<CmsAdminPanel apps={ws.apps} settings={ws.settings} />}
                 />
                 <Route
                   path={`${APP_ROUTES.inbox}/:appId`}

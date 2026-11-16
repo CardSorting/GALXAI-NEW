@@ -1,18 +1,32 @@
 // [LAYER: INFRASTRUCTURE]
+pub mod cf_coordination;
 pub mod cloudflare;
 mod cms_analytics;
 mod cms_chat;
+pub mod cms_coherence;
+pub mod cms_ops;
+mod cms_ops_auth;
+mod cms_ops_bridge;
+mod cms_ops_catalog;
+mod cms_ops_commerce;
+mod cms_ops_service;
 pub mod distributed;
 mod ledger_ops;
 mod ledger_trait;
 pub mod press_bridge;
+mod press_bridge_coherence;
+pub(crate) mod r2_coherence;
 pub(crate) mod sse_dialects;
 pub(crate) mod sse_stream;
 
+pub use cf_coordination::CloudflareCoordinationClient;
 pub use cloudflare::{
-    CloudflareAiGateway, CloudflareD1Client, CloudflareQueueClient, CloudflareR2Client,
-    PulledQueueMessage,
+    CasPutOutcome, CloudflareAiGateway, CloudflareD1Client, CloudflareQueueClient,
+    CloudflareR2Client, PulledQueueMessage,
 };
+pub use cms_coherence::CoherenceCoordinator;
+pub use cms_ops::CmsOpsStore;
 pub use distributed::{RedisBus, RedisEndpoint};
 pub(crate) use ledger_trait::wal_entry_to_d1_sql;
 pub use press_bridge::Heav3nsPressBridge;
+pub use r2_coherence::DiskFileLock;

@@ -53,6 +53,7 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .route("/v1/compress", post(compress_payload_handler))
         .merge(crate::ui::cas_router())
         .merge(crate::ui::cms_router())
+        .merge(crate::ui::cms_ops_router())
         .fallback(crate::ui::serve_published_host_handler)
         .layer(middleware::from_fn(cors_middleware))
         .with_state(fabric)
@@ -94,7 +95,9 @@ async fn cors_middleware(req: Request, next: Next) -> Response {
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static("Authorization, Content-Type, X-GALXAI-Internal-Secret"),
+                HeaderValue::from_static(
+                    "Authorization, Content-Type, X-GALXAI-Internal-Secret, X-Portal-Token, X-Visitor-Token",
+                ),
             );
             headers.insert(
                 header::ACCESS_CONTROL_MAX_AGE,
@@ -132,8 +135,10 @@ pub(crate) fn extract_tenant(
 pub(crate) fn map_error(err: FabricError) -> Response {
     let (status, code) = match &err {
         FabricError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+        FabricError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
         FabricError::CrossTenantAccess { .. } => (StatusCode::FORBIDDEN, "cross_tenant_forbidden"),
-        FabricError::ShardNotFound(_)
+        FabricError::NotFound(_)
+        | FabricError::ShardNotFound(_)
         | FabricError::PoolNotFound(_)
         | FabricError::RunNotFound(_)
         | FabricError::ArtifactNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
@@ -143,6 +148,7 @@ pub(crate) fn map_error(err: FabricError) -> Response {
         FabricError::NoAvailableCapacity { .. } => {
             (StatusCode::SERVICE_UNAVAILABLE, "no_available_capacity")
         }
+        FabricError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
         FabricError::DuplicateExecutionClaim { .. } => (StatusCode::CONFLICT, "duplicate_claim"),
         FabricError::InvalidStateTransition { .. } => (StatusCode::CONFLICT, "invalid_transition"),
         FabricError::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
@@ -153,6 +159,7 @@ pub(crate) fn map_error(err: FabricError) -> Response {
                 (StatusCode::BAD_GATEWAY, "provider_error")
             }
         }
+        FabricError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         FabricError::EncryptionError(_) => (StatusCode::INTERNAL_SERVER_ERROR, "encryption_error"),
         FabricError::QuotaExceeded { .. } => (StatusCode::TOO_MANY_REQUESTS, "quota_exceeded"),
     };

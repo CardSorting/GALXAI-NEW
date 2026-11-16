@@ -9,10 +9,6 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use heav3ns_micro::parser::DeterministicSecretRedactor;
-use heav3ns_press::core::ContentService;
-use heav3ns_press::domain::content::{ContentItem, ContentRevision};
-use heav3ns_press::domain::interfaces::{IContentStore, ItemFilter, StoreStats};
-use heav3ns_press::domain::policy::PublishingPolicy;
 use uuid::Uuid;
 
 use crate::domain::interfaces::ICmsBridge;
@@ -25,84 +21,30 @@ use crate::domain::types::{
     CmsVisibility, CreateCmsAppRequest, FabricError, MicroUpdateRequest, PostChatMessageInput,
     PostChatOutcome, PressRuntimeManifest, PublishCmsRequest, PRESS_RUNTIME_PATH,
 };
+use crate::infrastructure::cf_coordination::CloudflareCoordinationClient;
 use crate::infrastructure::cms_analytics::CmsAnalyticsStore;
 use crate::infrastructure::cms_chat::CmsChatStore;
+use crate::infrastructure::cms_coherence::CoherenceCoordinator;
+use crate::infrastructure::distributed::RedisBus;
 use crate::plumbing::sync::SharedState;
 use crate::storage::R2ObjectStore;
 
-/// In-memory `heav3ns_press::domain::interfaces::IContentStore` adapter scoped to a single
-/// tenant CMS publication pass so `ContentService` & `PublishingPolicy` validate and hash
-/// every page without mutating any external global state.
-#[derive(Default)]
-struct TenantPressContentStore {
-    items: HashMap<String, ContentItem>,
-    revisions: HashMap<String, Vec<ContentRevision>>,
-}
-
-impl IContentStore for TenantPressContentStore {
-    fn get_item(&self, id: &str) -> Result<Option<ContentItem>, String> {
-        Ok(self.items.get(id).cloned())
-    }
-
-    fn get_item_by_slug(&self, slug: &str) -> Result<Option<ContentItem>, String> {
-        Ok(self.items.values().find(|i| i.slug == slug).cloned())
-    }
-
-    fn list_items(&self, _filter: Option<&ItemFilter>) -> Result<Vec<ContentItem>, String> {
-        Ok(self.items.values().cloned().collect())
-    }
-
-    fn save_item(&mut self, item: &ContentItem) -> Result<(), String> {
-        self.items.insert(item.id.clone(), item.clone());
-        Ok(())
-    }
-
-    fn delete_item(&mut self, id: &str) -> Result<bool, String> {
-        Ok(self.items.remove(id).is_some())
-    }
-
-    fn save_revision(&mut self, revision: &ContentRevision) -> Result<(), String> {
-        self.revisions
-            .entry(revision.content_id.clone())
-            .or_default()
-            .push(revision.clone());
-        Ok(())
-    }
-
-    fn get_revisions(&self, item_id: &str) -> Result<Vec<ContentRevision>, String> {
-        Ok(self.revisions.get(item_id).cloned().unwrap_or_default())
-    }
-
-    fn get_latest_valid_revision(&self, item_id: &str) -> Result<Option<ContentRevision>, String> {
-        Ok(self.revisions.get(item_id).and_then(|v| v.last()).cloned())
-    }
-
-    fn storage_stats(&self) -> Result<StoreStats, String> {
-        Ok(StoreStats {
-            total_items: self.items.len(),
-            published_items: self.items.len(),
-            ..StoreStats::default()
-        })
-    }
-
-    fn compact(&mut self) -> Result<u64, String> {
-        Ok(0)
-    }
-}
-
-type AppKey = (String, String);
-type SlugOwner = (String, String);
+pub(crate) type AppKey = (String, String);
+pub(crate) type SlugOwner = (String, String);
+pub(crate) type AppVersionMap = SharedState<HashMap<AppKey, (u64, Option<(u128, u64)>)>>;
 
 /// Multi-tenant bridge connecting GALXAI's `R2ObjectStore` with `HEAV3NS-PRESS`
 /// publishing pipelines and `HEAV3NS-MICRO` overlay sanitization.
 #[derive(Clone)]
 pub struct Heav3nsPressBridge {
-    r2: R2ObjectStore,
+    pub(crate) r2: R2ObjectStore,
+    pub(crate) coordinator: Option<CoherenceCoordinator>,
     analytics: CmsAnalyticsStore,
     chat: CmsChatStore,
-    apps: SharedState<HashMap<AppKey, CmsAppRecord>>,
-    slugs: SharedState<HashMap<String, SlugOwner>>,
-    custom_domains: SharedState<HashMap<String, SlugOwner>>,
+    pub(crate) apps: SharedState<HashMap<AppKey, CmsAppRecord>>,
+    pub(crate) app_versions: AppVersionMap,
+    pub(crate) slugs: SharedState<HashMap<String, SlugOwner>>,
+    pub(crate) custom_domains: SharedState<HashMap<String, SlugOwner>>,
     publish_lock: Arc<Mutex<()>>,
 }
 
@@ -112,112 +54,54 @@ impl Heav3nsPressBridge {
         let chat = CmsChatStore::new(r2.clone());
         Self {
             r2,
+            coordinator: None,
             analytics,
             chat,
             apps: SharedState::default(),
+            app_versions: SharedState::default(),
             slugs: SharedState::default(),
             custom_domains: SharedState::default(),
             publish_lock: Arc::new(Mutex::new(())),
         }
     }
 
-    fn app_r2_key(tenant_id: &str, app_id: &str) -> String {
-        format!("tenants/{tenant_id}/cms/apps/{app_id}.json")
-    }
-
-    fn tenant_index_r2_key(tenant_id: &str) -> String {
-        format!("tenants/{tenant_id}/cms/index.json")
-    }
-
-    fn slug_r2_key(slug: &str) -> String {
-        format!("cms/slugs/{slug}.json")
-    }
-
-    fn custom_domain_r2_key(domain: &str) -> String {
-        format!("cms/domains/{domain}.json")
-    }
-
-    fn slug_owner(&self, slug: &str) -> Option<SlugOwner> {
-        if let Some(pair) = self.slugs.read().get(slug).cloned() {
-            return Some(pair);
-        }
-        let bytes = self.r2.get_bytes(&Self::slug_r2_key(slug)).ok()?;
-        let pair: SlugOwner = serde_json::from_slice(&bytes).ok()?;
-        self.slugs.write().insert(slug.to_string(), pair.clone());
-        Some(pair)
-    }
-
-    fn custom_domain_owner(&self, domain: &str) -> Option<SlugOwner> {
-        if let Some(pair) = self.custom_domains.read().get(domain).cloned() {
-            return Some(pair);
-        }
-        let bytes = self
-            .r2
-            .get_bytes(&Self::custom_domain_r2_key(domain))
-            .ok()?;
-        let pair: SlugOwner = serde_json::from_slice(&bytes).ok()?;
-        self.custom_domains
-            .write()
-            .insert(domain.to_string(), pair.clone());
-        Some(pair)
-    }
-
-    fn release_slug(&self, slug: &str) {
-        self.slugs.write().remove(slug);
-        self.r2.put_bytes(&Self::slug_r2_key(slug), b"{}".to_vec());
-    }
-
-    fn release_custom_domain(&self, domain: &str) {
-        self.custom_domains.write().remove(domain);
-        self.r2
-            .put_bytes(&Self::custom_domain_r2_key(domain), b"{}".to_vec());
-    }
-
-    fn persist_app(&self, app: &CmsAppRecord) {
-        if let Ok(bytes) = serde_json::to_vec(app) {
-            self.r2
-                .put_bytes(&Self::app_r2_key(&app.tenant_id, &app.app_id), bytes);
-        }
-        let app_ids: Vec<String> = {
-            let guard = self.apps.read();
-            guard
-                .keys()
-                .filter(|(t, _)| t == &app.tenant_id)
-                .map(|(_, id)| id.clone())
-                .collect()
-        };
-        if let Ok(index_bytes) = serde_json::to_vec(&app_ids) {
-            self.r2
-                .put_bytes(&Self::tenant_index_r2_key(&app.tenant_id), index_bytes);
+    /// Creates a `Heav3nsPressBridge` backed by Cloudflare Durable Object (`CmsCoordinationDO`
+    /// SQLite) linearizable state replication, leases, and change-cursor invalidation.
+    pub fn with_cloudflare_do(
+        r2: R2ObjectStore,
+        do_client: Arc<CloudflareCoordinationClient>,
+    ) -> Self {
+        let coord = CoherenceCoordinator::CloudflareDo(do_client);
+        let analytics = CmsAnalyticsStore::with_coordinator(r2.clone(), Some(coord.clone()));
+        let chat = CmsChatStore::with_coordinator(r2.clone(), Some(coord.clone()));
+        Self {
+            r2,
+            coordinator: Some(coord),
+            analytics,
+            chat,
+            apps: SharedState::default(),
+            app_versions: SharedState::default(),
+            slugs: SharedState::default(),
+            custom_domains: SharedState::default(),
+            publish_lock: Arc::new(Mutex::new(())),
         }
     }
 
-    fn load_app_from_r2(&self, tenant_id: &str, app_id: &str) -> Option<CmsAppRecord> {
-        let bytes = self
-            .r2
-            .get_bytes(&Self::app_r2_key(tenant_id, app_id))
-            .ok()?;
-        let record: CmsAppRecord = serde_json::from_slice(&bytes).ok()?;
-        if record.tenant_id == tenant_id {
-            self.apps
-                .write()
-                .insert((tenant_id.to_string(), app_id.to_string()), record.clone());
-            Some(record)
-        } else {
-            None
-        }
-    }
-
-    fn hydrate_tenant_index(&self, tenant_id: &str) {
-        if let Ok(bytes) = self.r2.get_bytes(&Self::tenant_index_r2_key(tenant_id)) {
-            if let Ok(app_ids) = serde_json::from_slice::<Vec<String>>(&bytes) {
-                for id in app_ids {
-                    let key = (tenant_id.to_string(), id.clone());
-                    if !self.apps.read().contains_key(&key) {
-                        let _ = self.load_app_from_r2(tenant_id, &id);
-                    }
-                }
-            }
+    /// Creates a distributed `Heav3nsPressBridge` backed by self-hosted Redis (`--redis-url`).
+    pub fn with_redis(r2: R2ObjectStore, redis: Arc<RedisBus>) -> Self {
+        let coord = CoherenceCoordinator::Redis(redis);
+        let analytics = CmsAnalyticsStore::with_coordinator(r2.clone(), Some(coord.clone()));
+        let chat = CmsChatStore::with_coordinator(r2.clone(), Some(coord.clone()));
+        Self {
+            r2,
+            coordinator: Some(coord),
+            analytics,
+            chat,
+            apps: SharedState::default(),
+            app_versions: SharedState::default(),
+            slugs: SharedState::default(),
+            custom_domains: SharedState::default(),
+            publish_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -247,60 +131,6 @@ impl Heav3nsPressBridge {
                 p
             })
             .collect()
-    }
-
-    fn normalize_pages_via_press(
-        &self,
-        tenant_id: &str,
-        pages: &[CmsPageOverlay],
-    ) -> Result<Vec<CmsPageOverlay>, FabricError> {
-        if pages.is_empty() {
-            return Err(FabricError::BadRequest(
-                "CMS app must contain at least one page to publish to HEAV3NS-PRESS".to_string(),
-            ));
-        }
-
-        let store = Arc::new(Mutex::new(TenantPressContentStore::default()));
-        let service = ContentService::new(store, PublishingPolicy::default());
-        let mut out = Vec::with_capacity(pages.len());
-
-        for page in pages {
-            let body_md = if page.body.is_empty() {
-                page.summary.clone()
-            } else {
-                page.body.join("\n\n")
-            };
-            let draft = service
-                .create_draft(&page.slug, &page.title, &body_md, tenant_id)
-                .map_err(|e| {
-                    FabricError::BadRequest(format!(
-                        "HEAV3NS-PRESS policy rejected page '{}': {e}",
-                        page.slug
-                    ))
-                })?;
-            let published = service.publish_now(&draft.id).map_err(|e| {
-                FabricError::BadRequest(format!(
-                    "HEAV3NS-PRESS publish failed for '{}': {e}",
-                    page.slug
-                ))
-            })?;
-
-            out.push(CmsPageOverlay {
-                slug: published.slug,
-                title: published.title,
-                badge: page.badge.clone(),
-                summary: page.summary.clone(),
-                body: page.body.clone(),
-                sections: page.sections.clone(),
-                nav_placement: page.nav_placement.clone(),
-                nav_group: page.nav_group.clone(),
-                translations: page.translations.clone(),
-                version: page.version.max(published.version),
-                sha256_hash: published.sha256_hash,
-                updated_at: Some(published.updated_at),
-            });
-        }
-        Ok(out)
     }
 
     fn check_visibility(
@@ -339,8 +169,13 @@ impl ICmsBridge for Heav3nsPressBridge {
             _ => format!("cms_{}", Uuid::new_v4().simple()),
         };
 
-        let key = (tenant_id.to_string(), app_id.clone());
-        if self.apps.read().contains_key(&key) {
+        let _publish_guard = self
+            .publish_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _peer_guard = self.lock_publish_peers()?;
+
+        if self.load_app_coherent(tenant_id, &app_id).is_some() {
             return Err(FabricError::BadRequest(format!(
                 "CMS app '{}' already exists for tenant '{}'",
                 app_id, tenant_id
@@ -379,20 +214,13 @@ impl ICmsBridge for Heav3nsPressBridge {
             updated_at: now,
         };
 
-        self.apps.write().insert(key, record.clone());
-        self.persist_app(&record);
+        self.persist_app_coherent(&record)?;
         Ok(record)
     }
 
     fn get_app(&self, tenant_id: &str, app_id: &str) -> Result<CmsAppRecord, FabricError> {
-        let key = (tenant_id.to_string(), app_id.to_string());
-        if let Some(app) = self.apps.read().get(&key).cloned() {
-            return Ok(app);
-        }
-        if let Some(app) = self.load_app_from_r2(tenant_id, app_id) {
-            return Ok(app);
-        }
-        Err(FabricError::ArtifactNotFound(format!("cms app '{app_id}'")))
+        self.load_app_coherent(tenant_id, app_id)
+            .ok_or_else(|| FabricError::ArtifactNotFound(format!("cms app '{app_id}'")))
     }
 
     fn list_apps(&self, tenant_id: &str) -> Vec<CmsAppRecord> {
@@ -414,6 +242,12 @@ impl ICmsBridge for Heav3nsPressBridge {
         app_id: &str,
         req: MicroUpdateRequest,
     ) -> Result<CmsAppRecord, FabricError> {
+        let _publish_guard = self
+            .publish_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _peer_guard = self.lock_publish_peers()?;
+
         let mut app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
 
@@ -453,10 +287,7 @@ impl ICmsBridge for Heav3nsPressBridge {
         app.micro_revision += 1;
         app.updated_at = Utc::now();
 
-        self.apps
-            .write()
-            .insert((tenant_id.to_string(), app_id.to_string()), app.clone());
-        self.persist_app(&app);
+        self.persist_app_coherent(&app)?;
         Ok(app)
     }
 
@@ -476,6 +307,7 @@ impl ICmsBridge for Heav3nsPressBridge {
             .publish_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _peer_guard = self.lock_publish_peers()?;
 
         let mut app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
@@ -560,27 +392,14 @@ impl ICmsBridge for Heav3nsPressBridge {
         });
         app.updated_at = now;
 
-        self.slugs
-            .write()
-            .insert(slug.clone(), (tenant_id.to_string(), app_id.to_string()));
-        if let Ok(slug_bytes) = serde_json::to_vec(&(tenant_id, app_id)) {
-            self.r2.put_bytes(&Self::slug_r2_key(&slug), slug_bytes);
-        }
+        let owner = (tenant_id.to_string(), app_id.to_string());
+        self.persist_slug_owner(&slug, &owner)?;
 
         if let Some(ref custom) = custom_domain {
-            self.custom_domains
-                .write()
-                .insert(custom.clone(), (tenant_id.to_string(), app_id.to_string()));
-            if let Ok(domain_bytes) = serde_json::to_vec(&(tenant_id, app_id)) {
-                self.r2
-                    .put_bytes(&Self::custom_domain_r2_key(custom), domain_bytes);
-            }
+            self.persist_custom_domain_owner(custom, &owner)?;
         }
 
-        self.apps
-            .write()
-            .insert((tenant_id.to_string(), app_id.to_string()), app.clone());
-        self.persist_app(&app);
+        self.persist_app_coherent(&app)?;
         Ok(app)
     }
 
@@ -593,6 +412,7 @@ impl ICmsBridge for Heav3nsPressBridge {
             .publish_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _peer_guard = self.lock_publish_peers()?;
 
         let mut app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
@@ -605,10 +425,7 @@ impl ICmsBridge for Heav3nsPressBridge {
         }
         app.updated_at = Utc::now();
 
-        self.apps
-            .write()
-            .insert((tenant_id.to_string(), app_id.to_string()), app.clone());
-        self.persist_app(&app);
+        self.persist_app_coherent(&app)?;
         Ok(app)
     }
 
@@ -617,6 +434,7 @@ impl ICmsBridge for Heav3nsPressBridge {
             .publish_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _peer_guard = self.lock_publish_peers()?;
 
         let app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
@@ -627,26 +445,7 @@ impl ICmsBridge for Heav3nsPressBridge {
                 self.release_custom_domain(prev_domain);
             }
         }
-        self.apps
-            .write()
-            .remove(&(tenant_id.to_string(), app_id.to_string()));
-
-        // Persist deletion tombstone & updated tenant index to R2 so cold restarts never resurrect deleted apps
-        self.r2
-            .put_bytes(&Self::app_r2_key(tenant_id, app_id), b"{}".to_vec());
-        let remaining_ids: Vec<String> = {
-            let guard = self.apps.read();
-            guard
-                .keys()
-                .filter(|(t, _)| t == tenant_id)
-                .map(|(_, id)| id.clone())
-                .collect()
-        };
-        if let Ok(index_bytes) = serde_json::to_vec(&remaining_ids) {
-            self.r2
-                .put_bytes(&Self::tenant_index_r2_key(tenant_id), index_bytes);
-        }
-        Ok(())
+        self.delete_app_coherent(tenant_id, app_id)
     }
 
     fn get_published_by_slug(
@@ -655,17 +454,7 @@ impl ICmsBridge for Heav3nsPressBridge {
         viewer_tenant_id: Option<&str>,
     ) -> Result<CmsAppRecord, FabricError> {
         let clean_slug = validate_cms_slug(slug)?;
-        let owner = {
-            let guard = self.slugs.read();
-            guard.get(&clean_slug).cloned()
-        }
-        .or_else(|| {
-            let bytes = self.r2.get_bytes(&Self::slug_r2_key(&clean_slug)).ok()?;
-            let pair: (String, String) = serde_json::from_slice(&bytes).ok()?;
-            self.slugs.write().insert(clean_slug.clone(), pair.clone());
-            Some(pair)
-        })
-        .ok_or_else(|| {
+        let owner = self.slug_owner(&clean_slug).ok_or_else(|| {
             FabricError::ArtifactNotFound(format!("published CMS site '{clean_slug}'"))
         })?;
 
@@ -925,5 +714,9 @@ impl ICmsBridge for Heav3nsPressBridge {
         let app = self.get_published_by_slug(slug, None)?;
         self.chat
             .set_csat_rating(&app, slug, thread_id, visitor_secret, rating, comment)
+    }
+
+    fn start_coherence_subscriber(&self) -> bool {
+        Heav3nsPressBridge::spawn_coherence_subscriber(self).is_some()
     }
 }

@@ -515,8 +515,13 @@ pub fn render_structured_footer_html_with_lang(
         } else {
             String::new()
         };
+        let lang_q = lang
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|l| format!("?lang={}", escape_html(l)))
+            .unwrap_or_default();
         format!(
-            "<div class=\"footer-col\"><div class=\"footer-col-title\">Discovery &amp; Feeds</div><div class=\"footer-col-links\"><a href=\"{home_href}\">Site Overview</a><a href=\"{prefix}/sitemap.xml\">Sitemap XML</a><a href=\"{prefix}/atom.xml\">Atom Feed</a><a href=\"{prefix}/rss.xml\">RSS Feed</a><a href=\"{prefix}/feed.json\">JSON Feed</a><a href=\"{prefix}/llms.txt\">llms.txt</a><a href=\"/v1/cms/sites/{slug_esc}\">Manifest JSON</a></div></div>"
+            "<div class=\"footer-col\"><div class=\"footer-col-title\">Discovery &amp; Feeds</div><div class=\"footer-col-links\"><a href=\"{home_href}\">Site Overview</a><a href=\"{prefix}/portal{lang_q}\">Portal &amp; Admin</a><a href=\"{prefix}/sitemap.xml\">Sitemap XML</a><a href=\"{prefix}/atom.xml\">Atom Feed</a><a href=\"{prefix}/rss.xml\">RSS Feed</a><a href=\"{prefix}/feed.json\">JSON Feed</a><a href=\"{prefix}/llms.txt\">llms.txt</a><a href=\"/v1/cms/sites/{slug_esc}\">Manifest JSON</a></div></div>"
         )
     };
 

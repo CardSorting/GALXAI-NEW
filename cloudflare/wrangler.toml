@@ -57,9 +57,17 @@ class_name = "SingleFlightDO"
 name = "GALXAI_CONTAINER"
 class_name = "GalxaiContainer"
 
+[[durable_objects.bindings]]
+name = "CMS_COORDINATION"
+class_name = "CmsCoordinationDO"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["StreamHubDO", "SingleFlightDO", "GalxaiContainer"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["CmsCoordinationDO"]
 
 # Cloudflare Containers: Runs Rust `galxai serve` + `HEAV3NS-MICRO` `bwrap`-sandboxed AgentEngine
 [[containers]]

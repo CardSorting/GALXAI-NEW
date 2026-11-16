@@ -13,6 +13,7 @@ use crate::domain::types::{
     sanitize_chat_visited_pages, validate_chat_body, ChatSenderRole, CmsAppRecord, CmsChatMessage,
     CmsChatThread, FabricError, PostChatMessageInput, PostChatOutcome,
 };
+use crate::infrastructure::cms_coherence::CoherenceCoordinator;
 use crate::plumbing::crypto::sha256_hex;
 use crate::plumbing::sync::SharedState;
 use crate::storage::R2ObjectStore;
@@ -23,6 +24,7 @@ const MAX_THREADS_PER_SITE: usize = 200;
 #[derive(Clone)]
 pub(crate) struct CmsChatStore {
     r2: R2ObjectStore,
+    coordinator: Option<CoherenceCoordinator>,
     threads_cache: SharedState<HashMap<String, Vec<CmsChatThread>>>,
     messages_cache: SharedState<HashMap<String, Vec<CmsChatMessage>>>,
     presence: SharedState<HashMap<String, (bool, DateTime<Utc>)>>,
@@ -31,8 +33,16 @@ pub(crate) struct CmsChatStore {
 
 impl CmsChatStore {
     pub(crate) fn new(r2: R2ObjectStore) -> Self {
+        Self::with_coordinator(r2, None)
+    }
+
+    pub(crate) fn with_coordinator(
+        r2: R2ObjectStore,
+        coordinator: Option<CoherenceCoordinator>,
+    ) -> Self {
         Self {
             r2,
+            coordinator,
             threads_cache: SharedState::default(),
             messages_cache: SharedState::default(),
             presence: SharedState::default(),
@@ -48,25 +58,52 @@ impl CmsChatStore {
         format!("cms/chat/{slug}/threads/{thread_id}.json")
     }
 
+    fn presence_r2_key(app_id: &str) -> String {
+        format!("cms/chat/presence/{app_id}.json")
+    }
+
     fn load_threads(&self, slug: &str) -> Vec<CmsChatThread> {
-        if let Some(cached) = self.threads_cache.read().get(slug).cloned() {
-            return cached;
-        }
-        if let Ok(bytes) = self.r2.get_bytes(&Self::threads_r2_key(slug)) {
-            if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatThread>>(&bytes) {
-                self.threads_cache
-                    .write()
-                    .insert(slug.to_string(), parsed.clone());
-                return parsed;
+        let coord_key = format!("galxai:cms_chat:threads:{slug}");
+        if let Some(ref coord) = self.coordinator {
+            if let Ok(Some(bytes)) = coord.get_bytes_sync(&coord_key) {
+                if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatThread>>(&bytes) {
+                    self.threads_cache
+                        .write()
+                        .insert(slug.to_string(), parsed.clone());
+                    return parsed;
+                }
             }
         }
-        Vec::new()
+        if self.r2.has_cloudflare() || !self.threads_cache.read().contains_key(slug) {
+            if let Ok(bytes) = self.r2.get_bytes_fresh(&Self::threads_r2_key(slug)) {
+                if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatThread>>(&bytes) {
+                    self.threads_cache
+                        .write()
+                        .insert(slug.to_string(), parsed.clone());
+                    return parsed;
+                }
+            }
+        }
+        self.threads_cache
+            .read()
+            .get(slug)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn persist_threads(&self, slug: &str, threads: &[CmsChatThread]) -> Result<(), FabricError> {
         let json_bytes = serde_json::to_vec(threads)
             .map_err(|e| FabricError::BadRequest(format!("chat threads serialization: {e}")))?;
-        self.r2.put_bytes(&Self::threads_r2_key(slug), json_bytes);
+        if let Some(ref coord) = self.coordinator {
+            coord.set_bytes_sync(
+                &format!("galxai:cms_chat:threads:{slug}"),
+                &json_bytes,
+                "galxai:cms_chat:invalidate",
+                slug.as_bytes(),
+            )?;
+        }
+        self.r2
+            .put_bytes_coherent(&Self::threads_r2_key(slug), json_bytes)?;
         self.threads_cache
             .write()
             .insert(slug.to_string(), threads.to_vec());
@@ -75,18 +112,35 @@ impl CmsChatStore {
 
     fn load_messages(&self, slug: &str, thread_id: &str) -> Vec<CmsChatMessage> {
         let cache_key = format!("{slug}:{thread_id}");
-        if let Some(cached) = self.messages_cache.read().get(&cache_key).cloned() {
-            return cached;
-        }
-        if let Ok(bytes) = self.r2.get_bytes(&Self::messages_r2_key(slug, thread_id)) {
-            if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatMessage>>(&bytes) {
-                self.messages_cache
-                    .write()
-                    .insert(cache_key, parsed.clone());
-                return parsed;
+        let coord_key = format!("galxai:cms_chat:msgs:{slug}:{thread_id}");
+        if let Some(ref coord) = self.coordinator {
+            if let Ok(Some(bytes)) = coord.get_bytes_sync(&coord_key) {
+                if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatMessage>>(&bytes) {
+                    self.messages_cache
+                        .write()
+                        .insert(cache_key, parsed.clone());
+                    return parsed;
+                }
             }
         }
-        Vec::new()
+        if self.r2.has_cloudflare() || !self.messages_cache.read().contains_key(&cache_key) {
+            if let Ok(bytes) = self
+                .r2
+                .get_bytes_fresh(&Self::messages_r2_key(slug, thread_id))
+            {
+                if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatMessage>>(&bytes) {
+                    self.messages_cache
+                        .write()
+                        .insert(cache_key, parsed.clone());
+                    return parsed;
+                }
+            }
+        }
+        self.messages_cache
+            .read()
+            .get(&cache_key)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn persist_messages(
@@ -97,8 +151,16 @@ impl CmsChatStore {
     ) -> Result<(), FabricError> {
         let json_bytes = serde_json::to_vec(messages)
             .map_err(|e| FabricError::BadRequest(format!("chat messages serialization: {e}")))?;
+        if let Some(ref coord) = self.coordinator {
+            coord.set_bytes_sync(
+                &format!("galxai:cms_chat:msgs:{slug}:{thread_id}"),
+                &json_bytes,
+                "galxai:cms_chat:invalidate",
+                format!("{slug}:{thread_id}").as_bytes(),
+            )?;
+        }
         self.r2
-            .put_bytes(&Self::messages_r2_key(slug, thread_id), json_bytes);
+            .put_bytes_coherent(&Self::messages_r2_key(slug, thread_id), json_bytes)?;
         self.messages_cache
             .write()
             .insert(format!("{slug}:{thread_id}"), messages.to_vec());
@@ -434,12 +496,42 @@ impl CmsChatStore {
     }
 
     pub(crate) fn set_presence(&self, app_id: &str, online: bool) {
+        let now = Utc::now();
         self.presence
             .write()
-            .insert(app_id.to_string(), (online, Utc::now()));
+            .insert(app_id.to_string(), (online, now));
+        if let Ok(bytes) = serde_json::to_vec(&(online, now)) {
+            if let Some(ref coord) = self.coordinator {
+                let _ = coord.set_bytes_sync(
+                    &format!("galxai:cms_chat:presence:{app_id}"),
+                    &bytes,
+                    "galxai:cms_chat:invalidate",
+                    app_id.as_bytes(),
+                );
+            }
+            let _ = self
+                .r2
+                .put_bytes_coherent(&Self::presence_r2_key(app_id), bytes);
+        }
     }
 
     pub(crate) fn is_online(&self, app_id: &str) -> bool {
+        if let Some(ref coord) = self.coordinator {
+            if let Ok(Some(bytes)) =
+                coord.get_bytes_sync(&format!("galxai:cms_chat:presence:{app_id}"))
+            {
+                if let Ok((online, ts)) = serde_json::from_slice::<(bool, DateTime<Utc>)>(&bytes) {
+                    return online && Utc::now() - ts <= Duration::seconds(60);
+                }
+            }
+        }
+        if self.r2.has_cloudflare() {
+            if let Ok(bytes) = self.r2.get_bytes_fresh(&Self::presence_r2_key(app_id)) {
+                if let Ok((online, ts)) = serde_json::from_slice::<(bool, DateTime<Utc>)>(&bytes) {
+                    return online && Utc::now() - ts <= Duration::seconds(60);
+                }
+            }
+        }
         self.presence
             .read()
             .get(app_id)
