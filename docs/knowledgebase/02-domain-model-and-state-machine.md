@@ -65,6 +65,8 @@ A `Shard` can participate in multiple `WorkloadPool`s simultaneously without dup
 stateDiagram-v2
     [*] --> CREATED
     CREATED --> VALIDATING
+    CREATED --> REJECTED : Pre-execution quota / validation error
+    CREATED --> UNAVAILABLE : Immediate capacity exhaustion
     VALIDATING --> REJECTED : Invalid input
     VALIDATING --> ROUTING : Input stored in R2
     ROUTING --> REJECTED : UnsupportedCapability (422)
@@ -82,6 +84,7 @@ stateDiagram-v2
     STREAMING --> UNKNOWN : Provider timeout or mid-stream crash
     FINALIZING --> SUCCEEDED : R2 manifest + D1 attribution committed
     FINALIZING --> FAILED : Settlement failure
+    FINALIZING --> UNKNOWN : Crash during finalization (startup recovery)
     SUCCEEDED --> DELIVERED : Client fetches GET /v1/runs/{id}/result
     UNKNOWN --> RECONCILING : Operator calls reconcile_unknown_run
     RECONCILING --> SUCCEEDED : Recovered result persisted to R2

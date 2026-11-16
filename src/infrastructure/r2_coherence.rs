@@ -33,29 +33,43 @@ where
     Fut: std::future::Future<Output = Result<T, FabricError>> + 'static,
     T: Send + 'static,
 {
-    static TX: std::sync::OnceLock<Result<std::sync::mpsc::Sender<CfRuntimeJob>, String>> =
-        std::sync::OnceLock::new();
-    let tx_res = TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<CfRuntimeJob>();
-        std::thread::Builder::new()
-            .name("r2-cf-sync-bridge".into())
-            .spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    return;
-                };
-                while let Ok(job) = rx.recv() {
-                    job(&rt);
-                }
-            })
-            .map(|_| tx)
-            .map_err(|e| format!("spawn r2-cf-sync-bridge failed: {e}"))
+    static POOL: std::sync::OnceLock<
+        Result<
+            (
+                Vec<std::sync::mpsc::Sender<CfRuntimeJob>>,
+                std::sync::atomic::AtomicUsize,
+            ),
+            String,
+        >,
+    > = std::sync::OnceLock::new();
+    let pool_res = POOL.get_or_init(|| {
+        const WORKERS: usize = 4;
+        let mut senders = Vec::with_capacity(WORKERS);
+        for idx in 0..WORKERS {
+            let (tx, rx) = std::sync::mpsc::channel::<CfRuntimeJob>();
+            std::thread::Builder::new()
+                .name(format!("r2-cf-sync-bridge-{idx}"))
+                .spawn(move || {
+                    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    else {
+                        return;
+                    };
+                    while let Ok(job) = rx.recv() {
+                        job(&rt);
+                    }
+                })
+                .map_err(|e| format!("spawn r2-cf-sync-bridge-{idx} failed: {e}"))?;
+            senders.push(tx);
+        }
+        Ok((senders, std::sync::atomic::AtomicUsize::new(0)))
     });
-    let tx = tx_res
+    let (senders, next) = pool_res
         .as_ref()
         .map_err(|e| FabricError::Internal(e.clone()))?;
+    let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % senders.len();
+    let tx = &senders[slot];
     let (res_tx, res_rx) = std::sync::mpsc::sync_channel(1);
     tx.send(Box::new(move |rt| {
         let _ = res_tx.send(rt.block_on(f()));

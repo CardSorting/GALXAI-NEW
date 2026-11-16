@@ -172,14 +172,15 @@ pub fn is_valid_sha256_hex(h: &str) -> bool {
     h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Constant-time byte comparison to mitigate timing side-channel attacks on bearer tokens.
+/// Constant-time byte comparison to mitigate timing side-channel attacks on secrets/tokens.
+/// Equalizes input lengths via keyed HMAC-SHA256 digests so comparison avoids length early-returns.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    const CT_DOMAIN_KEY: &[u8] = b"galxai-constant-time-eq-v1";
+    let ha = hmac_sha256(CT_DOMAIN_KEY, a);
+    let hb = hmac_sha256(CT_DOMAIN_KEY, b);
+    let mut diff = ((a.len() ^ b.len()) != 0) as u8;
+    for i in 0..32 {
+        diff |= ha[i] ^ hb[i];
     }
     diff == 0
 }

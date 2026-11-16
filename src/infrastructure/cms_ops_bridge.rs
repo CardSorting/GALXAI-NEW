@@ -295,6 +295,27 @@ impl ICmsOpsBridge for CmsOpsStore {
         self.add_cart_item_impl(slug, app_id, token, guest_token, req)
     }
 
+    fn set_cart_item_quantity(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        product_id: &str,
+        variant_id: Option<&str>,
+        quantity: i64,
+    ) -> Result<crate::domain::types::CmsCart, FabricError> {
+        self.set_cart_item_quantity_impl(
+            slug,
+            app_id,
+            token,
+            guest_token,
+            product_id,
+            variant_id,
+            quantity,
+        )
+    }
+
     fn remove_cart_item(
         &self,
         slug: &str,
@@ -302,8 +323,9 @@ impl ICmsOpsBridge for CmsOpsStore {
         token: Option<&str>,
         guest_token: Option<&str>,
         product_id: &str,
+        variant_id: Option<&str>,
     ) -> Result<crate::domain::types::CmsCart, FabricError> {
-        self.remove_cart_item_impl(slug, app_id, token, guest_token, product_id)
+        self.remove_cart_item_impl(slug, app_id, token, guest_token, product_id, variant_id)
     }
 
     fn checkout_cart(
@@ -388,6 +410,16 @@ impl ICmsOpsBridge for CmsOpsStore {
         req: crate::domain::types::ResolveExceptionRequest,
     ) -> Result<crate::domain::types::OperationalException, FabricError> {
         self.resolve_exception_impl(slug, token, exception_id, req)
+    }
+
+    fn merge_guest_cart(
+        &self,
+        slug: &str,
+        app_id: &str,
+        portal_token: &str,
+        guest_token: &str,
+    ) -> Result<(), FabricError> {
+        self.merge_guest_cart_impl(slug, app_id, portal_token, guest_token)
     }
 
     fn get_product_detail(

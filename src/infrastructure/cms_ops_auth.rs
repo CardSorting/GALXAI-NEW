@@ -223,7 +223,10 @@ impl CmsOpsStore {
         let user_id = format!("usr_{}", Uuid::new_v4().simple());
 
         let customer_id = if !desired_role.is_staff() {
-            let cid = if let Some(existing) = state.customers.iter_mut().find(|c| c.email == email)
+            let cid = if let Some(existing) = state
+                .customers
+                .iter_mut()
+                .find(|c| c.user_id.is_none() && c.email == email)
             {
                 existing.user_id = Some(user_id.clone());
                 existing.updated_at = now;

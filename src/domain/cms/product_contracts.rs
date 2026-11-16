@@ -44,6 +44,8 @@ pub struct OfferResolutionContext {
     pub promo_code: Option<String>,
     #[serde(default)]
     pub selections: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cart_subtotal_cents: Option<i64>,
 }
 
 fn default_storefront() -> String {
@@ -322,9 +324,101 @@ pub fn normalize_product_slug(raw: &str) -> Result<String, FabricError> {
     Ok(slug)
 }
 
+fn decode_html_entities_for_xss_scan(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '&' {
+            let mut entity = String::new();
+            let mut terminated = false;
+            while let Some(&next) = chars.peek() {
+                if next == ';' || entity.len() >= 12 {
+                    if next == ';' {
+                        chars.next();
+                        terminated = true;
+                    }
+                    break;
+                }
+                if !next.is_ascii_alphanumeric() && next != '#' {
+                    break;
+                }
+                entity.push(next);
+                chars.next();
+            }
+            if let Some(hex_digits) = entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+            {
+                if let Ok(cp) = u32::from_str_radix(hex_digits, 16) {
+                    if let Some(decoded) = char::from_u32(cp) {
+                        out.push(decoded);
+                        continue;
+                    }
+                }
+            } else if let Some(dec_digits) = entity.strip_prefix('#') {
+                if let Ok(cp) = dec_digits.parse::<u32>() {
+                    if let Some(decoded) = char::from_u32(cp) {
+                        out.push(decoded);
+                        continue;
+                    }
+                }
+            } else if terminated {
+                match entity.to_ascii_lowercase().as_str() {
+                    "colon" => {
+                        out.push(':');
+                        continue;
+                    }
+                    "tab" => {
+                        out.push('\t');
+                        continue;
+                    }
+                    "newline" => {
+                        out.push('\n');
+                        continue;
+                    }
+                    "lt" => {
+                        out.push('<');
+                        continue;
+                    }
+                    "gt" => {
+                        out.push('>');
+                        continue;
+                    }
+                    "quot" => {
+                        out.push('"');
+                        continue;
+                    }
+                    "apos" => {
+                        out.push('\'');
+                        continue;
+                    }
+                    "amp" => {
+                        out.push('&');
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            out.push('&');
+            out.push_str(&entity);
+            if terminated {
+                out.push(';');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Validates and rejects unsafe markup / stored XSS payloads from product rich descriptions (Scenario L).
 pub fn sanitize_rich_text_html(raw: &str) -> Result<String, FabricError> {
-    let lower = raw.to_ascii_lowercase();
+    let decoded = decode_html_entities_for_xss_scan(raw);
+    let lower = format!(
+        "{}\n{}",
+        raw.to_ascii_lowercase(),
+        decoded.to_ascii_lowercase()
+    );
     let compact: String = lower
         .chars()
         .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
@@ -343,10 +437,18 @@ pub fn sanitize_rich_text_html(raw: &str) -> Result<String, FabricError> {
         "<style",
         "<form",
         "<base",
+        "<video",
+        "<audio",
+        "<source",
+        "<button",
+        "<input",
+        "<marquee",
         "javascript:",
         "vbscript:",
         "data:text/html",
+        "data:image/svg",
         "srcdoc=",
+        "style=",
     ] {
         if lower.contains(forbidden) || compact.contains(forbidden) {
             return Err(FabricError::BadRequest(format!(

@@ -15,6 +15,11 @@ pub struct RedisEndpoint {
 impl RedisEndpoint {
     pub fn parse(raw: &str) -> Result<Self, FabricError> {
         let trimmed = raw.trim();
+        if trimmed.contains('\r') || trimmed.contains('\n') {
+            return Err(FabricError::BadRequest(
+                "Invalid Redis URL: control characters not allowed".to_string(),
+            ));
+        }
         let rest = trimmed.strip_prefix("redis://").unwrap_or(trimmed);
         if rest.is_empty() {
             return Err(FabricError::BadRequest(
@@ -112,6 +117,9 @@ pub fn read_resp_value<'a, R: AsyncBufRead + Unpin + Send>(
                     .read_exact(&mut buf)
                     .await
                     .map_err(|e| format!("RESP bulk read error: {e}"))?;
+                if &buf[ulen..] != b"\r\n" {
+                    return Err("RESP bulk string missing CRLF terminator".to_string());
+                }
                 buf.truncate(ulen);
                 Ok(RespValue::BulkString(Some(buf)))
             }
@@ -183,13 +191,13 @@ impl RedisBus {
         let mut reader = BufReader::new(stream);
         if let Some(ref pass) = self.endpoint.password {
             let cmd = encode_resp_command(&[b"AUTH", pass.as_bytes()]);
-            reader
-                .get_mut()
-                .write_all(&cmd)
+            tokio::time::timeout(self.connect_timeout, reader.get_mut().write_all(&cmd))
                 .await
+                .map_err(|_| FabricError::BadRequest("Redis AUTH write timeout".to_string()))?
                 .map_err(|e| FabricError::BadRequest(format!("Redis AUTH write failed: {e}")))?;
-            let resp = read_resp_value(&mut reader)
+            let resp = tokio::time::timeout(self.connect_timeout, read_resp_value(&mut reader))
                 .await
+                .map_err(|_| FabricError::BadRequest("Redis AUTH read timeout".to_string()))?
                 .map_err(FabricError::BadRequest)?;
             if let RespValue::Error(err) = resp {
                 return Err(FabricError::BadRequest(format!("Redis AUTH error: {err}")));
@@ -201,13 +209,13 @@ impl RedisBus {
     async fn execute(&self, args: &[&[u8]]) -> Result<RespValue, FabricError> {
         let mut reader = self.open_stream().await?;
         let cmd = encode_resp_command(args);
-        reader
-            .get_mut()
-            .write_all(&cmd)
+        tokio::time::timeout(self.connect_timeout, reader.get_mut().write_all(&cmd))
             .await
+            .map_err(|_| FabricError::BadRequest("Redis write timeout".to_string()))?
             .map_err(|e| FabricError::BadRequest(format!("Redis write failed: {e}")))?;
-        let resp = read_resp_value(&mut reader)
+        let resp = tokio::time::timeout(self.connect_timeout, read_resp_value(&mut reader))
             .await
+            .map_err(|_| FabricError::BadRequest("Redis read timeout".to_string()))?
             .map_err(FabricError::BadRequest)?;
         if let RespValue::Error(err) = resp {
             return Err(FabricError::BadRequest(format!("Redis error: {err}")));

@@ -11,8 +11,8 @@ use crate::domain::types::{
     calculate_promo_discount_cents, validate_product_configuration, CartLineValidation,
     CartRevalidationReport, CartRevalidationStatus, CmsProduct, CmsProductVariant, FabricError,
     InventoryLevel, OfferResolutionContext, OpsSiteState, ProductLifecycleStatus,
-    ProductPageResponse, ProductQueryContext, ProductRecommendationItem, ProductSearchResponse,
-    PublishState, RecommendationsResponse, ResolvedOffer, UrlResolutionOutcome, VerificationStatus,
+    ProductPageResponse, ProductQueryContext, ProductSearchResponse, PublishState, ResolvedOffer,
+    UrlResolutionOutcome,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 
@@ -161,13 +161,25 @@ impl CmsOpsStore {
         let mut promo_discount = 0i64;
         if let Some(ref code) = promo_code {
             let line_sub = price_cents.saturating_mul(ctx.quantity.max(1));
+            let promo_eval_sub = ctx.cart_subtotal_cents.unwrap_or(line_sub);
             if let Some(promo) = state
                 .promotions
                 .iter()
                 .find(|p| p.code.eq_ignore_ascii_case(code))
             {
-                match calculate_promo_discount_cents(promo, line_sub, now) {
-                    Ok(d) => promo_discount = d,
+                match calculate_promo_discount_cents(promo, promo_eval_sub, now) {
+                    Ok(_) => {
+                        if let Ok(line_d) = calculate_promo_discount_cents(
+                            &crate::domain::types::CmsPromotion {
+                                min_order_cents: 0,
+                                ..promo.clone()
+                            },
+                            line_sub,
+                            now,
+                        ) {
+                            promo_discount = line_d;
+                        }
+                    }
                     Err(e) => {
                         eligible = false;
                         ineligible_reason = Some(e.to_string());
@@ -243,6 +255,9 @@ impl CmsOpsStore {
         promo_override: Option<&str>,
     ) -> Result<CartRevalidationReport, FabricError> {
         let now = Utc::now();
+        let cart_subtotal: i64 = cart.items.iter().fold(0i64, |acc, it| {
+            acc.saturating_add(it.unit_price_cents.saturating_mul(it.quantity.max(1)))
+        });
         let mut lines = Vec::with_capacity(cart.items.len());
         let mut overall = CartRevalidationStatus::CurrentValid;
         for item in &cart.items {
@@ -266,6 +281,7 @@ impl CmsOpsStore {
                     .as_ref()
                     .map(|c| c.selections.clone())
                     .unwrap_or_default(),
+                cart_subtotal_cents: Some(cart_subtotal),
             };
             let offer = Self::resolve_offer_on_state(state, &ctx)?;
             let mut status = CartRevalidationStatus::CurrentValid;
@@ -448,12 +464,28 @@ impl CmsOpsStore {
         product_id: &str,
     ) -> Result<Vec<CmsProductVariant>, FabricError> {
         let state = self.load_for_read(slug, app_id)?;
+        let now = Utc::now();
         let prod = state
             .products
             .iter()
             .find(|p| p.product_id == product_id || p.slug == product_id)
             .ok_or_else(|| FabricError::NotFound("product not found".to_string()))?;
-        Ok(prod.variants.clone())
+        if prod.status != ProductLifecycleStatus::Active
+            || !prod.active
+            || !prod
+                .publish_state
+                .is_customer_visible(prod.scheduled_publish_at, now)
+        {
+            return Err(FabricError::NotFound(
+                "product is not published".to_string(),
+            ));
+        }
+        let source = prod
+            .published_snapshot
+            .as_ref()
+            .map(|s| &s.variants)
+            .unwrap_or(&prod.variants);
+        Ok(source.iter().filter(|v| !v.retired).cloned().collect())
     }
 
     pub(crate) fn get_product_availability_impl(
@@ -483,6 +515,25 @@ impl CmsOpsStore {
         }))
     }
 
+    fn follow_retired_chain<'a>(
+        products: &'a [CmsProduct],
+        mut prod: &'a CmsProduct,
+    ) -> &'a CmsProduct {
+        let mut visited_ids = vec![prod.product_id.clone()];
+        while let Some(ref next_id) = prod.retired_into_product_id {
+            if visited_ids.iter().any(|id| id == next_id) || visited_ids.len() >= 16 {
+                break;
+            }
+            if let Some(target) = products.iter().find(|p| &p.product_id == next_id) {
+                visited_ids.push(target.product_id.clone());
+                prod = target;
+            } else {
+                break;
+            }
+        }
+        prod
+    }
+
     pub(crate) fn resolve_product_url_impl(
         &self,
         slug: &str,
@@ -506,7 +557,7 @@ impl CmsOpsStore {
                 http_status: 404,
             });
         };
-        let Some(mut prod) = state
+        let Some(prod) = state
             .products
             .iter()
             .find(|p| p.product_id == entry.product_id)
@@ -519,18 +570,7 @@ impl CmsOpsStore {
                 http_status: 404,
             });
         };
-        let mut visited_ids = vec![prod.product_id.clone()];
-        while let Some(ref next_id) = prod.retired_into_product_id {
-            if visited_ids.iter().any(|id| id == next_id) || visited_ids.len() >= 16 {
-                break;
-            }
-            if let Some(target) = state.products.iter().find(|p| &p.product_id == next_id) {
-                visited_ids.push(target.product_id.clone());
-                prod = target;
-            } else {
-                break;
-            }
-        }
+        let prod = Self::follow_retired_chain(&state.products, prod);
         if prod.publish_state == PublishState::Retired {
             return Ok(UrlResolutionOutcome {
                 status: "retired".to_string(),
@@ -575,11 +615,33 @@ impl CmsOpsStore {
         storefront_id: &str,
     ) -> Result<UrlResolutionOutcome, FabricError> {
         let state = self.load_for_read(slug, app_id)?;
-        let prod = state
+        let raw_prod = state
             .products
             .iter()
             .find(|p| p.product_id == product_id || p.slug == product_id)
             .ok_or_else(|| FabricError::NotFound("product not found".to_string()))?;
+        let prod = Self::follow_retired_chain(&state.products, raw_prod);
+        if prod.publish_state == PublishState::Retired {
+            return Ok(UrlResolutionOutcome {
+                status: "retired".to_string(),
+                product_id: Some(prod.product_id.clone()),
+                canonical_slug: Some(prod.slug.clone()),
+                canonical_url: None,
+                http_status: 410,
+            });
+        }
+        if !prod
+            .publish_state
+            .is_customer_visible(prod.scheduled_publish_at, Utc::now())
+        {
+            return Ok(UrlResolutionOutcome {
+                status: "unpublished".to_string(),
+                product_id: Some(prod.product_id.clone()),
+                canonical_slug: Some(prod.slug.clone()),
+                canonical_url: None,
+                http_status: 404,
+            });
+        }
         let canon = state
             .slug_registry
             .iter()
@@ -590,12 +652,17 @@ impl CmsOpsStore {
             })
             .map(|e| e.slug.clone())
             .unwrap_or_else(|| prod.slug.clone());
+        let is_same = raw_prod.product_id == prod.product_id;
         Ok(UrlResolutionOutcome {
-            status: "canonical".to_string(),
+            status: if is_same {
+                "canonical".to_string()
+            } else {
+                "redirect".to_string()
+            },
             product_id: Some(prod.product_id.clone()),
             canonical_slug: Some(canon.clone()),
             canonical_url: Some(format!("/v1/cms/sites/{slug}/products/{canon}")),
-            http_status: 200,
+            http_status: if is_same { 200 } else { 301 },
         })
     }
 
@@ -658,103 +725,6 @@ impl CmsOpsStore {
             categories,
             source_version: state.product_projections.source_version,
             stale: state.product_projections.dirty,
-        })
-    }
-
-    pub(crate) fn get_product_recommendations_impl(
-        &self,
-        slug: &str,
-        app_id: &str,
-        product_id: &str,
-        storefront_id: &str,
-        market: &str,
-    ) -> Result<RecommendationsResponse, FabricError> {
-        let state = self.load_for_read(slug, app_id)?;
-        let now = Utc::now();
-        let mut items = Vec::new();
-        let mut rejected_count = 0usize;
-        for rel in state
-            .product_relationships
-            .iter()
-            .filter(|r| r.source_product_id == product_id)
-        {
-            if rel.verification_status != VerificationStatus::Verified
-                || rel.effective_from.is_some_and(|t| t > now)
-                || rel.effective_until.is_some_and(|t| t <= now)
-            {
-                rejected_count += 1;
-                continue;
-            }
-            if !rel.storefront_scope.is_empty()
-                && !rel
-                    .storefront_scope
-                    .iter()
-                    .any(|s| s == storefront_id || s == "*")
-            {
-                rejected_count += 1;
-                continue;
-            }
-            if !rel.market_scope.is_empty()
-                && !rel
-                    .market_scope
-                    .iter()
-                    .any(|m| m.eq_ignore_ascii_case(market) || m == "*")
-            {
-                rejected_count += 1;
-                continue;
-            }
-            let Some(target) = state
-                .products
-                .iter()
-                .find(|p| p.product_id == rel.target_product_id)
-            else {
-                rejected_count += 1;
-                continue;
-            };
-            if Self::product_storefront_eligible(target, storefront_id, market, now).is_err() {
-                rejected_count += 1;
-                continue;
-            }
-            if let Some(ref tvid) = rel.target_variant_id {
-                if !target
-                    .variants
-                    .iter()
-                    .any(|v| v.variant_id == *tvid && !v.retired)
-                {
-                    rejected_count += 1;
-                    continue;
-                }
-            }
-            items.push(ProductRecommendationItem {
-                product_id: target.product_id.clone(),
-                variant_id: rel.target_variant_id.clone(),
-                title: target
-                    .published_snapshot
-                    .as_ref()
-                    .map(|s| s.content.title.clone())
-                    .unwrap_or_else(|| target.title.clone()),
-                slug: target.slug.clone(),
-                price_cents: target
-                    .published_snapshot
-                    .as_ref()
-                    .map(|s| s.price_cents)
-                    .unwrap_or(target.price_cents),
-                currency: target.currency.clone(),
-                relationship_kind: rel.kind,
-                source_product_id: rel.source_product_id.clone(),
-                compatibility_evaluated: true,
-                eligible: true,
-                sponsored: rel.sponsored,
-                policy_version: state.policy_version.clone(),
-                storefront_id: storefront_id.to_string(),
-                market: market.to_string(),
-                evaluated_at: now,
-            });
-        }
-        Ok(RecommendationsResponse {
-            items,
-            rejected_count,
-            evaluated_at: now,
         })
     }
 }

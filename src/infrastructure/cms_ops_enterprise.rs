@@ -8,10 +8,9 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::domain::types::{
-    calculate_promo_discount_cents, AddCartItemRequest, AuditOutcome, CartRevalidationStatus,
-    CartStatus, CheckoutCartRequest, CmsCart, CmsCartItem, CmsCustomer, CmsOrder, CmsPermission,
-    CmsPromotion, CreateOrderRequest, CreatePromotionRequest, FabricError, OfferResolutionContext,
-    OrderLineInput, ValidatePromoRequest, ValidatePromoResponse,
+    AddCartItemRequest, CartRevalidationStatus, CartStatus, CheckoutCartRequest, CmsCart,
+    CmsCartItem, CmsCustomer, CmsOrder, CreateOrderRequest, FabricError, OfferResolutionContext,
+    OrderLineInput,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 use crate::plumbing::crypto::sha256_hex;
@@ -57,6 +56,10 @@ impl CmsOpsStore {
                 guest_token_hash: guest_hash.clone(),
                 items: Vec::new(),
                 promo_code: None,
+                subtotal_cents: 0,
+                item_count: 0,
+                estimated_tax_cents: 0,
+                estimated_total_cents: 0,
                 status: CartStatus::Active,
                 updated_at: now,
             },
@@ -78,7 +81,11 @@ impl CmsOpsStore {
         let _dist = self.lock_distributed_peers(slug)?;
         let mut state = self.load_for_write(slug, app_id);
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
-        let cart = Self::find_or_init_cart_mut(&mut state, &uid, &ghash).clone();
+        let cart = {
+            let c = Self::find_or_init_cart_mut(&mut state, &uid, &ghash);
+            c.recompute_totals();
+            c.clone()
+        };
         self.save_state(slug, state)?;
         Ok(cart)
     }
@@ -137,6 +144,7 @@ impl CmsOpsStore {
             quantity: req.quantity,
             promo_code: req.promo_code.clone(),
             selections: req.selections.clone(),
+            cart_subtotal_cents: None,
         };
         let offer = Self::resolve_offer_on_state(&state, &offer_ctx)?;
         if !offer.eligible {
@@ -253,6 +261,132 @@ impl CmsOpsStore {
             });
         }
         cart.updated_at = Utc::now();
+        cart.recompute_totals();
+        let out = cart.clone();
+        self.save_state(slug, state)?;
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_cart_item_quantity_impl(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        product_id: &str,
+        variant_id: Option<&str>,
+        quantity: i64,
+    ) -> Result<CmsCart, FabricError> {
+        if quantity == 0 {
+            return self.remove_cart_item_impl(
+                slug,
+                app_id,
+                token,
+                guest_token,
+                product_id,
+                variant_id,
+            );
+        }
+        if !(1..=999).contains(&quantity) {
+            return Err(FabricError::BadRequest(
+                "cart quantity must be between 0 and 999".to_string(),
+            ));
+        }
+        let site_lock = self.site_lock(slug);
+        let _guard = site_lock
+            .lock()
+            .map_err(|p| FabricError::Internal(p.to_string()))?;
+        let _dist = self.lock_distributed_peers(slug)?;
+        let mut state = self.load_for_write(slug, app_id);
+        let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
+        let req_var = variant_id.map(str::trim).filter(|s| !s.is_empty());
+
+        let (item_idx, cur_item) = {
+            let active = state
+                .carts
+                .iter()
+                .find(|c| {
+                    c.status == CartStatus::Active
+                        && ((uid.is_some() && c.customer_user_id == uid)
+                            || (ghash.is_some() && c.guest_token_hash == ghash))
+                })
+                .ok_or_else(|| FabricError::NotFound("active cart item not found".to_string()))?;
+            let idx = active
+                .items
+                .iter()
+                .position(|i| {
+                    i.product_id == product_id
+                        && match req_var {
+                            Some(v) => i.variant_id.as_deref() == Some(v),
+                            None => i.variant_id.is_none(),
+                        }
+                })
+                .or_else(|| {
+                    if req_var.is_none()
+                        && active
+                            .items
+                            .iter()
+                            .filter(|i| i.product_id == product_id)
+                            .count()
+                            == 1
+                    {
+                        active.items.iter().position(|i| i.product_id == product_id)
+                    } else {
+                        None
+                    }
+                })
+                .ok_or_else(|| FabricError::NotFound("cart item not found".to_string()))?;
+            (idx, active.items[idx].clone())
+        };
+
+        let offer = Self::resolve_offer_on_state(
+            &state,
+            &OfferResolutionContext {
+                product_id: cur_item.product_id.clone(),
+                variant_id: cur_item.variant_id.clone(),
+                storefront_id: cur_item
+                    .storefront_id
+                    .clone()
+                    .unwrap_or_else(|| "default".to_string()),
+                market: cur_item.market.clone().unwrap_or_else(|| "US".to_string()),
+                currency: "USD".to_string(),
+                customer_segment: None,
+                quantity,
+                promo_code: cur_item.promo_code.clone(),
+                selections: cur_item
+                    .config_snapshot
+                    .as_ref()
+                    .map(|c| c.selections.clone())
+                    .unwrap_or_default(),
+                cart_subtotal_cents: None,
+            },
+        )?;
+        if !offer.eligible {
+            return Err(FabricError::Conflict(
+                offer
+                    .ineligible_reason
+                    .unwrap_or_else(|| "requested quantity is not eligible".to_string()),
+            ));
+        }
+        if quantity < offer.min_qty || offer.max_qty.is_some_and(|mx| quantity > mx) {
+            return Err(FabricError::BadRequest(format!(
+                "quantity must satisfy variant bounds ({}..={})",
+                offer.min_qty,
+                offer.max_qty.unwrap_or(999)
+            )));
+        }
+
+        let cart = Self::find_or_init_cart_mut(&mut state, &uid, &ghash);
+        if let Some(target) = cart.items.get_mut(item_idx) {
+            target.quantity = quantity;
+            target.unit_price_cents = offer.unit_price_cents;
+            target.sku = offer.variant_sku;
+            target.offer_key = Some(offer.offer_key);
+            target.offer_evaluated_at = Some(offer.evaluated_at);
+        }
+        cart.updated_at = Utc::now();
+        cart.recompute_totals();
         let out = cart.clone();
         self.save_state(slug, state)?;
         Ok(out)
@@ -265,6 +399,7 @@ impl CmsOpsStore {
         token: Option<&str>,
         guest_token: Option<&str>,
         product_id: &str,
+        variant_id: Option<&str>,
     ) -> Result<CmsCart, FabricError> {
         let site_lock = self.site_lock(slug);
         let _guard = site_lock
@@ -273,9 +408,16 @@ impl CmsOpsStore {
         let _dist = self.lock_distributed_peers(slug)?;
         let mut state = self.load_for_write(slug, app_id);
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
+        let var_filter = variant_id.map(str::trim).filter(|s| !s.is_empty());
         let cart = Self::find_or_init_cart_mut(&mut state, &uid, &ghash);
-        cart.items.retain(|i| i.product_id != product_id);
+        if let Some(vid) = var_filter {
+            cart.items
+                .retain(|i| !(i.product_id == product_id && i.variant_id.as_deref() == Some(vid)));
+        } else {
+            cart.items.retain(|i| i.product_id != product_id);
+        }
         cart.updated_at = Utc::now();
+        cart.recompute_totals();
         let out = cart.clone();
         self.save_state(slug, state)?;
         Ok(out)
@@ -348,6 +490,9 @@ impl CmsOpsStore {
                 detail.join("; ")
             )));
         }
+        let cart_subtotal: i64 = cart.items.iter().fold(0i64, |acc, it| {
+            acc.saturating_add(it.unit_price_cents.saturating_mul(it.quantity.max(1)))
+        });
         if !req.expected_offer_keys.is_empty() {
             for item in &cart.items {
                 if let Some(expected_key) = req.expected_offer_keys.get(&item.product_id) {
@@ -370,6 +515,7 @@ impl CmsOpsStore {
                                 .as_ref()
                                 .map(|c| c.selections.clone())
                                 .unwrap_or_default(),
+                            cart_subtotal_cents: Some(cart_subtotal),
                         },
                     )?;
                     if &current.offer_key != expected_key {
@@ -403,11 +549,40 @@ impl CmsOpsStore {
         let effective_tok = if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
             tok.to_string()
         } else {
-            // Guest checkout: create/reuse guest session token linked to 96-bit hashed guest profile
+            // Guest checkout: honor validated supplied guest_email or fall back to hashed guest profile
             let ghash_val = ghash.clone().unwrap_or_else(|| "guest".to_string());
             let guest_prefix = &ghash_val[..24.min(ghash_val.len())];
-            let guest_email = format!("guest-{guest_prefix}@guest.local");
-            let cid = if let Some(c) = state.customers.iter().find(|c| c.email == guest_email) {
+            let validated_guest_email = match req
+                .guest_email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw_email) => {
+                    let norm = crate::domain::types::normalize_email(raw_email)?;
+                    if norm.ends_with("@galxai.local") {
+                        return Err(FabricError::Forbidden(
+                            "reserved internal domain cannot be used for guest checkout"
+                                .to_string(),
+                        ));
+                    }
+                    Some(norm)
+                }
+                None => None,
+            };
+            let guest_email = validated_guest_email
+                .clone()
+                .unwrap_or_else(|| format!("guest-{guest_prefix}@guest.local"));
+            let fallback_email = format!("guest-{guest_prefix}@guest.local");
+            let cid = if let Some(c) = state.customers.iter_mut().find(|c| {
+                c.user_id.is_none() && (c.email == guest_email || c.email == fallback_email)
+            }) {
+                if let Some(ref supplied) = validated_guest_email {
+                    if c.email == fallback_email {
+                        c.email = supplied.clone();
+                        c.updated_at = Utc::now();
+                    }
+                }
                 c.customer_id.clone()
             } else {
                 let now = Utc::now();
@@ -429,36 +604,31 @@ impl CmsOpsStore {
             };
             let guest_uid = format!("usr_guest_{guest_prefix}");
             let now = Utc::now();
-            if !state.users.iter().any(|u| u.user_id == guest_uid) {
-                state.users.push(crate::domain::types::PortalUser {
-                    user_id: guest_uid.clone(),
-                    email: guest_email,
-                    display_name: "Guest Customer".to_string(),
-                    account_kind: crate::domain::types::AccountKind::Customer,
-                    role: crate::domain::types::CmsRole::CustomerStandard,
-                    status: crate::domain::types::UserStatus::Active,
-                    team: None,
-                    customer_id: Some(cid),
-                    created_at: now,
-                    last_login_at: None,
-                });
-            }
-            // Prune expired/revoked guest sessions before minting a new ephemeral token
-            state
-                .sessions
-                .retain(|s| s.user_id != guest_uid || (!s.revoked && s.expires_at > now));
-            let raw_tok = crate::plumbing::crypto::random_session_token("cusr_");
-            state.sessions.push(crate::domain::types::PortalSession {
-                session_id: format!("sess_{}", Uuid::new_v4().simple()),
-                token_hash: sha256_hex(raw_tok.as_bytes()),
-                user_id: guest_uid,
-                account_kind: crate::domain::types::AccountKind::Customer,
-                role: crate::domain::types::CmsRole::CustomerStandard,
-                created_at: now,
-                expires_at: now + chrono::Duration::hours(1),
-                revoked: false,
-            });
-            raw_tok
+            let guest_user =
+                if let Some(u) = state.users.iter_mut().find(|u| u.user_id == guest_uid) {
+                    if let Some(ref supplied) = validated_guest_email {
+                        if u.email == fallback_email {
+                            u.email = supplied.clone();
+                        }
+                    }
+                    u.clone()
+                } else {
+                    let u = crate::domain::types::PortalUser {
+                        user_id: guest_uid.clone(),
+                        email: guest_email,
+                        display_name: "Guest Customer".to_string(),
+                        account_kind: crate::domain::types::AccountKind::Customer,
+                        role: crate::domain::types::CmsRole::CustomerStandard,
+                        status: crate::domain::types::UserStatus::Active,
+                        team: None,
+                        customer_id: Some(cid),
+                        created_at: now,
+                        last_login_at: None,
+                    };
+                    state.users.push(u.clone());
+                    u
+                };
+            Self::issue_session(&mut state, &guest_user).token
         };
 
         let pre_order_count = state.orders.len();
@@ -491,117 +661,68 @@ impl CmsOpsStore {
                 active_cart.items.clear();
                 active_cart.status = CartStatus::CheckedOut;
                 active_cart.updated_at = Utc::now();
+                active_cart.recompute_totals();
             }
         }
         self.save_state(slug, state)?;
         Ok(order)
     }
 
-    pub(crate) fn create_promotion_impl(
+    pub(crate) fn merge_guest_cart_impl(
         &self,
         slug: &str,
-        token: &str,
-        req: CreatePromotionRequest,
-    ) -> Result<CmsPromotion, FabricError> {
+        app_id: &str,
+        portal_token: &str,
+        guest_token: &str,
+    ) -> Result<(), FabricError> {
+        let gt = guest_token.trim();
+        if gt.len() < 12 {
+            return Ok(());
+        }
+        let ghash = sha256_hex(gt.as_bytes());
         let site_lock = self.site_lock(slug);
         let _guard = site_lock
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
-        let actor = self.authorize_and_audit(
-            slug,
-            &mut state,
-            token,
-            "promotions.create",
-            "promotion",
-            None,
-            CmsPermission::ManagePromotions,
-        )?;
-        let code: String = req
-            .code
-            .trim()
-            .to_ascii_uppercase()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .take(32)
-            .collect();
-        if code.is_empty() || req.value <= 0 {
-            return Err(FabricError::BadRequest(
-                "valid alphanumeric promotion code and positive value required".to_string(),
-            ));
+        let mut state = self.load_for_write(slug, app_id);
+        let user = Self::resolve_session_user(&state, portal_token)?;
+        if user.role.is_staff() {
+            return Ok(());
         }
-        if matches!(req.kind, crate::domain::types::PromotionKind::PercentBps) && req.value > 10_000
-        {
-            return Err(FabricError::BadRequest(
-                "percentage promotion basis points cannot exceed 10000 (100%)".to_string(),
-            ));
-        }
-        if state.promotions.iter().any(|p| p.code == code) {
-            return Err(FabricError::Conflict(format!(
-                "promotion code '{code}' already exists"
-            )));
-        }
-        let promo = CmsPromotion {
-            promo_id: format!("promo_{}", Uuid::new_v4().simple()),
-            code,
-            kind: req.kind,
-            value: req.value,
-            min_order_cents: req.min_order_cents.unwrap_or(0).max(0),
-            max_discount_cents: req.max_discount_cents,
-            active: true,
-            expires_at: req.expires_at,
-            usage_limit: req.usage_limit,
-            used_count: 0,
-            created_at: Utc::now(),
+        let Some(guest_idx) = state.carts.iter().position(|c| {
+            c.status == CartStatus::Active
+                && c.guest_token_hash.as_deref() == Some(ghash.as_str())
+                && !c.items.is_empty()
+        }) else {
+            return Ok(());
         };
-        state.promotions.insert(0, promo.clone());
-        Self::push_audit(
-            &mut state,
-            Some(&actor),
-            "promotions.create",
-            "promotion",
-            Some(&promo.promo_id),
-            AuditOutcome::Allowed,
-            None,
-        );
-        self.save_state(slug, state)?;
-        Ok(promo)
-    }
+        let guest_items = state.carts[guest_idx].items.clone();
+        let guest_promo = state.carts[guest_idx].promo_code.clone();
+        state.carts[guest_idx].items.clear();
+        state.carts[guest_idx].status = CartStatus::Abandoned;
+        state.carts[guest_idx].updated_at = Utc::now();
+        state.carts[guest_idx].recompute_totals();
 
-    pub(crate) fn validate_promotion_impl(
-        &self,
-        slug: &str,
-        app_id: &str,
-        req: ValidatePromoRequest,
-    ) -> Result<ValidatePromoResponse, FabricError> {
-        if req.subtotal_cents < 0 {
-            return Err(FabricError::BadRequest(
-                "subtotal_cents cannot be negative".to_string(),
-            ));
+        let uid_opt = Some(user.user_id);
+        let customer_cart = Self::find_or_init_cart_mut(&mut state, &uid_opt, &None);
+        for g_item in guest_items {
+            if let Some(existing) = customer_cart
+                .items
+                .iter_mut()
+                .find(|i| i.product_id == g_item.product_id && i.variant_id == g_item.variant_id)
+            {
+                existing.quantity = existing.quantity.saturating_add(g_item.quantity).min(999);
+            } else {
+                customer_cart.items.push(g_item);
+            }
         }
-        let code = req.code.trim().to_ascii_uppercase();
-        if code.is_empty()
-            || code.len() > 64
-            || !code
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(FabricError::BadRequest(
-                "invalid promotion code format".to_string(),
-            ));
+        if customer_cart.promo_code.is_none() {
+            customer_cart.promo_code = guest_promo;
         }
-        let state = self.load_for_read(slug, app_id)?;
-        let promo = state
-            .promotions
-            .iter()
-            .find(|p| p.code.eq_ignore_ascii_case(&code))
-            .ok_or_else(|| FabricError::NotFound(format!("promotion '{code}' not found")))?;
-        let discount_cents = calculate_promo_discount_cents(promo, req.subtotal_cents, Utc::now())?;
-        Ok(ValidatePromoResponse {
-            code: promo.code.clone(),
-            discount_cents,
-            valid: true,
-        })
+        customer_cart.updated_at = Utc::now();
+        customer_cart.recompute_totals();
+        self.save_state(slug, state)?;
+        Ok(())
     }
 }

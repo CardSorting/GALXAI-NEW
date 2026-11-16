@@ -492,6 +492,17 @@ pub trait ICmsOpsBridge: Send + Sync {
         req: crate::domain::types::AddCartItemRequest,
     ) -> Result<crate::domain::types::CmsCart, FabricError>;
 
+    fn set_cart_item_quantity(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        product_id: &str,
+        variant_id: Option<&str>,
+        quantity: i64,
+    ) -> Result<crate::domain::types::CmsCart, FabricError>;
+
     fn remove_cart_item(
         &self,
         slug: &str,
@@ -499,6 +510,7 @@ pub trait ICmsOpsBridge: Send + Sync {
         token: Option<&str>,
         guest_token: Option<&str>,
         product_id: &str,
+        variant_id: Option<&str>,
     ) -> Result<crate::domain::types::CmsCart, FabricError>;
 
     fn checkout_cart(
@@ -566,6 +578,14 @@ pub trait ICmsOpsBridge: Send + Sync {
         exception_id: &str,
         req: crate::domain::types::ResolveExceptionRequest,
     ) -> Result<crate::domain::types::OperationalException, FabricError>;
+
+    fn merge_guest_cart(
+        &self,
+        slug: &str,
+        app_id: &str,
+        portal_token: &str,
+        guest_token: &str,
+    ) -> Result<(), FabricError>;
 
     // Commission 18: Product Domain Integrity contracts
     fn get_product_detail(

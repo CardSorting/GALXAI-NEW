@@ -35,6 +35,8 @@ impl RunStatus {
         matches!(
             (self, next),
             (Created, Validating)
+                | (Created, Rejected)
+                | (Created, Unavailable)
                 | (Validating, Rejected)
                 | (Validating, Routing)
                 | (Routing, Reserved)
@@ -52,6 +54,7 @@ impl RunStatus {
                 | (Streaming, Unknown)
                 | (Finalizing, Succeeded)
                 | (Finalizing, Failed)
+                | (Finalizing, Unknown)
                 | (Succeeded, Delivered)
                 | (Unknown, Reconciling)
                 | (Reconciling, Succeeded)

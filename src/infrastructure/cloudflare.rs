@@ -2,9 +2,9 @@
 use chrono::{DateTime, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, HOST};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::domain::types::{FabricError, ProviderKind};
+use crate::plumbing::crypto::{hmac_sha256, sha256_hex};
 
 const CF_API_BASE: &str = "https://api.cloudflare.com/client/v4";
 
@@ -346,7 +346,8 @@ impl CloudflareR2Client {
 
     fn object_url_and_uri(&self, key: &str) -> (String, String) {
         let clean_key = key.trim_start_matches('/');
-        let uri = format!("/{}/{}", self.bucket, clean_key);
+        let encoded_key = encode_s3_uri_segments(clean_key);
+        let uri = format!("/{}/{}", self.bucket, encoded_key);
         let url = format!("{}{}", self.endpoint, uri);
         (url, uri)
     }
@@ -557,7 +558,13 @@ impl CloudflareR2Client {
         let mut canonical_headers = format!("host:{host}\n");
         let mut signed_names = vec!["host"];
         if let Some(etag) = if_match {
-            canonical_headers.push_str(&format!("if-match:{}\n", etag.trim()));
+            let clean_etag = etag.trim();
+            if clean_etag.contains(['\r', '\n']) {
+                return Err(FabricError::BadRequest(
+                    "invalid if-match header: control characters forbidden".to_string(),
+                ));
+            }
+            canonical_headers.push_str(&format!("if-match:{clean_etag}\n"));
             signed_names.push("if-match");
         }
         if if_none_match_star {
@@ -641,35 +648,19 @@ impl CloudflareR2Client {
     }
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    hex::encode(h.finalize())
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut k_block = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let mut h = Sha256::new();
-        h.update(key);
-        k_block[..32].copy_from_slice(&h.finalize());
-    } else {
-        k_block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; BLOCK];
-    let mut opad = [0x5cu8; BLOCK];
-    for i in 0..BLOCK {
-        ipad[i] ^= k_block[i];
-        opad[i] ^= k_block[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    outer.finalize().into()
+fn encode_s3_uri_segments(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            let mut out = String::with_capacity(seg.len());
+            for &b in seg.as_bytes() {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                    out.push(b as char);
+                } else {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }

@@ -75,7 +75,11 @@ pub fn render_cms_portal_html(
         .replace("__TEXT__", text)
         .replace("__MUTED__", muted)
         .replace("__BORDER__", border)
-        .replace("__ACCENT__", accent);
+        .replace("__ACCENT__", accent)
+        .replace(
+            "__PORTAL_CART_SCRIPT__",
+            crate::ui::cms_portal_cart::PORTAL_CART_SCRIPT,
+        );
 
     Html(html)
 }
@@ -107,16 +111,18 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
   .btn { margin-top:14px; border:0; border-radius:9px; padding:9px 14px; background:var(--accent); color:#fff; font-size:13px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
   .btn.ghost { background:transparent; color:var(--text); border:1px solid var(--border); margin-top:0; font-size:12px; padding:6px 10px; }
   .grid { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); margin-bottom:18px; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; margin-bottom:12px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; margin-bottom:12px; min-width:0; }
   .metric { font-size:24px; font-weight:700; margin-top:4px; }
   .muted { color:var(--muted); font-size:12px; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .table-wrap { width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }
   table { width:100%; border-collapse:collapse; font-size:12px; margin-top:10px; }
   th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); vertical-align:top; }
   th { color:var(--muted); font-size:11px; text-transform:uppercase; }
   .err { margin-top:10px; margin-bottom:10px; padding:9px 12px; border-radius:9px; background:rgba(225,29,72,0.12); color:#e11d48; font-size:12px; }
   .ok { margin-top:10px; margin-bottom:10px; padding:9px 12px; border-radius:9px; background:rgba(16,185,129,0.12); color:#10b981; font-size:12px; }
-  .split { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
+  .split { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); }
+  .split > * { min-width:0; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .btn:disabled, button:disabled { opacity:0.45; cursor:not-allowed; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration:0.01ms !important; animation-duration:0.01ms !important; } }
@@ -139,13 +145,14 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
+    var deferredValue;
     if (attrs) {
       Object.keys(attrs).forEach(function(k) {
         var v = attrs[k];
         if (v === undefined || v === null) return;
         if (k === "className") node.className = v;
         else if (k === "text") node.textContent = String(v);
-        else if (k === "value") node.value = String(v);
+        else if (k === "value") deferredValue = String(v);
         else if (k === "type") node.type = String(v);
         else if (k === "placeholder") node.placeholder = String(v);
         else if (k.indexOf("on") === 0 && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
@@ -158,6 +165,9 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
         if (typeof c === "string" || typeof c === "number") node.appendChild(document.createTextNode(String(c)));
         else node.appendChild(c);
       });
+    }
+    if (deferredValue !== undefined) {
+      node.value = deferredValue;
     }
     return node;
   }
@@ -190,6 +200,7 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
     if (!state.token) { state.snapshot = null; render(); return; }
     try {
       state.snapshot = await api("/ops/overview");
+      await refreshCartOnly();
       render();
     } catch (e) {
       state.token = "";
@@ -209,7 +220,45 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
         return el("td", null, [typeof cell === "string" ? document.createTextNode(cell) : cell]);
       }));
     }));
-    return el("table", null, [thead, tbody]);
+    return el("div", { className: "table-wrap" }, [el("table", null, [thead, tbody])]);
+  }
+
+__PORTAL_CART_SCRIPT__
+
+  function renderGuestCatalogCard() {
+    var prods = state.publicProducts || [];
+    return el("div", { id: "guest-catalog-list", className: "card" }, [
+      el("h3", { text: "Storefront Catalog" }),
+      prods.length === 0
+        ? el("p", { className: "muted", text: "No published products available yet." })
+        : el("div", { className: "split" }, prods.map(function(p) {
+            var activeVars = (p.variants || []).filter(function(v) { return !v.retired && v.active !== false; });
+            var selVarId = state.selectedVariants[p.product_id] || (activeVars[0] && activeVars[0].variant_id) || "";
+            var selVar = activeVars.find(function(v) { return v.variant_id === selVarId; }) || null;
+            var dispPrice = (selVar && selVar.price_cents != null) ? selVar.price_cents : p.price_cents;
+            var dispSku = selVar ? selVar.sku : p.sku;
+            var cardKids = [
+              el("div", { className: "row" }, [el("strong", { text: p.title }), el("span", { className: "badge", text: usd(dispPrice) })]),
+              el("div", { className: "muted", text: "SKU: " + dispSku })
+            ];
+            if (activeVars.length > 0) {
+              cardKids.push(el("select", {
+                "aria-label": "Variant for " + p.title,
+                value: selVarId,
+                onChange: function(e) { state.selectedVariants[p.product_id] = e.target.value; render(); }
+              }, activeVars.map(function(v) {
+                return el("option", { value: v.variant_id, text: v.label + " (" + usd(v.price_cents != null ? v.price_cents : p.price_cents) + ")" });
+              })));
+            }
+            cardKids.push(el("button", {
+              type: "button",
+              className: "btn",
+              text: "+ Cart",
+              onClick: function() { void cartAddItem(p.product_id, selVarId || null, 1); }
+            }));
+            return el("div", { className: "card" }, cardKids);
+          }))
+    ]);
   }
 
   function renderAuth() {
@@ -261,10 +310,13 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
           state.err = ""; state.msg = "";
           try {
             var data;
+            var authHeaders = (typeof guestCartTok === "string" && guestCartTok.length >= 12)
+              ? { "x-cart-token": guestCartTok }
+              : {};
             if (state.authMode === "customer_register") {
-              data = await api("/auth/register", { method: "POST", body: { email: emailIn.value.trim(), display_name: nameIn.value.trim(), password: passIn.value } });
+              data = await api("/auth/register", { method: "POST", headers: authHeaders, body: { email: emailIn.value.trim(), display_name: nameIn.value.trim(), password: passIn.value } });
             } else {
-              data = await api("/auth/login", { method: "POST", body: { email: emailIn.value.trim(), password: passIn.value, required_portal: state.authMode === "admin_login" ? "admin" : "customer" } });
+              data = await api("/auth/login", { method: "POST", headers: authHeaders, body: { email: emailIn.value.trim(), password: passIn.value, required_portal: state.authMode === "admin_login" ? "admin" : "customer" } });
             }
             state.token = data.token;
             try { localStorage.setItem(TOK_KEY, state.token); } catch (_) {}
@@ -274,10 +326,11 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
         }
       })
     );
-    if (state.err) boxChildren.push(el("div", { className: "err", role: "alert", text: state.err }));
-    if (state.msg) boxChildren.push(el("div", { className: "ok", role: "status", "aria-live": "polite", text: state.msg }));
-
-    document.getElementById("app-root").replaceChildren(el("div", { className: "auth-box" }, boxChildren));
+    var rootChildren = [el("div", { className: "auth-box" }, boxChildren)];
+    if (state.err) rootChildren.push(el("div", { className: "err", role: "alert", text: state.err }));
+    if (state.msg) rootChildren.push(el("div", { className: "ok", role: "status", "aria-live": "polite", text: state.msg }));
+    rootChildren.push(renderGuestCatalogCard(), renderCartCard());
+    document.getElementById("app-root").replaceChildren.apply(document.getElementById("app-root"), rootChildren);
   }
 
   function renderWorkspace() {
@@ -296,8 +349,9 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
           onClick: async function() {
             try { await api("/auth/logout", { method: "POST" }); } catch (_) {}
             state.token = ""; state.snapshot = null;
+            state.cart = null; state.promoCode = ""; state.promoDiscountCents = 0; state.promoNote = "";
             try { localStorage.removeItem(TOK_KEY); } catch (_) {}
-            render();
+            await loadPublicShop();
           }
         })
       );
@@ -367,31 +421,60 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
           var avail = lvl ? Math.max(0, lvl.on_hand - lvl.reserved) : 0;
           var pubState = p.publish_state || "published";
           var canBuy = avail > 0 && pubState === "published";
+          var activeVars = (p.variants || []).filter(function(v) { return !v.retired && v.active !== false; });
+          var selVarId = state.selectedVariants[p.product_id] || (activeVars[0] && activeVars[0].variant_id) || "";
+          var selVar = activeVars.find(function(v) { return v.variant_id === selVarId; }) || null;
+          var dispPrice = (selVar && selVar.price_cents != null) ? selVar.price_cents : p.price_cents;
+          var dispSku = selVar ? selVar.sku : p.sku;
           var children = [
-            el("div", { className: "row" }, [el("strong", { text: p.title }), el("span", { className: "badge", text: usd(p.price_cents) })]),
-            el("div", { className: "muted", text: "SKU: " + p.sku + " · Available: " + avail + (pubState !== "published" ? " · " + pubState : "") })
+            el("div", { className: "row" }, [el("strong", { text: p.title }), el("span", { className: "badge", text: usd(dispPrice) })]),
+            el("div", { className: "muted", text: "SKU: " + dispSku + " · Available: " + avail + (pubState !== "published" ? " · " + pubState : "") })
           ];
+          if (activeVars.length > 0) {
+            children.push(el("select", {
+              "aria-label": "Variant for " + p.title,
+              value: selVarId,
+              onChange: function(e) { state.selectedVariants[p.product_id] = e.target.value; render(); }
+            }, activeVars.map(function(v) {
+              return el("option", { value: v.variant_id, text: v.label + " (" + usd(v.price_cents != null ? v.price_cents : p.price_cents) + ")" });
+            })));
+          }
           if (!isStaff || hasPerm("orders:write")) {
-            children.push(el("button", {
-              type: "button",
-              className: "btn",
-              disabled: !canBuy ? "disabled" : null,
-              text: canBuy ? "Order 1 Unit" : (pubState !== "published" ? "Unavailable" : "Out of Stock"),
-              onClick: async function() {
-                if (!canBuy) return;
-                try {
-                  var cid = isStaff ? (s.customers[0] && s.customers[0].customer_id) : u.customer_id;
-                  if (!cid) throw new Error("Create a customer record first.");
-                  await api("/ops/orders", { method: "POST", body: { customer_id: cid, items: [{ product_id: p.product_id, quantity: 1 }] } });
-                  state.msg = "Order placed & stock reserved.";
-                  await loadSnapshot();
-                } catch (e) { state.err = e.message; render(); }
-              }
-            }));
+            var actions = [
+              el("button", {
+                type: "button",
+                className: "btn",
+                disabled: !canBuy ? "disabled" : null,
+                text: canBuy ? "Order 1 Unit" : (pubState !== "published" ? "Unavailable" : "Out of Stock"),
+                onClick: async function() {
+                  if (!canBuy) return;
+                  try {
+                    var cid = isStaff ? (s.customers[0] && s.customers[0].customer_id) : u.customer_id;
+                    if (!cid) throw new Error("Create a customer record first.");
+                    await api("/ops/orders", { method: "POST", body: { customer_id: cid, items: [{ product_id: p.product_id, variant_id: selVarId || null, quantity: 1 }] } });
+                    state.msg = "Order placed & stock reserved.";
+                    await loadSnapshot();
+                  } catch (e) { state.err = e.message; render(); }
+                }
+              })
+            ];
+            if (!isStaff) {
+              actions.push(el("button", {
+                type: "button",
+                className: "btn ghost",
+                disabled: !canBuy ? "disabled" : null,
+                text: "+ Cart",
+                onClick: function() { if (canBuy) void cartAddItem(p.product_id, selVarId || null, 1); }
+              }));
+            }
+            children.push(el("div", { className: "row" }, actions));
           }
           return el("div", { className: "card" }, children);
         }))
       ]));
+      if (!isStaff) {
+        nodes.push(renderCartCard());
+      }
       var curPwd = el("input", { type: "password", placeholder: "Current password" });
       var newPwd = el("input", { type: "password", placeholder: "New password (min 8 chars)" });
       nodes.push(el("div", { className: "card" }, [
@@ -664,6 +747,7 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
   }
 
   loadSnapshot();
+  loadPublicShop();
 })();
 </script>
 </body>

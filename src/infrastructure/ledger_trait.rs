@@ -285,6 +285,10 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
             }
             stmts
         }
+        LedgerWalEntry::InvalidateIdempotentRun { run_id } => vec![(
+            "UPDATE execution_runs SET idempotency_key = NULL WHERE run_id = ?1".to_string(),
+            vec![json!(run_id)],
+        )],
     }
 }
 

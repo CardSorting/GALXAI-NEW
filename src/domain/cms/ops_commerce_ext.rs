@@ -96,8 +96,35 @@ pub struct CmsCart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promo_code: Option<String>,
     #[serde(default)]
+    pub subtotal_cents: i64,
+    #[serde(default)]
+    pub item_count: i64,
+    #[serde(default)]
+    pub estimated_tax_cents: i64,
+    #[serde(default)]
+    pub estimated_total_cents: i64,
+    #[serde(default)]
     pub status: CartStatus,
     pub updated_at: DateTime<Utc>,
+}
+
+impl CmsCart {
+    /// Recomputes authoritative subtotal, item count, and default estimated tax/total from line items.
+    pub fn recompute_totals(&mut self) {
+        self.subtotal_cents = self.items.iter().fold(0i64, |acc, item| {
+            acc.saturating_add(item.unit_price_cents.saturating_mul(item.quantity.max(0)))
+        });
+        self.item_count = self
+            .items
+            .iter()
+            .fold(0i64, |acc, item| acc.saturating_add(item.quantity.max(0)));
+        self.estimated_tax_cents = if self.subtotal_cents > 0 {
+            self.subtotal_cents.saturating_mul(825).saturating_add(5000) / 10_000
+        } else {
+            0
+        };
+        self.estimated_total_cents = self.subtotal_cents.saturating_add(self.estimated_tax_cents);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,11 +315,14 @@ pub fn allocate_partial_return_refund_cents(
         let line = order
             .items
             .iter()
-            .find(|li| li.product_id == ri.product_id)
+            .find(|li| {
+                li.product_id == ri.product_id
+                    && (ri.variant_id.is_none() || li.variant_id == ri.variant_id)
+            })
             .ok_or_else(|| {
                 FabricError::BadRequest(format!(
-                    "product '{}' is not part of order '{}'",
-                    ri.product_id, order.order_id
+                    "product '{}' (variant {:?}) is not part of order '{}'",
+                    ri.product_id, ri.variant_id, order.order_id
                 ))
             })?;
         if ri.quantity > line.quantity {

@@ -21,7 +21,16 @@ export class StreamHubDO {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname.endsWith("/publish")) {
-      const body = (await request.json()) as { event: string; data: unknown };
+      const rawBody = await request.text();
+      let body: { event: string; data: unknown };
+      try {
+        body = JSON.parse(rawBody) as { event: string; data: unknown };
+      } catch {
+        return new Response("invalid json", { status: 400 });
+      }
+      if (!body || typeof body.event !== "string") {
+        return new Response("missing event", { status: 400 });
+      }
       const nowMs = Date.now();
       const pubTenantId = url.searchParams.get("tenant_id");
       const pubRunId = url.searchParams.get("run_id");
@@ -51,6 +60,9 @@ export class StreamHubDO {
         )
         .one();
       const frameObj = { id: inserted.id, event: body.event, data: body.data, created_at: now };
+      if (inserted.id > 2000 && inserted.id % 250 === 0) {
+        this.state.storage.sql.exec(`DELETE FROM events WHERE id <= ?1`, inserted.id - 2000);
+      }
       const sseFrame = this.encoder.encode(
         `id: ${inserted.id}\nevent: ${body.event}\ndata: ${JSON.stringify(frameObj)}\n\n`
       );
@@ -94,7 +106,7 @@ export class StreamHubDO {
           JSON.stringify({
             id: row.id,
             event: row.event,
-            data: JSON.parse(row.data),
+            data: safeJsonParse(row.data),
             created_at: row.created_at,
           })
         );

@@ -192,10 +192,12 @@ export function CmsAdminSupportView({
               {exceptions.map((ex) => (
                 <div key={ex.exception_id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
                   <div>
-                    <div className="font-medium">[{ex.severity}] {ex.kind} — {ex.reference_type} {ex.reference_id}</div>
-                    <div className="text-muted-foreground">{ex.summary}</div>
+                    <div className="font-medium">
+                      [{ex.severity}] {ex.category ?? ex.kind ?? "exception"} — {ex.entity_type ?? ex.reference_type ?? "record"} {ex.entity_id ?? ex.reference_id ?? ex.exception_id}
+                    </div>
+                    <div className="text-muted-foreground">{ex.required_action ?? ex.summary ?? ex.evidence?.[0] ?? "Action required"}</div>
                   </div>
-                  {ex.status === "open" && has("exceptions:resolve") && onResolveException ? (
+                  {ex.status !== "resolved" && has("exceptions:resolve") && onResolveException ? (
                     <button
                       type="button"
                       onClick={() => void run(() => onResolveException(ex.exception_id, "Resolved via Studio admin console"))}
@@ -333,12 +335,14 @@ export function CmsAdminSupportView({
                       <span className="font-medium">{r.status}</span>
                       {has("returns:approve") && r.status === "requested" && (
                         <>
-                          <ConfirmButton
-                            label="Approve + Refund"
-                            confirmLabel="Confirm Refund?"
-                            tone="primary"
-                            onConfirm={() => run(() => onProcessReturn(r.return_id, "refunded"), "Return approved & refunded")}
-                          />
+                          {has("payments:refund") && (
+                            <ConfirmButton
+                              label="Approve + Refund"
+                              confirmLabel="Confirm Refund?"
+                              tone="primary"
+                              onConfirm={() => run(() => onProcessReturn(r.return_id, "refunded"), "Return approved & refunded")}
+                            />
+                          )}
                           <ConfirmButton
                             label="Reject"
                             confirmLabel="Confirm Reject?"
@@ -358,8 +362,9 @@ export function CmsAdminSupportView({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const selectedOrder = orders.find((o) => o.order_id === (orderId || ordForReturn.order_id)) ?? ordForReturn;
                 void run(() =>
-                  onCreateReturn(orderId || ordForReturn.order_id, retReason, ordForReturn.total_cents),
+                  onCreateReturn(selectedOrder.order_id, retReason, selectedOrder.total_cents),
                 );
               }}
               className="rounded-xl border border-border bg-card p-4 space-y-2.5 text-xs"
@@ -401,10 +406,12 @@ export function CmsAdminSupportView({
               {exceptions.map((ex) => (
                 <div key={ex.exception_id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
                   <div>
-                    <div className="font-medium">[{ex.severity}] {ex.kind} — {ex.reference_type} {ex.reference_id}</div>
-                    <div className="text-muted-foreground">{ex.summary}</div>
+                    <div className="font-medium">
+                      [{ex.severity}] {ex.category ?? ex.kind ?? "exception"} — {ex.entity_type ?? ex.reference_type ?? "record"} {ex.entity_id ?? ex.reference_id ?? ex.exception_id}
+                    </div>
+                    <div className="text-muted-foreground">{ex.required_action ?? ex.summary ?? ex.evidence?.[0] ?? "Action required"}</div>
                   </div>
-                  {ex.status === "open" && has("exceptions:resolve") && onResolveException ? (
+                  {ex.status !== "resolved" && has("exceptions:resolve") && onResolveException ? (
                     <button
                       type="button"
                       onClick={() => void run(() => onResolveException(ex.exception_id, "Resolved via Studio admin console"))}

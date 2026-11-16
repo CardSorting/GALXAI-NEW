@@ -347,6 +347,7 @@ export function buildPreviewHtml(
   previewId?: string,
   visualEditMode = false,
   previewLocale?: string,
+  publishedSlug?: string,
 ): string {
   const htmlFile = files.find((f) => f.path === "index.html");
   const cssFile = files.find((f) => f.path === "src/styles.css" || f.path === "styles.css");
@@ -417,8 +418,10 @@ export function buildPreviewHtml(
     })();`
     : "";
 
+  const siteSlugAttr = publishedSlug ? ` data-galxai-site-slug="${escapeHtmlAttr(publishedSlug)}"` : "";
+
   return `<!doctype html>
-<html lang="${escapeHtmlAttr(resolvedLocale)}" dir="${resolvedDir}" data-galxai-preview-locale="${escapeHtmlAttr(resolvedLocale)}">
+<html lang="${escapeHtmlAttr(resolvedLocale)}" dir="${resolvedDir}" data-galxai-preview-locale="${escapeHtmlAttr(resolvedLocale)}"${siteSlugAttr}>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -546,17 +549,25 @@ export function buildPreviewHtml(
         var compProps = Object.assign({}, vnode.props, { children: vnode.children });
         return __mountNode(vnode.tag(compProps));
       }
+      var __tagLower = String(vnode.tag || "div").toLowerCase();
+      if (__tagLower === "script" || __tagLower === "iframe" || __tagLower === "object" || __tagLower === "embed" || __tagLower === "base" || __tagLower === "meta") {
+        return document.createComment("blocked-tag:" + __tagLower);
+      }
       var el = document.createElement(vnode.tag);
       var props = vnode.props || {};
       Object.keys(props).forEach(function(k) {
         var v = props[k];
-        if (k === "key" || k === "children" || v === undefined || v === null) return;
+        if (k === "key" || k === "children" || k === "dangerouslySetInnerHTML" || v === undefined || v === null) return;
         if (k === "className") {
           el.className = String(v);
         } else if (k === "htmlFor") {
           el.setAttribute("for", String(v));
-        } else if (k.slice(0, 2) === "on" && typeof v === "function") {
-          el.addEventListener(k.slice(2).toLowerCase(), v);
+        } else if (k === "onChange" && (vnode.tag === "input" || vnode.tag === "textarea") && typeof v === "function") {
+          el.addEventListener("input", v);
+        } else if (k.slice(0, 2).toLowerCase() === "on") {
+          if (typeof v === "function") {
+            el.addEventListener(k.slice(2).toLowerCase(), v);
+          }
         } else if (k === "value" && ("value" in el)) {
           el.value = String(v);
         } else if (typeof v === "boolean") {
@@ -564,7 +575,15 @@ export function buildPreviewHtml(
         } else if (k === "style" && typeof v === "object") {
           Object.assign(el.style, v);
         } else {
-          el.setAttribute(k, String(v));
+          var __kl = k.toLowerCase();
+          var __sv = String(v);
+          if (__kl === "href" || __kl === "src" || __kl === "action" || __kl === "formaction" || __kl === "xlink:href") {
+            var __norm = __sv.replace(/[\\u0000-\\u0020]+/g, "").toLowerCase();
+            if (__norm.indexOf("javascript:") === 0 || __norm.indexOf("vbscript:") === 0 || __norm.indexOf("data:text/html") === 0 || __norm.indexOf("data:image/svg") === 0) {
+              __sv = "#";
+            }
+          }
+          el.setAttribute(k, __sv);
         }
       });
       (vnode.children || []).forEach(function(c) {
@@ -584,18 +603,32 @@ export function buildPreviewHtml(
           var __activeEl = document.activeElement;
           var __focusTag = __activeEl && __activeEl.tagName ? __activeEl.tagName.toLowerCase() : "";
           var __focusAria = __activeEl && __activeEl.getAttribute ? __activeEl.getAttribute("aria-label") : null;
+          var __focusId = __activeEl && __activeEl.getAttribute ? __activeEl.getAttribute("id") : null;
+          var __focusPlaceholder = __activeEl && __activeEl.getAttribute ? __activeEl.getAttribute("placeholder") : null;
+          var __focusType = __activeEl && __activeEl.getAttribute ? __activeEl.getAttribute("type") : null;
           var __selStart = __activeEl && typeof __activeEl.selectionStart === "number" ? __activeEl.selectionStart : null;
+          var __selEnd = __activeEl && typeof __activeEl.selectionEnd === "number" ? __activeEl.selectionEnd : null;
           __hookIdx = 0;
           __effectIdx = 0;
           var tree = App();
           __mountTarget.innerHTML = "";
           __mountTarget.appendChild(__mountNode(tree));
-          if ((__focusTag === "input" || __focusTag === "textarea") && __focusAria) {
-            var __restore = __mountTarget.querySelector(__focusTag + '[aria-label="' + __focusAria.replace(/"/g, '\\"') + '"]');
+          if (__focusTag === "input" || __focusTag === "textarea" || __focusTag === "select") {
+            var __restore = null;
+            if (__focusId) {
+              __restore = __mountTarget.querySelector(__focusTag + '[id="' + __focusId.replace(/"/g, '\\"') + '"]');
+            }
+            if (!__restore && __focusAria) {
+              __restore = __mountTarget.querySelector(__focusTag + '[aria-label="' + __focusAria.replace(/"/g, '\\"') + '"]');
+            }
+            if (!__restore && __focusPlaceholder) {
+              var __sel = __focusTag + (__focusType ? '[type="' + __focusType.replace(/"/g, '\\"') + '"]' : '') + '[placeholder="' + __focusPlaceholder.replace(/"/g, '\\"') + '"]';
+              __restore = __mountTarget.querySelector(__sel);
+            }
             if (__restore) {
               __restore.focus();
               if (__selStart !== null && typeof __restore.setSelectionRange === "function") {
-                try { __restore.setSelectionRange(__selStart, __selStart); } catch (_) {}
+                try { __restore.setSelectionRange(__selStart, __selEnd !== null ? __selEnd : __selStart); } catch (_) {}
               }
             }
           }
@@ -633,7 +666,7 @@ export function buildPreviewHtml(
         }).join("") + (__overflow.length > 0
           ? '<details style="position:relative;display:inline-block;"><summary style="list-style:none;cursor:pointer;font-size:12px;font-weight:500;padding:4px 8px;border:1px solid ' + __bd + ';border-radius:6px;color:' + __fg + ';">More (' + __overflow.length + ') &#9662;</summary><div style="position:absolute;right:0;top:calc(100% + 6px);min-width:190px;padding:6px;border:1px solid ' + __bd + ';background:' + __card + ';border-radius:' + __rad + ';box-shadow:0 10px 25px rgba(0,0,0,0.16);z-index:30;display:flex;flex-direction:column;gap:3px;">' + __overflow.map(function(p) { return '<a href="#page-' + __esc(p.slug) + '" style="color:' + __fg + ';text-decoration:none;font-size:12px;padding:5px 8px;border-radius:6px;">' + __esc(p.title) + '</a>'; }).join("") + '</div></details>'
           : '');
-        var __footerGroups = {};
+        var __footerGroups = Object.create(null);
         __publicPages.forEach(function(p) {
           var grp = (p.nav_group && String(p.nav_group).trim()) || (p.nav_placement === "footer" ? "Directory" : "Pages");
           if (!__footerGroups[grp]) __footerGroups[grp] = [];
@@ -680,7 +713,7 @@ export function buildPreviewHtml(
       try {
         window.parent.postMessage({ source: "galxai-preview", previewId: ${safeId}, level: "error", message: err && err.message ? err.message : String(err) }, "*");
       } catch (_) {}
-      document.body.innerHTML = '<div style="padding:24px;font-family:monospace;color:#b91c1c;">Preview Error: ' + (err && err.message ? err.message : String(err)) + '</div>';
+      var __errDiv = document.createElement('div'); __errDiv.style.cssText = 'padding:24px;font-family:monospace;color:#b91c1c;'; __errDiv.textContent = 'Preview Error: ' + (err && err.message ? err.message : String(err)); document.body.replaceChildren(__errDiv);
     }
     ${visualEditBridge}
   </script>

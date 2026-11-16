@@ -34,6 +34,24 @@ pub(crate) enum DiscoveryAssetKind {
     LlmsTxt,
 }
 
+pub(crate) fn ssr_html_response(
+    status: StatusCode,
+    html: axum::response::Html<String>,
+    cache_control: Option<&'static str>,
+) -> Response {
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "strict-origin-when-cross-origin");
+    if let Some(cc) = cache_control {
+        builder = builder.header(header::CACHE_CONTROL, cc);
+    }
+    builder
+        .body(axum::body::Body::from(html.0))
+        .unwrap_or_else(|_| status.into_response())
+}
+
 pub(crate) fn render_discovery_asset(
     kind: DiscoveryAssetKind,
     app: &crate::domain::cms::CmsAppRecord,
@@ -100,8 +118,15 @@ pub async fn serve_published_host_handler(
     OriginalUri(uri): OriginalUri,
     Query(query): Query<SitePageQuery>,
 ) -> Response {
-    let raw_host = headers
-        .get("x-forwarded-host")
+    let forwarded_host = if std::env::var("GALXAI_TRUST_FORWARDED_HOST")
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
+        .unwrap_or(false)
+    {
+        headers.get("x-forwarded-host")
+    } else {
+        None
+    };
+    let raw_host = forwarded_host
         .or_else(|| headers.get(header::HOST))
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
@@ -144,13 +169,16 @@ pub async fn serve_published_host_handler(
             .as_ref()
             .map(|p| p.slug.as_str())
             .unwrap_or(&app.app_id);
-        return crate::ui::cms_portal_renderer::render_cms_portal_html(
-            &app,
-            slug,
-            query.lang.as_deref(),
-            accept_lang,
-        )
-        .into_response();
+        return ssr_html_response(
+            StatusCode::OK,
+            crate::ui::cms_portal_renderer::render_cms_portal_html(
+                &app,
+                slug,
+                query.lang.as_deref(),
+                accept_lang,
+            ),
+            Some("no-store"),
+        );
     }
     let host_asset = match req_path {
         "/sitemap.xml" => Some(DiscoveryAssetKind::SitemapXml),
@@ -187,7 +215,7 @@ pub async fn serve_published_host_handler(
         Some(s) if !app.pages.iter().any(|p| p.slug == s) => StatusCode::NOT_FOUND,
         _ => StatusCode::OK,
     };
-    (
+    ssr_html_response(
         status,
         render_published_site_html_with_locale(
             &app,
@@ -196,6 +224,6 @@ pub async fn serve_published_host_handler(
             query.lang.as_deref(),
             accept_lang,
         ),
+        None,
     )
-        .into_response()
 }

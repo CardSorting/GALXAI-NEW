@@ -165,7 +165,20 @@ impl ICmsBridge for Heav3nsPressBridge {
         }
 
         let app_id = match req.app_id {
-            Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+            Some(id) if !id.trim().is_empty() => {
+                let trimmed = id.trim();
+                if trimmed.len() > 120
+                    || trimmed.contains('/')
+                    || trimmed.contains('\\')
+                    || trimmed.contains("..")
+                    || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+                {
+                    return Err(FabricError::BadRequest(
+                        "CMS app_id contains invalid characters".to_string(),
+                    ));
+                }
+                trimmed.to_string()
+            }
             _ => format!("cms_{}", Uuid::new_v4().simple()),
         };
 

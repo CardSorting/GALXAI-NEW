@@ -51,19 +51,22 @@ impl CmsOpsStore {
             )));
         }
         let now = Utc::now();
-        let mut prior_shipped: BTreeMap<String, i64> = BTreeMap::new();
+        let mut prior_shipped: BTreeMap<(String, Option<String>), i64> = BTreeMap::new();
         for shp in state.shipments.iter().filter(|s| s.order_id == order_id) {
             for li in &shp.shipped_items {
-                *prior_shipped.entry(li.product_id.clone()).or_insert(0) += li.quantity;
+                *prior_shipped
+                    .entry((li.product_id.clone(), li.variant_id.clone()))
+                    .or_insert(0) += li.quantity;
             }
         }
-        let mut to_ship: BTreeMap<String, i64> = BTreeMap::new();
+        let mut to_ship: BTreeMap<(String, Option<String>), i64> = BTreeMap::new();
         if req.items.is_empty() {
             for li in &state.orders[idx].items {
-                let already = prior_shipped.get(&li.product_id).copied().unwrap_or(0);
+                let key = (li.product_id.clone(), li.variant_id.clone());
+                let already = prior_shipped.get(&key).copied().unwrap_or(0);
                 let rem = (li.quantity - already).max(0);
                 if rem > 0 {
-                    *to_ship.entry(li.product_id.clone()).or_insert(0) += rem;
+                    *to_ship.entry(key).or_insert(0) += rem;
                 }
             }
         } else {
@@ -73,21 +76,37 @@ impl CmsOpsStore {
                         "shipment item quantity must be positive".to_string(),
                     ));
                 }
-                *to_ship.entry(item.product_id.clone()).or_insert(0) += item.quantity;
+                let matched_line = state.orders[idx]
+                    .items
+                    .iter()
+                    .find(|l| {
+                        l.product_id == item.product_id
+                            && (item.variant_id.is_none() || l.variant_id == item.variant_id)
+                    })
+                    .ok_or_else(|| {
+                        FabricError::BadRequest(format!(
+                            "product '{}' (variant {:?}) not in order",
+                            item.product_id, item.variant_id
+                        ))
+                    })?;
+                let key = (
+                    matched_line.product_id.clone(),
+                    matched_line.variant_id.clone(),
+                );
+                *to_ship.entry(key).or_insert(0) += item.quantity;
             }
-            for (pid, qty) in &to_ship {
+            for (key, qty) in &to_ship {
                 let ordered = state.orders[idx]
                     .items
                     .iter()
-                    .find(|l| l.product_id == *pid)
+                    .filter(|l| l.product_id == key.0 && l.variant_id == key.1)
                     .map(|l| l.quantity)
-                    .ok_or_else(|| {
-                        FabricError::BadRequest(format!("product '{pid}' not in order"))
-                    })?;
-                let already = prior_shipped.get(pid).copied().unwrap_or(0);
+                    .sum::<i64>();
+                let already = prior_shipped.get(key).copied().unwrap_or(0);
                 if already + qty > ordered {
                     return Err(FabricError::Conflict(format!(
-                        "cannot ship {qty} of '{pid}' (ordered {ordered}, already shipped {already})"
+                        "cannot ship {qty} of '{}' (ordered {ordered}, already shipped {already})",
+                        key.0
                     )));
                 }
             }
@@ -100,11 +119,11 @@ impl CmsOpsStore {
 
         let mut shipped_items = Vec::new();
         let mut fulfilled_lines = Vec::new();
-        for (pid, ship_qty) in &to_ship {
+        for ((pid, vid), ship_qty) in &to_ship {
             if let Some(orig) = state.orders[idx]
                 .items
                 .iter()
-                .find(|l| l.product_id == *pid)
+                .find(|l| l.product_id == *pid && l.variant_id == *vid)
                 .cloned()
             {
                 shipped_items.push(OrderLineItem {
@@ -184,8 +203,9 @@ impl CmsOpsStore {
         let customer_id = state.orders[idx].customer_id.clone();
         let warehouse_id = state.orders[idx].warehouse_id.clone();
         let all_shipped = state.orders[idx].items.iter().all(|li| {
-            let prev = prior_shipped.get(&li.product_id).copied().unwrap_or(0);
-            let cur = to_ship.get(&li.product_id).copied().unwrap_or(0);
+            let key = (li.product_id.clone(), li.variant_id.clone());
+            let prev = prior_shipped.get(&key).copied().unwrap_or(0);
+            let cur = to_ship.get(&key).copied().unwrap_or(0);
             prev + cur >= li.quantity
         });
         state.orders[idx].fulfillment_status = if all_shipped {

@@ -5,11 +5,13 @@ use chrono::{Duration, Utc};
 use uuid::Uuid;
 
 use crate::domain::types::{
-    allocate_partial_return_refund_cents, authorize_staff, validate_display_name, AccountKind,
-    AddTicketMessageRequest, AuditOutcome, CmsPermission, CmsReturnRequest, CmsTaskApproval,
-    CmsTicket, CreateReturnRequest, CreateTaskRequest, CreateTicketRequest, FabricError,
-    MovementKind, OrderStatus, ProcessReturnRequest, ResolveTaskRequest, ReturnDisposition,
-    ReturnStatus, TaskStatus, TicketMessage, TicketPriority, TicketStatus, UpdateTicketRequest,
+    allocate_partial_return_refund_cents, authorize_staff, calculate_promo_discount_cents,
+    validate_display_name, AccountKind, AddTicketMessageRequest, AuditOutcome, CmsPermission,
+    CmsPromotion, CmsReturnRequest, CmsTaskApproval, CmsTicket, CreatePromotionRequest,
+    CreateReturnRequest, CreateTaskRequest, CreateTicketRequest, FabricError, MovementKind,
+    OrderStatus, ProcessReturnRequest, ResolveTaskRequest, ReturnDisposition, ReturnStatus,
+    TaskStatus, TicketMessage, TicketPriority, TicketStatus, UpdateTicketRequest,
+    ValidatePromoRequest, ValidatePromoResponse,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 
@@ -247,12 +249,15 @@ impl CmsOpsStore {
             .find(|o| o.order_id == req.order_id)
             .ok_or_else(|| FabricError::NotFound("order not found".to_string()))?
             .clone();
-        if actor.account_kind == AccountKind::Customer
-            && actor.customer_id.as_deref() != Some(&ord.customer_id)
-        {
-            return Err(FabricError::Forbidden(
-                "cannot request return for another customer's order".to_string(),
-            ));
+        if actor.account_kind == AccountKind::Customer {
+            if actor.customer_id.as_deref() != Some(&ord.customer_id) {
+                return Err(FabricError::Forbidden(
+                    "cannot request return for another customer's order".to_string(),
+                ));
+            }
+        } else {
+            authorize_staff(&actor, CmsPermission::ReturnsApprove)
+                .or_else(|_| authorize_staff(&actor, CmsPermission::OrdersWrite))?;
         }
         if matches!(ord.status, OrderStatus::Cancelled | OrderStatus::Refunded) {
             return Err(FabricError::Conflict(
@@ -635,5 +640,113 @@ impl CmsOpsStore {
         );
         self.save_state(slug, state)?;
         Ok(updated)
+    }
+
+    pub(crate) fn create_promotion_impl(
+        &self,
+        slug: &str,
+        token: &str,
+        req: CreatePromotionRequest,
+    ) -> Result<CmsPromotion, FabricError> {
+        let site_lock = self.site_lock(slug);
+        let _guard = site_lock
+            .lock()
+            .map_err(|p| FabricError::Internal(p.to_string()))?;
+        let _dist = self.lock_distributed_peers(slug)?;
+        let mut state = self.load_for_write(slug, "");
+        let actor = self.authorize_and_audit(
+            slug,
+            &mut state,
+            token,
+            "promotions.create",
+            "promotion",
+            None,
+            CmsPermission::ManagePromotions,
+        )?;
+        let code: String = req
+            .code
+            .trim()
+            .to_ascii_uppercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(32)
+            .collect();
+        if code.is_empty() || req.value <= 0 {
+            return Err(FabricError::BadRequest(
+                "valid alphanumeric promotion code and positive value required".to_string(),
+            ));
+        }
+        if matches!(req.kind, crate::domain::types::PromotionKind::PercentBps) && req.value > 10_000
+        {
+            return Err(FabricError::BadRequest(
+                "percentage promotion basis points cannot exceed 10000 (100%)".to_string(),
+            ));
+        }
+        if state.promotions.iter().any(|p| p.code == code) {
+            return Err(FabricError::Conflict(format!(
+                "promotion code '{code}' already exists"
+            )));
+        }
+        let promo = CmsPromotion {
+            promo_id: format!("promo_{}", Uuid::new_v4().simple()),
+            code,
+            kind: req.kind,
+            value: req.value,
+            min_order_cents: req.min_order_cents.unwrap_or(0).max(0),
+            max_discount_cents: req.max_discount_cents,
+            active: true,
+            expires_at: req.expires_at,
+            usage_limit: req.usage_limit,
+            used_count: 0,
+            created_at: Utc::now(),
+        };
+        state.promotions.insert(0, promo.clone());
+        Self::push_audit(
+            &mut state,
+            Some(&actor),
+            "promotions.create",
+            "promotion",
+            Some(&promo.promo_id),
+            AuditOutcome::Allowed,
+            None,
+        );
+        self.save_state(slug, state)?;
+        Ok(promo)
+    }
+
+    pub(crate) fn validate_promotion_impl(
+        &self,
+        slug: &str,
+        app_id: &str,
+        req: ValidatePromoRequest,
+    ) -> Result<ValidatePromoResponse, FabricError> {
+        if req.subtotal_cents < 0 {
+            return Err(FabricError::BadRequest(
+                "subtotal_cents cannot be negative".to_string(),
+            ));
+        }
+        let code = req.code.trim().to_ascii_uppercase();
+        if code.is_empty()
+            || code.len() > 64
+            || !code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(FabricError::BadRequest(
+                "invalid promotion code format".to_string(),
+            ));
+        }
+        let state = self.load_for_read(slug, app_id)?;
+        let promo = state
+            .promotions
+            .iter()
+            .find(|p| p.code.eq_ignore_ascii_case(&code))
+            .ok_or_else(|| FabricError::NotFound(format!("promotion '{code}' not found")))?;
+        let discount_cents = calculate_promo_discount_cents(promo, req.subtotal_cents, Utc::now())?;
+        Ok(ValidatePromoResponse {
+            code: promo.code.clone(),
+            discount_cents,
+            valid: true,
+        })
     }
 }

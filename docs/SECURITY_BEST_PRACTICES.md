@@ -23,7 +23,8 @@ The current implementation is a local model with in-memory storage and a simulat
 ## CMS Portal Auth, RBAC & Payment Webhooks
 
 - Isolate `AccountKind::Customer` (`cusr_`) from `AccountKind::Staff` (`cadm_`) with OWASP Argon2id password hashes, constant-time unknown-email verification, brute-force lockouts, and per-user session caps (`16`).
-- Verify external payment gateway webhooks on raw wire bytes (`Stripe-Signature` with 300s replay tolerance or Adyen Base64 HMAC) in constant time with bounded payload sizes (`<= 256 KiB`) and fail-closed `GALXAI_INTERNAL_SECRET` checks on internal cron endpoints (`/internal/cms/ops/expire-reservations`).
+- Verify external payment gateway webhooks on raw wire bytes (`Stripe-Signature` with 300s replay tolerance or Adyen Base64 HMAC) in constant time with bounded payload sizes (`<= 256 KiB`) and fail-closed `GALXAI_INTERNAL_SECRET` checks on internal cron endpoints (`/internal/cms/ops/expire-reservations`). Non-`--local` `galxai serve` deployments default `GALXAI_REQUIRE_WEBHOOK_SIGNATURE=1` when unset.
+- Enforce SSRF protections (including NAT64/6to4/Teredo/IPv4-translated/zone-ID/octal/hex/shorthand IPv4 blocking), HTML entity-decoded XSS sanitization, `GALXAI_TRUST_FORWARDED_HOST` gating on proxy host headers, `X-Content-Type-Options: nosniff` on SSR HTML, `private, no-store` QR SVG caching, and VDOM tag/URL/prototype sanitization in [`tsx-preview.ts`](../frontend/src/lib/tsx-preview.ts).
 - Enforce server-authoritative pricing, atomic single-lock cart checkout, and `Customer` discount/return/exception-queue isolation; see [KB-09](knowledgebase/09-cms-admin-panel-rbac-auth-and-enterprise-ops.md).
 
 ## Change and incident handling

@@ -71,8 +71,11 @@ export function App(): React.ReactElement {
   const [chatTopic, setChatTopic] = useState<string>("General");
   const liveSlug = (() => {
     try {
+      if (window.location.protocol !== "http:" && window.location.protocol !== "https:") return "";
       const m = window.location.pathname.match(new RegExp("/v1/cms/sites/([^/]+)"));
-      return m ? decodeURIComponent(m[1]) : "";
+      if (m) return decodeURIComponent(m[1]);
+      const attr = (document.documentElement.getAttribute("data-galxai-site-slug") || "").trim();
+      return attr;
     } catch { return ""; }
   })();
 ${buildCmsPortalRuntimeSource()}
@@ -160,7 +163,7 @@ ${buildCmsPortalRuntimeSource()}
   });
 
   const rawGroupOrder: string[] = [];
-  const rawGroupMap: Record<string, CmsPage[]> = {};
+  const rawGroupMap: Record<string, CmsPage[]> = Object.create(null);
   publicPages.forEach((p: CmsPage) => {
     if (isLegalBarSlug(p.slug)) return;
     const inOverflow = overflowNavPages.some((o: CmsPage) => o.slug === p.slug);

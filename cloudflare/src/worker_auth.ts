@@ -53,10 +53,12 @@ export const LEGACY_OWNER_PERMISSIONS = [
 ];
 
 export function constantTimeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  const maxLen = Math.max(a.length, b.length, 32);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
   }
   return diff === 0;
 }
@@ -184,7 +186,13 @@ export function requiredPermissionForRoute(method: string, pathname: string): st
   if (pathname.startsWith("/v1/cas")) {
     return method === "GET" || method === "HEAD" ? "artifacts:read" : "artifacts:write";
   }
-  return "runs:read";
+  if (/^\/v1\/cms\/sites\/[^/]+\/auth\/owner-sso$/.test(pathname)) {
+    return "accounts:write";
+  }
+  if (pathname === "/v1/cms/apps" || pathname.startsWith("/v1/cms/apps/")) {
+    return method === "GET" || method === "HEAD" ? "accounts:read" : "accounts:write";
+  }
+  return method === "GET" || method === "HEAD" ? "runs:read" : "accounts:write";
 }
 
 /**

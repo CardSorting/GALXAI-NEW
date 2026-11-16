@@ -367,14 +367,19 @@ impl CmsOpsStore {
             if had_expired && !has_active && ord_status == OrderStatus::Pending {
                 let ord_items = state.orders[o_idx].items.clone();
                 let wh_id = state.orders[o_idx].warehouse_id.clone();
-                can_re_reserve = ord_items.iter().all(|line| {
+                let mut per_product_qty: std::collections::BTreeMap<String, i64> =
+                    std::collections::BTreeMap::new();
+                for line in &ord_items {
+                    *per_product_qty.entry(line.product_id.clone()).or_insert(0) += line.quantity;
+                }
+                can_re_reserve = per_product_qty.iter().all(|(pid, needed)| {
                     state
                         .inventory
                         .iter()
-                        .find(|l| l.product_id == line.product_id && l.warehouse_id == wh_id)
+                        .find(|l| l.product_id == *pid && l.warehouse_id == wh_id)
                         .map(InventoryLevel::available)
                         .unwrap_or(0)
-                        >= line.quantity
+                        >= *needed
                 });
                 if can_re_reserve {
                     for line in &ord_items {
@@ -453,6 +458,7 @@ impl CmsOpsStore {
             if state.orders[o_idx].status == OrderStatus::Pending {
                 state.orders[o_idx].status = OrderStatus::Cancelled;
                 Self::release_order_reservations(&mut state, &req.order_id, "webhook", now);
+                Self::release_order_promo(&mut state, o_idx);
             }
         }
         state.orders[o_idx].updated_at = now;

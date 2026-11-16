@@ -243,13 +243,15 @@ impl JoyRideEngine {
             };
         }
 
-        // 3. Admission Control: Entry size check
-        let estimated_bytes = meta.estimated_bytes.unwrap_or_else(|| {
-            serialized
-                .len()
-                .saturating_add(key.len())
-                .saturating_add(256)
-        });
+        // 3. Admission Control: Entry size check (never trust a tiny caller hint below serialized payload size)
+        let actual_bytes = serialized
+            .len()
+            .saturating_add(key.len())
+            .saturating_add(256);
+        let estimated_bytes = meta
+            .estimated_bytes
+            .map(|b| b.max(actual_bytes))
+            .unwrap_or(actual_bytes);
         if estimated_bytes > self.budget.max_entry_bytes {
             let mut guard = self.state.write();
             guard.rejected_admission_count += 1;

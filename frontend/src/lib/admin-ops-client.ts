@@ -308,15 +308,22 @@ export interface UrlResolutionRecord {
 
 export interface OperationalExceptionRecord {
   exception_id: string;
-  kind: string;
+  entity_type: string;
+  entity_id: string;
+  category: string;
   severity: string;
-  status: "open" | "resolved";
-  reference_type: string;
-  reference_id: string;
-  summary: string;
+  required_action: string;
+  status: "open" | "investigating" | "escalated" | "resolved";
+  evidence?: string[];
   resolution_note?: string;
-  created_at: string;
-  resolved_at?: string;
+  detected_at?: string;
+  updated_at?: string;
+  // Legacy aliases retained optionally for backwards compatibility
+  kind?: string;
+  reference_type?: string;
+  reference_id?: string;
+  summary?: string;
+  created_at?: string;
 }
 
 export interface OpsWorkspaceSnapshot {
@@ -458,7 +465,7 @@ export function transferInventory(
   body: { product_id: string; from_warehouse_id: string; to_warehouse_id: string; quantity: number; reason: string },
   tenantBearer?: string,
 ) {
-  return portalFetch<{ movements: InventoryMovementRecord[] }>(baseUrl, siteRef, "/ops/inventory/transfer", {
+  return portalFetch<InventoryLevelRecord>(baseUrl, siteRef, "/ops/inventory/transfer", {
     method: "POST",
     portalToken: token,
     tenantBearer,

@@ -60,8 +60,16 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
 }
 
 fn resolve_allowed_cors_origin(origin: &str) -> Option<HeaderValue> {
-    let configured = std::env::var("GALXAI_CORS_ORIGINS")
-        .unwrap_or_else(|_| "http://localhost:5173,http://127.0.0.1:5173".to_string());
+    let is_cf = std::env::var("GALXAI_CLOUDFLARE")
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
+        .unwrap_or(false);
+    let configured = std::env::var("GALXAI_CORS_ORIGINS").unwrap_or_else(|_| {
+        if is_cf {
+            String::new()
+        } else {
+            "http://localhost:5173,http://127.0.0.1:5173".to_string()
+        }
+    });
     let entries: Vec<&str> = configured
         .split(',')
         .map(str::trim)
@@ -91,12 +99,12 @@ async fn cors_middleware(req: Request, next: Next) -> Response {
             headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin);
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+                HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS"),
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
                 HeaderValue::from_static(
-                    "Authorization, Content-Type, X-GALXAI-Internal-Secret, X-Portal-Token, X-Visitor-Token",
+                    "Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-GALXAI-Internal-Secret, X-GALXAI-Bypass, X-GALXAI-Single-Flight, X-Portal-Token, X-Cart-Token, X-Visitor-Token, X-Content-Sha256, X-Sha256, Digest",
                 ),
             );
             headers.insert(
@@ -117,10 +125,33 @@ async fn cors_middleware(req: Request, next: Next) -> Response {
     resp
 }
 
+pub(crate) fn verify_internal_secret(headers: &HeaderMap) -> bool {
+    let expected = std::env::var("GALXAI_INTERNAL_SECRET").unwrap_or_default();
+    let expected_trimmed = expected.trim();
+    if expected_trimmed.is_empty() {
+        return false;
+    }
+    let provided = headers
+        .get("x-galxai-internal-secret")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    constant_time_eq(expected_trimmed.as_bytes(), provided.trim().as_bytes())
+}
+
 pub(crate) fn extract_tenant(
     headers: &HeaderMap,
     fabric: &HeavensFabric,
 ) -> Result<String, FabricError> {
+    if verify_internal_secret(headers) {
+        if let Some(edge_tenant) = headers
+            .get("x-galxai-tenant-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.contains(['\r', '\n', ':']))
+        {
+            return Ok(edge_tenant.to_string());
+        }
+    }
     let auth = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -349,15 +380,7 @@ async fn internal_execute_handler(
     headers: HeaderMap,
     Json(payload): Json<InternalExecutePayload>,
 ) -> Response {
-    let expected = std::env::var("GALXAI_INTERNAL_SECRET").unwrap_or_default();
-    if expected.trim().is_empty() {
-        return map_error(FabricError::Unauthorized);
-    }
-    let provided = headers
-        .get("x-galxai-internal-secret")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(expected.trim().as_bytes(), provided.as_bytes()) {
+    if !verify_internal_secret(&headers) {
         return map_error(FabricError::Unauthorized);
     }
     match fabric

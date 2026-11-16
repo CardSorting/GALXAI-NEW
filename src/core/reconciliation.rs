@@ -46,7 +46,11 @@ impl HeavensFabric {
                         recovered.push(dispatched_run);
                     }
                 }
-                RunStatus::Streaming | RunStatus::Dispatched | RunStatus::Reserved => {
+                RunStatus::Streaming
+                | RunStatus::Dispatched
+                | RunStatus::Reserved
+                | RunStatus::Finalizing
+                | RunStatus::Reconciling => {
                     if let (Some(pool_id), Some(lease_id)) = (&run.pool_id, &run.lease_id) {
                         let coord = self.router.get_or_create_coordinator(tenant_id, pool_id);
                         let _ = coord.release_lease(tenant_id, lease_id);

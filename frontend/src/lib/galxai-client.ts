@@ -31,6 +31,7 @@ export interface StreamCallbacks {
   onError: (message: string) => void;
 }
 import { LocalFabricSimulator } from "./local-fabric-simulator.ts";
+import { CmsClientOps } from "./cms-client.ts";
 
 const simulator = new LocalFabricSimulator();
 
@@ -47,9 +48,17 @@ function toWireCapabilities(caps: string[]): string[] {
 
 export class GalxaiClient {
   private settings: AppSettings;
+  private readonly cms: CmsClientOps;
 
   constructor(settings: AppSettings) {
     this.settings = settings;
+    this.cms = new CmsClientOps({
+      settings: () => this.settings,
+      url: (p) => this.url(p),
+      headers: (e) => this.headers(e),
+      fetchCmsOrFallback: (p, init, fb) => this.fetchCmsOrFallback(p, init, fb),
+      simulator,
+    });
   }
 
   updateSettings(settings: AppSettings) {
@@ -599,15 +608,9 @@ export class GalxaiClient {
     return await fallback();
   }
 
-  async listCmsApps(): Promise<CmsAppRecord[]> {
-    return this.fetchCmsOrFallback("/v1/cms/apps", undefined, () =>
-      Array.from(simulator.cmsApps.values()).filter(
-        (a) => a.tenant_id === this.settings.tenantId,
-      ),
-    );
-  }
+  listCmsApps = (): Promise<CmsAppRecord[]> => this.cms.listCmsApps();
 
-  async createCmsApp(req: {
+  createCmsApp = (req: {
     app_id?: string;
     name: string;
     description: string;
@@ -615,316 +618,82 @@ export class GalxaiClient {
     pool_id?: string | null;
     files: AppFile[];
     pages: CmsPageOverlay[];
-  }): Promise<CmsAppRecord> {
-    return this.fetchCmsOrFallback(
-      "/v1/cms/apps",
-      { method: "POST", body: JSON.stringify(req) },
-      () => {
-        const now = new Date().toISOString();
-        const record: CmsAppRecord = {
-          app_id: req.app_id ?? `cms_${Math.random().toString(36).slice(2, 10)}`,
-          tenant_id: this.settings.tenantId,
-          name: req.name,
-          description: req.description,
-          model: req.model,
-          pool_id: req.pool_id ?? null,
-          files: req.files,
-          pages: req.pages,
-          micro_revision: 1,
-          published: null,
-          created_at: now,
-          updated_at: now,
-        };
-        simulator.cmsApps.set(`${record.tenant_id}:${record.app_id}`, record);
-        return record;
-      },
-    );
-  }
+  }): Promise<CmsAppRecord> => this.cms.createCmsApp(req);
 
-  async applyMicroUpdate(
+  applyMicroUpdate = (
     appId: string,
     req: { summary?: string; files?: AppFile[]; pages?: CmsPageOverlay[] },
-  ): Promise<CmsAppRecord> {
-    // Strip immutable HEAV3NS-PRESS core manifests before pushing HEAV3NS-MICRO overlays
-    const microFiles = req.files?.filter(
-      (f) => f.path !== "press.runtime.json" && f.layer !== "press-core",
-    );
-    const wirePayload = {
-      ...req,
-      ...(microFiles ? { files: microFiles } : {}),
-    };
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/micro`,
-      { method: "POST", body: JSON.stringify(wirePayload) },
-      () => {
-        const key = `${this.settings.tenantId}:${appId}`;
-        const existing = simulator.cmsApps.get(key);
-        if (!existing) throw new Error(`CMS app '${appId}' not found`);
-        const coreFiles = existing.files.filter(
-          (f) => f.path === "press.runtime.json" || f.layer === "press-core",
-        );
-        const nextFiles =
-          microFiles && microFiles.length > 0
-            ? [...coreFiles, ...microFiles]
-            : existing.files;
-        const next: CmsAppRecord = {
-          ...existing,
-          description: req.summary ?? existing.description,
-          files: nextFiles,
-          pages: req.pages && req.pages.length > 0 ? req.pages : existing.pages,
-          micro_revision: existing.micro_revision + 1,
-          updated_at: new Date().toISOString(),
-        };
-        simulator.cmsApps.set(key, next);
-        return next;
-      },
-    );
-  }
+  ): Promise<CmsAppRecord> => this.cms.applyMicroUpdate(appId, req);
 
-  async publishCmsApp(
+  publishCmsApp = (
     appId: string,
     req: {
       slug: string;
       visibility: "public" | "workspace" | "private";
       custom_domain?: string;
     },
-  ): Promise<CmsAppRecord> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/publish`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          publish_target: "heav3ns-press",
-          slug: req.slug,
-          visibility: req.visibility,
-          custom_domain: req.custom_domain ?? null,
-        }),
-      },
-      async () => simulator.simulatePublishCmsApp(this.settings.tenantId, appId, req),
-    );
-  }
+  ): Promise<CmsAppRecord> => this.cms.publishCmsApp(appId, req);
 
-  async unpublishCmsApp(appId: string): Promise<CmsAppRecord> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/publish`,
-      { method: "DELETE" },
-      () => {
-        const key = `${this.settings.tenantId}:${appId}`;
-        const existing = simulator.cmsApps.get(key);
-        if (!existing) throw new Error(`CMS app '${appId}' not found`);
-        const next: CmsAppRecord = {
-          ...existing,
-          published: null,
-          updated_at: new Date().toISOString(),
-        };
-        simulator.cmsApps.set(key, next);
-        return next;
-      },
-    );
-  }
+  unpublishCmsApp = (appId: string): Promise<CmsAppRecord> =>
+    this.cms.unpublishCmsApp(appId);
 
-  async getCmsAnalytics(appId: string): Promise<CmsSiteAnalytics> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/analytics`,
-      { method: "GET" },
-      () => ({
-        app_id: appId,
-        slug: appId,
-        total_visits: 0,
-        unique_visitors: 0,
-        bio_visits: 0,
-        total_link_clicks: 0,
-        page_views: {},
-        link_clicks: {},
-        daily_visits: [],
-        referrer_counts: {},
-        updated_at: new Date().toISOString(),
-      }),
-    );
-  }
+  getCmsAnalytics = (appId: string): Promise<CmsSiteAnalytics> =>
+    this.cms.getCmsAnalytics(appId);
 
-  async listOwnerChatThreads(appId: string): Promise<CmsChatThread[]> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads`,
-      { method: "GET" },
-      () => [],
-    );
-  }
+  listOwnerChatThreads = (appId: string): Promise<CmsChatThread[]> =>
+    this.cms.listOwnerChatThreads(appId);
 
-  async getOwnerChatThread(
+  getOwnerChatThread = (
     appId: string,
     threadId: string,
-  ): Promise<{ thread: CmsChatThread; messages: CmsChatMessage[] }> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}`,
-      { method: "GET" },
-      () => {
-        throw new Error("Chat thread unavailable in offline simulation mode");
-      },
-    );
-  }
+  ): Promise<{ thread: CmsChatThread; messages: CmsChatMessage[] }> =>
+    this.cms.getOwnerChatThread(appId, threadId);
 
-  async replyToOwnerChatThread(
+  replyToOwnerChatThread = (
     appId: string,
     threadId: string,
     body: string,
     senderName?: string,
     isInternal?: boolean,
-  ): Promise<{ thread: CmsChatThread; message: CmsChatMessage }> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/reply`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          body,
-          sender_name: senderName,
-          is_internal: isInternal ?? false,
-        }),
-      },
-      () => {
-        throw new Error("Owner chat reply unavailable in offline simulation mode");
-      },
-    );
-  }
+  ): Promise<{ thread: CmsChatThread; message: CmsChatMessage }> =>
+    this.cms.replyToOwnerChatThread(appId, threadId, body, senderName, isInternal);
 
-  async setOwnerChatThreadStatus(
+  setOwnerChatThreadStatus = (
     appId: string,
     threadId: string,
     status: "open" | "resolved",
-  ): Promise<CmsChatThread> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/status`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status }),
-      },
-      () => {
-        throw new Error("Status update unavailable offline");
-      },
-    );
-  }
+  ): Promise<CmsChatThread> => this.cms.setOwnerChatThreadStatus(appId, threadId, status);
 
-  async setOwnerChatThreadTags(
+  setOwnerChatThreadTags = (
     appId: string,
     threadId: string,
     tags: string[],
-  ): Promise<CmsChatThread> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/tags`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tags }),
-      },
-      () => {
-        throw new Error("Tag update unavailable offline");
-      },
-    );
-  }
+  ): Promise<CmsChatThread> => this.cms.setOwnerChatThreadTags(appId, threadId, tags);
 
-  async suggestOwnerChatReply(
+  suggestOwnerChatReply = (
     appId: string,
     threadId: string,
-  ): Promise<{ suggested_reply: string; referenced_pages: string[] }> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/suggest`,
-      { method: "POST" },
-      () => ({ suggested_reply: "", referenced_pages: [] }),
-    );
-  }
+  ): Promise<{ suggested_reply: string; referenced_pages: string[] }> =>
+    this.cms.suggestOwnerChatReply(appId, threadId);
 
-  async markOwnerChatThreadSeen(appId: string, threadId: string): Promise<void> {
-    await this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/seen`,
-      { method: "POST" },
-      () => undefined,
-    ).catch(() => undefined);
-  }
+  markOwnerChatThreadSeen = (appId: string, threadId: string): Promise<void> =>
+    this.cms.markOwnerChatThreadSeen(appId, threadId);
 
-  async sendOwnerTyping(
+  sendOwnerTyping = (
     appId: string,
     threadId: string,
     isTyping: boolean,
-  ): Promise<void> {
-    await this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/threads/${encodeURIComponent(threadId)}/typing`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ is_typing: isTyping }),
-      },
-      () => undefined,
-    ).catch(() => undefined);
-  }
+  ): Promise<void> => this.cms.sendOwnerTyping(appId, threadId, isTyping);
 
-  async setOwnerChatPresence(appId: string, online: boolean): Promise<void> {
-    await this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}/chat/presence`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ online }),
-      },
-      () => undefined,
-    ).catch(() => undefined);
-  }
+  setOwnerChatPresence = (appId: string, online: boolean): Promise<void> =>
+    this.cms.setOwnerChatPresence(appId, online);
 
-  subscribeOwnerChatEvents(
+  subscribeOwnerChatEvents = (
     appId: string,
     onEvent: (eventName: string, data: unknown) => void,
-  ): () => void {
-    const controller = new AbortController();
-    const url = this.url(`/v1/cms/apps/${encodeURIComponent(appId)}/chat/events`);
-    void (async () => {
-      try {
-        const res = await fetch(url, {
-          headers: this.headers(),
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) return;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split(/\n\n/);
-          buffer = frames.pop() ?? "";
-          for (const frame of frames) {
-            let evName = "message";
-            const dataLines: string[] = [];
-            for (const line of frame.split("\n")) {
-              if (line.startsWith("event:")) evName = line.slice(6).trim();
-              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-            }
-            if (dataLines.length > 0) {
-              try {
-                onEvent(evName, JSON.parse(dataLines.join("\n")));
-              } catch {
-                // ignore keepalive / non-JSON frame
-              }
-            }
-          }
-        }
-      } catch {
-        // Ignore abort / offline disconnect
-      }
-    })();
-    return () => controller.abort();
-  }
+  ): (() => void) => this.cms.subscribeOwnerChatEvents(appId, onEvent);
 
-  async deleteCmsApp(appId: string): Promise<void> {
-    return this.fetchCmsOrFallback(
-      `/v1/cms/apps/${encodeURIComponent(appId)}`,
-      { method: "DELETE" },
-      () => {
-        simulator.cmsApps.delete(`${this.settings.tenantId}:${appId}`);
-      },
-    );
-  }
+  deleteCmsApp = (appId: string): Promise<void> => this.cms.deleteCmsApp(appId);
 }
 
 export function parseSseFrames(raw: string): RunEvent[] {

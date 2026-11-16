@@ -2,8 +2,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -42,36 +42,36 @@ pub(crate) struct PersistedCredential {
 }
 
 #[derive(Debug, Serialize)]
-struct PersistedLedgerSnapshot<'a> {
-    tenant_tokens: &'a HashMap<String, String>,
-    shards: &'a HashMap<String, Shard>,
-    shard_credentials: HashMap<String, PersistedCredential>,
-    pools: &'a HashMap<String, WorkloadPool>,
-    runs: &'a HashMap<String, ExecutionRun>,
-    outbox: &'a Vec<OutboxDispatchEntry>,
-    attributions: &'a Vec<AttributionRecord>,
-    tier_assignments: &'a HashMap<String, AccountTierQuota>,
-    tenant_daily_usage: &'a HashMap<(String, String), (u64, u64)>,
-    shard_quotas: &'a HashMap<(String, String), ShardQuotaState>,
+pub(crate) struct PersistedLedgerSnapshot<'a> {
+    pub(crate) tenant_tokens: &'a HashMap<String, String>,
+    pub(crate) shards: &'a HashMap<String, Shard>,
+    pub(crate) shard_credentials: HashMap<String, PersistedCredential>,
+    pub(crate) pools: &'a HashMap<String, WorkloadPool>,
+    pub(crate) runs: &'a HashMap<String, ExecutionRun>,
+    pub(crate) outbox: &'a Vec<OutboxDispatchEntry>,
+    pub(crate) attributions: &'a Vec<AttributionRecord>,
+    pub(crate) tier_assignments: &'a HashMap<String, AccountTierQuota>,
+    pub(crate) tenant_daily_usage: &'a HashMap<(String, String), (u64, u64)>,
+    pub(crate) shard_quotas: &'a HashMap<(String, String), ShardQuotaState>,
 }
 
 #[derive(Debug, Deserialize)]
-struct LoadedLedgerSnapshot {
-    tenant_tokens: HashMap<String, String>,
+pub(crate) struct LoadedLedgerSnapshot {
+    pub(crate) tenant_tokens: HashMap<String, String>,
     #[serde(default)]
-    shards: HashMap<String, Shard>,
+    pub(crate) shards: HashMap<String, Shard>,
     #[serde(default)]
-    shard_credentials: HashMap<String, PersistedCredential>,
-    pools: HashMap<String, WorkloadPool>,
-    runs: HashMap<String, ExecutionRun>,
-    outbox: Vec<OutboxDispatchEntry>,
-    attributions: Vec<AttributionRecord>,
+    pub(crate) shard_credentials: HashMap<String, PersistedCredential>,
+    pub(crate) pools: HashMap<String, WorkloadPool>,
+    pub(crate) runs: HashMap<String, ExecutionRun>,
+    pub(crate) outbox: Vec<OutboxDispatchEntry>,
+    pub(crate) attributions: Vec<AttributionRecord>,
     #[serde(default)]
-    tier_assignments: HashMap<String, AccountTierQuota>,
+    pub(crate) tier_assignments: HashMap<String, AccountTierQuota>,
     #[serde(default)]
-    tenant_daily_usage: HashMap<(String, String), (u64, u64)>,
+    pub(crate) tenant_daily_usage: HashMap<(String, String), (u64, u64)>,
     #[serde(default)]
-    shard_quotas: HashMap<(String, String), ShardQuotaState>,
+    pub(crate) shard_quotas: HashMap<(String, String), ShardQuotaState>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -130,6 +130,9 @@ pub(crate) enum LedgerWalEntry {
         runs_delta: u64,
         tokens_delta: u64,
     },
+    InvalidateIdempotentRun {
+        run_id: String,
+    },
 }
 
 const WAL_COMPACTION_THRESHOLD: usize = 250;
@@ -140,11 +143,11 @@ const WAL_COMPACTION_THRESHOLD: usize = 250;
 #[derive(Debug, Clone, Default)]
 pub struct D1Ledger {
     pub(crate) state: SharedState<LedgerState>,
-    snapshot_path: Option<PathBuf>,
-    wal_path: Option<PathBuf>,
-    wal_count: Arc<AtomicUsize>,
+    pub(crate) snapshot_path: Option<PathBuf>,
+    pub(crate) wal_path: Option<PathBuf>,
+    pub(crate) wal_count: Arc<AtomicUsize>,
     pub(crate) cf_d1: Option<Arc<CloudflareD1Client>>,
-    cf_write_tx: Arc<
+    pub(crate) cf_write_tx: Arc<
         std::sync::Mutex<
             Option<tokio::sync::mpsc::UnboundedSender<Vec<(String, Vec<serde_json::Value>)>>>,
         >,
@@ -172,95 +175,7 @@ impl D1Ledger {
         self.cf_d1.is_some()
     }
 
-    fn load_state_from_disk(
-        snapshot_path: &PathBuf,
-        wal_path: &PathBuf,
-    ) -> Result<(LedgerState, usize), FabricError> {
-        let mut loaded = if snapshot_path.exists() {
-            let raw = fs::read(snapshot_path)
-                .map_err(|e| FabricError::BadRequest(format!("failed to read D1 snapshot: {e}")))?;
-            let snap = serde_json::from_slice::<LoadedLedgerSnapshot>(&raw).map_err(|e| {
-                FabricError::BadRequest(format!("failed to parse D1 snapshot: {e}"))
-            })?;
-            let mut shards = snap.shards;
-            for (shard_id, cred) in snap.shard_credentials {
-                if let Some(shard) = shards.get_mut(&shard_id) {
-                    shard.credential.revision = cred.revision;
-                    shard.credential.nonce_hex = cred.nonce_hex;
-                    shard.credential.ciphertext_hex = cred.ciphertext_hex;
-                }
-            }
-            LedgerState {
-                tenant_tokens: snap.tenant_tokens,
-                shards,
-                pools: snap.pools,
-                runs: snap.runs,
-                idempotency_index: HashMap::new(),
-                outbox: snap.outbox,
-                attributions: snap.attributions,
-                tier_assignments: snap.tier_assignments,
-                tenant_daily_usage: snap.tenant_daily_usage,
-                shard_quotas: snap.shard_quotas,
-            }
-        } else {
-            LedgerState::default()
-        };
-
-        let mut replayed_wal = 0usize;
-        if wal_path.exists() {
-            if let Ok(file) = fs::File::open(wal_path) {
-                for line in BufReader::new(file).lines().map_while(Result::ok) {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if let Ok(entry) = serde_json::from_str::<LedgerWalEntry>(trimmed) {
-                        Self::apply_wal_entry(&mut loaded, entry);
-                        replayed_wal += 1;
-                    }
-                }
-            }
-        }
-
-        for run in loaded.runs.values() {
-            if let Some(ref key) = run.idempotency_key {
-                loaded
-                    .idempotency_index
-                    .insert((run.tenant_id.clone(), key.clone()), run.run_id.clone());
-            }
-        }
-        Ok((loaded, replayed_wal))
-    }
-
-    pub fn open(data_dir: impl Into<PathBuf>) -> Result<Self, FabricError> {
-        let dir = data_dir.into();
-        fs::create_dir_all(&dir)
-            .map_err(|e| FabricError::BadRequest(format!("failed to create D1 directory: {e}")))?;
-        let snapshot_path = dir.join("d1_ledger.json");
-        let wal_path = dir.join("d1_wal.jsonl");
-        let (loaded, replayed_wal) = Self::load_state_from_disk(&snapshot_path, &wal_path)?;
-
-        Ok(Self {
-            state: SharedState::new(loaded),
-            snapshot_path: Some(snapshot_path),
-            wal_path: Some(wal_path),
-            wal_count: Arc::new(AtomicUsize::new(replayed_wal)),
-            cf_d1: None,
-            cf_write_tx: Arc::new(std::sync::Mutex::new(None)),
-        })
-    }
-
-    /// Reloads snapshot + WAL from disk when sharing a data directory across processes.
-    pub fn sync_from_disk(&self) {
-        if let (Some(ref snap), Some(ref wal)) = (&self.snapshot_path, &self.wal_path) {
-            if let Ok((loaded, replayed_wal)) = Self::load_state_from_disk(snap, wal) {
-                *self.state.write() = loaded;
-                self.wal_count.store(replayed_wal, Ordering::Relaxed);
-            }
-        }
-    }
-
-    fn apply_wal_entry(state: &mut LedgerState, entry: LedgerWalEntry) {
+    pub(crate) fn apply_wal_entry(state: &mut LedgerState, entry: LedgerWalEntry) {
         match entry {
             LedgerWalEntry::RegisterTenantToken { tenant_id, token } => {
                 state.tenant_tokens.insert(token, tenant_id);
@@ -381,6 +296,15 @@ impl D1Ledger {
                     sq.tokens_used = sq.tokens_used.saturating_add(tokens_delta);
                 }
             }
+            LedgerWalEntry::InvalidateIdempotentRun { run_id } => {
+                if let Some(run) = state.runs.get_mut(&run_id) {
+                    if let Some(key) = run.idempotency_key.take() {
+                        state
+                            .idempotency_index
+                            .remove(&(run.tenant_id.clone(), key));
+                    }
+                }
+            }
         }
     }
 
@@ -431,111 +355,6 @@ impl D1Ledger {
         if let Some(ref tx) = *guard {
             let _ = tx.send(stmts);
         }
-    }
-
-    pub fn compact(&self) {
-        let guard = self.state.write();
-        self.compact_locked(&guard);
-    }
-
-    fn compact_locked(&self, state: &LedgerState) {
-        let Some(ref path) = self.snapshot_path else {
-            return;
-        };
-        let shard_credentials = state
-            .shards
-            .iter()
-            .map(|(id, s)| {
-                (
-                    id.clone(),
-                    PersistedCredential {
-                        revision: s.credential.revision,
-                        nonce_hex: s.credential.nonce_hex.clone(),
-                        ciphertext_hex: s.credential.ciphertext_hex.clone(),
-                    },
-                )
-            })
-            .collect();
-        let snap = PersistedLedgerSnapshot {
-            tenant_tokens: &state.tenant_tokens,
-            shards: &state.shards,
-            shard_credentials,
-            pools: &state.pools,
-            runs: &state.runs,
-            outbox: &state.outbox,
-            attributions: &state.attributions,
-            tier_assignments: &state.tier_assignments,
-            tenant_daily_usage: &state.tenant_daily_usage,
-            shard_quotas: &state.shard_quotas,
-        };
-        let Ok(bytes) = serde_json::to_vec_pretty(&snap) else {
-            return;
-        };
-        let tmp_path =
-            path.with_file_name(format!("d1_ledger.json.tmp.{}", Uuid::new_v4().simple()));
-        if fs::write(&tmp_path, bytes).is_ok() && fs::rename(&tmp_path, path).is_ok() {
-            if let Some(ref wal_path) = self.wal_path {
-                if let Err(err) = fs::write(wal_path, b"") {
-                    eprintln!("WARN: D1 WAL truncation failed during compaction: {err}");
-                    return;
-                }
-            }
-            self.wal_count.store(0, Ordering::Relaxed);
-        } else {
-            let _ = fs::remove_file(&tmp_path);
-        }
-    }
-
-    /// Crash recovery on startup:
-    /// - Runs interrupted mid-flight (`Streaming` / `Finalizing`) move to `Unknown` (never blindly retried).
-    /// - Unclaimed `Reserved` / `Dispatched` runs are returned as `(tenant_id, run_id)` to be re-queued.
-    pub fn recover_inflight_runs(&self) -> Vec<(String, String)> {
-        let mut guard = self.state.write();
-        let mut to_requeue = Vec::new();
-        let mut dirty = false;
-
-        let mut stale_leases: Vec<String> = Vec::new();
-        let run_ids: Vec<String> = guard.runs.keys().cloned().collect();
-        for run_id in run_ids {
-            if let Some(run) = guard.runs.get_mut(&run_id) {
-                if matches!(run.status, RunStatus::Streaming | RunStatus::Finalizing) {
-                    run.status = RunStatus::Unknown;
-                    run.error_message = Some(
-                        "worker restarted while run was in-flight (awaiting reconciliation)"
-                            .to_string(),
-                    );
-                    if let Some(ref lid) = run.lease_id {
-                        stale_leases.push(lid.clone());
-                    }
-                    dirty = true;
-                } else if run.attempt_id.is_none()
-                    && matches!(run.status, RunStatus::Reserved | RunStatus::Dispatched)
-                {
-                    run.status = RunStatus::Dispatched;
-                    to_requeue.push((run.tenant_id.clone(), run.run_id.clone()));
-                    dirty = true;
-                } else if run.status.is_terminal() || run.status == RunStatus::Unknown {
-                    if let Some(ref lid) = run.lease_id {
-                        stale_leases.push(lid.clone());
-                    }
-                }
-            }
-        }
-
-        if !stale_leases.is_empty() {
-            for shard in guard.shards.values_mut() {
-                for lid in &stale_leases {
-                    if shard.active_leases.remove(lid) {
-                        dirty = true;
-                    }
-                }
-            }
-        }
-
-        if dirty {
-            self.compact_locked(&guard);
-        }
-        to_requeue
     }
 
     pub fn register_tenant_token(&self, tenant_id: &str, token: &str) {

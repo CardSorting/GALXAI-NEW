@@ -47,13 +47,13 @@ This map describes the repository as organized today. The authoritative path-to-
 - `src/core/simulation/`: workloads, schedulers, fault injection, comparative studies, reporting, economics, and saturation/capacity studies.
 - `src/core/{stream_queue,sync_runner,reconciliation,async_runner}.rs`: `StreamHubDO`, `DispatchQueue`, `CmsChatSignal`, sync/async worker runners, and stall/timeout reconciliation.
 - `src/execution.rs` and `src/federation.rs`: durable run submission/orchestration, transactional outbox flushing, and cross-pool atomic shard lease federation.
-- `src/infrastructure/`: `cas_store` (`O(N)` CAS GC & integrity read-through), `cms_analytics` (Link-in-Bio/channel analytics), `cms_chat` (R2-backed live chat threads, capability isolation & presence), `cms_ops*` (Auth/RBAC, Catalog, Commerce, Settlement/Payments/Webhooks, Fulfillment, Product Admin/Discovery/Imports/Projections/Relations & Service), `cf_coordination`, `r2_coherence`, `press_bridge*` (`ICmsBridge`), `cloudflare`, `distributed` (bounded RESP2), and `sse_dialects`/`sse_stream`.
+- `src/infrastructure/`: `cas_store` (`O(N)` CAS GC & on-disk manifest read-through), `cms_analytics` (Link-in-Bio/channel analytics), `cms_chat` (R2-backed live chat threads, capability isolation & presence), `cms_ops*` (Auth/RBAC, Catalog, Commerce, Settlement/Payments/Webhooks, Fulfillment, Product Admin/Discovery/Imports/Projections/Relations & Service), `cf_coordination`, `r2_coherence` (4-worker sync CF bridge & atomic R2 leases), `press_bridge*` (`ICmsBridge`), `cloudflare`, `endpoint_safety` (SSRF & DNS IP validation), `ledger_ops`, `ledger_quota`, `ledger_snapshot`, `distributed` (bounded RESP2), and `sse_dialects`/`sse_stream`.
 - `cloudflare/src/`: `worker.ts`, `worker_auth.ts` (D1/KV principal auth, active tenant/account filtering, public CMS storefront exemptions), `durable_objects.ts`, and `shared.ts`.
 
 ### Plumbing & UI HTTP
 
 - `src/plumbing/`: `crypto`, `html`, `prng`, `qr` (ISO/IEC 18004 V1–V14 ECC-M SVG encoder), `sync`, and `joy_zoning`.
-- `src/ui/`: `cas_api`, `cms_api`, `cms_chat_api`, `cms_ops_api`, `cms_ops_c17_api`, `cms_ops_c18_api`, `cms_portal_renderer`, `cms_renderer`, `cms_renderer_sections`, `cms_messenger_renderer`, `cms_bio_renderer`, `cms_host`, `cms_nav`, and `cms_feeds`.
+- `src/ui/`: `cas_api`, `cms_api`, `cms_chat_api`, `cms_ops_api`, `cms_ops_c17_api`, `cms_ops_c18_api`, `cms_portal_cart`, `cms_portal_renderer`, `cms_renderer`, `cms_renderer_sections`, `cms_messenger_renderer`, `cms_bio_renderer`, `cms_host`, `cms_nav`, and `cms_feeds`.
 
 ### Documentation collections
 

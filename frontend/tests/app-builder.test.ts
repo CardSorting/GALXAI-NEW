@@ -670,3 +670,26 @@ test("Every generated CMS bundle embeds separated Customer Auth & Staff Admin RB
     assert.ok(appTsx.content.includes("ops_admin"));
   }
 });
+
+test("Cart portal supports guest browsing, quantity PATCH, variant DELETE, promo errors, and bound preview slug", () => {
+  const bundle = generateAppFromPrompt("Create a storefront for clothing", "build");
+  const appTsx = bundle.files.find((f) => f.path === "src/App.tsx");
+  assert.ok(appTsx);
+  assert.ok(appTsx.content.includes("Storefront Catalog"));
+  assert.ok(appTsx.content.includes("updatePortalCartQty"));
+  assert.ok(appTsx.content.includes("removeFromPortalCart"));
+  assert.ok(appTsx.content.includes("Unrecognized promo code in preview mode"));
+  assert.ok(appTsx.content.includes("guest_email:"));
+  assert.ok(appTsx.content.includes('window.location.protocol !== "http:"'));
+
+  const boundHtml = buildPreviewHtml(bundle.files, "app_bound_shop", false, "en", "beta-shop");
+  assert.ok(boundHtml.includes('data-galxai-site-slug="beta-shop"'));
+  assert.ok(boundHtml.includes('el.addEventListener("input", v)'));
+  assert.ok(boundHtml.includes("__focusPlaceholder"));
+  assert.ok(boundHtml.includes('vnode.tag === "select"'));
+  assert.ok(boundHtml.includes("blocked-tag:"));
+  assert.ok(boundHtml.includes('k === "dangerouslySetInnerHTML"'));
+  assert.ok(boundHtml.includes("var __footerGroups = Object.create(null);"));
+  assert.ok(boundHtml.includes("__errDiv.textContent = 'Preview Error:"));
+  assert.ok(!boundHtml.includes("document.body.innerHTML = '<div style=\"padding:24px"));
+});

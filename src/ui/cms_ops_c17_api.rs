@@ -5,24 +5,23 @@
 
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
 use chrono::Utc;
+use serde::Deserialize;
 
 use crate::api::map_error;
 use crate::domain::cms::{
     AddCartItemRequest, CheckoutCartRequest, CreatePromotionRequest, PaymentWebhookRequest,
     RecordShipmentEventRequest, ResolveExceptionRequest, TransferInventoryRequest,
-    ValidatePromoRequest,
+    UpdateCartItemRequest, ValidatePromoRequest,
 };
 use crate::execution::HeavensFabric;
-use crate::plumbing::crypto::{
-    constant_time_eq, verify_adyen_webhook_hmac, verify_stripe_webhook_signature,
-};
+use crate::plumbing::crypto::{verify_adyen_webhook_hmac, verify_stripe_webhook_signature};
 use crate::ui::cms_ops_api::{
     extract_portal_token, ops_json, resolve_site_and_token, resolve_site_record,
 };
@@ -36,7 +35,9 @@ pub fn cms_ops_c17_router() -> Router<HeavensFabric> {
         )
         .route(
             "/v1/cms/sites/:slug/ops/cart/items/:product_id",
-            delete(remove_cart_item_handler),
+            delete(remove_cart_item_handler)
+                .put(update_cart_item_handler)
+                .patch(update_cart_item_handler),
         )
         .route(
             "/v1/cms/sites/:slug/ops/cart/checkout",
@@ -128,9 +129,42 @@ async fn add_cart_item_handler(
     .await
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct RemoveCartItemQuery {
+    #[serde(default)]
+    variant_id: Option<String>,
+}
+
+async fn update_cart_item_handler(
+    State(fabric): State<HeavensFabric>,
+    Path((slug, product_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateCartItemRequest>,
+) -> Response {
+    let (site_key, app) = match resolve_site_record(&fabric, &headers, &slug) {
+        Ok(v) => v,
+        Err(e) => return map_error(e),
+    };
+    let tok = extract_portal_token(&headers).ok();
+    let gtok = guest_cart_token(&headers);
+    ops_json(StatusCode::OK, move || {
+        fabric.cms_ops.set_cart_item_quantity(
+            &site_key,
+            &app.app_id,
+            tok.as_deref(),
+            gtok.as_deref(),
+            &product_id,
+            req.variant_id.as_deref(),
+            req.quantity,
+        )
+    })
+    .await
+}
+
 async fn remove_cart_item_handler(
     State(fabric): State<HeavensFabric>,
     Path((slug, product_id)): Path<(String, String)>,
+    Query(query): Query<RemoveCartItemQuery>,
     headers: HeaderMap,
 ) -> Response {
     let (site_key, app) = match resolve_site_record(&fabric, &headers, &slug) {
@@ -146,6 +180,7 @@ async fn remove_cart_item_handler(
             tok.as_deref(),
             gtok.as_deref(),
             &product_id,
+            query.variant_id.as_deref(),
         )
     })
     .await
@@ -357,25 +392,11 @@ async fn internal_expire_all_reservations_handler(
     State(fabric): State<HeavensFabric>,
     headers: HeaderMap,
 ) -> Response {
-    let expected = std::env::var("GALXAI_INTERNAL_SECRET").unwrap_or_default();
-    if expected.trim().is_empty() {
+    if !crate::api::verify_internal_secret(&headers) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
-                "error": { "code": "unauthorized", "message": "GALXAI_INTERNAL_SECRET not configured" }
-            })),
-        )
-            .into_response();
-    }
-    let provided = headers
-        .get("x-galxai-internal-secret")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !constant_time_eq(provided.as_bytes(), expected.trim().as_bytes()) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "error": { "code": "unauthorized", "message": "invalid internal secret" }
+                "error": { "code": "unauthorized", "message": "unauthorized internal request" }
             })),
         )
             .into_response();

@@ -511,12 +511,13 @@ pub fn render_bio_vcard(app: &CmsAppRecord, slug: &str, origin: &str) -> String 
             .chars()
             .filter(char::is_ascii_alphanumeric)
             .collect();
+        let safe_link_escaped = escape_vcard_value(&clean_url);
         if let Some(mail) = clean_url.strip_prefix("mailto:") {
             lines.push(format!("EMAIL:{}", escape_vcard_value(mail)));
         } else if clean_type.is_empty() {
-            lines.push(format!("URL:{clean_url}"));
+            lines.push(format!("URL:{safe_link_escaped}"));
         } else {
-            lines.push(format!("URL;TYPE={clean_type}:{clean_url}"));
+            lines.push(format!("URL;TYPE={clean_type}:{safe_link_escaped}"));
         }
     }
     lines.push("END:VCARD".to_string());

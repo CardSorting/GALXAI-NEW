@@ -95,10 +95,11 @@ impl R2ObjectStore {
         false
     }
 
-    /// Collects all lowercase CAS hashes referenced by any tenant run manifest in a single O(N) pass.
+    /// Collects all lowercase CAS hashes referenced by any tenant run manifest in RAM or on disk.
     fn collect_referenced_cas_hashes(
         objects: &std::collections::HashMap<String, Vec<u8>>,
         tenant_id: &str,
+        root_dir: Option<&std::path::Path>,
     ) -> HashSet<String> {
         let prefix = format!("tenants/{tenant_id}/runs/");
         let mut referenced = HashSet::new();
@@ -110,30 +111,32 @@ impl R2ObjectStore {
                 }
             }
         }
+        if let Some(root) = root_dir {
+            if let Some(runs_dir) = Self::safe_object_path(root, &prefix) {
+                if let Ok(entries) = std::fs::read_dir(runs_dir) {
+                    for entry in entries.flatten() {
+                        let mpath = entry.path().join("manifest.json");
+                        if let Ok(bytes) = std::fs::read(mpath) {
+                            if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(&bytes) {
+                                referenced
+                                    .insert(manifest.input_checksum_sha256.to_ascii_lowercase());
+                                referenced
+                                    .insert(manifest.result_checksum_sha256.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         referenced
     }
 
     /// Checks if a CAS blob is actively referenced by any run manifest belonging to the tenant.
     pub fn is_cas_blob_referenced(&self, tenant_id: &str, hash_hex: &str) -> bool {
         let hash_lower = hash_hex.to_ascii_lowercase();
-        let prefix = format!("tenants/{tenant_id}/runs/");
         let guard = self.objects.read();
-        for (k, v) in guard.iter() {
-            if k.starts_with(&prefix) && k.ends_with("/manifest.json") {
-                if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(v) {
-                    if manifest
-                        .input_checksum_sha256
-                        .eq_ignore_ascii_case(&hash_lower)
-                        || manifest
-                            .result_checksum_sha256
-                            .eq_ignore_ascii_case(&hash_lower)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        Self::collect_referenced_cas_hashes(&guard, tenant_id, self.root_dir.as_deref())
+            .contains(&hash_lower)
     }
 
     /// Safely delete a CAS blob from the tenant namespace.
@@ -148,23 +151,12 @@ impl R2ObjectStore {
         let key = Self::cas_key(tenant_id, &hash_lower);
         let removed = {
             let mut guard = self.objects.write();
-            let prefix = format!("tenants/{tenant_id}/runs/");
-            for (k, v) in guard.iter() {
-                if k.starts_with(&prefix) && k.ends_with("/manifest.json") {
-                    if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(v) {
-                        if manifest
-                            .input_checksum_sha256
-                            .eq_ignore_ascii_case(&hash_lower)
-                            || manifest
-                                .result_checksum_sha256
-                                .eq_ignore_ascii_case(&hash_lower)
-                        {
-                            return Err(FabricError::BadRequest(format!(
-                                "cannot delete CAS blob '{hash_hex}': actively referenced by tenant run manifest"
-                            )));
-                        }
-                    }
-                }
+            if Self::collect_referenced_cas_hashes(&guard, tenant_id, self.root_dir.as_deref())
+                .contains(&hash_lower)
+            {
+                return Err(FabricError::BadRequest(format!(
+                    "cannot delete CAS blob '{hash_hex}': actively referenced by tenant run manifest"
+                )));
             }
             guard.remove(&key).is_some()
         };
@@ -183,7 +175,8 @@ impl R2ObjectStore {
         let mut deleted_hashes = Vec::new();
         {
             let mut guard = self.objects.write();
-            let referenced = Self::collect_referenced_cas_hashes(&guard, tenant_id);
+            let referenced =
+                Self::collect_referenced_cas_hashes(&guard, tenant_id, self.root_dir.as_deref());
             let candidates: Vec<(String, String)> = guard
                 .keys()
                 .filter_map(|k| {

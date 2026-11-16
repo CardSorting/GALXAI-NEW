@@ -190,6 +190,13 @@ impl CmsOpsStore {
                 .checked_add(item.quantity)
                 .ok_or_else(|| FabricError::BadRequest("order quantity overflows".to_string()))?;
         }
+        let mut product_qty_totals: BTreeMap<String, i64> = BTreeMap::new();
+        for ((product_id, _), (quantity, _)) in &coalesced {
+            let entry = product_qty_totals.entry(product_id.clone()).or_insert(0);
+            *entry = entry
+                .checked_add(*quantity)
+                .ok_or_else(|| FabricError::BadRequest("order quantity overflows".to_string()))?;
+        }
 
         let mut lines = Vec::with_capacity(coalesced.len());
         for ((product_id, variant_id), (quantity, selections)) in &coalesced {
@@ -277,12 +284,16 @@ impl CmsOpsStore {
                 .iter()
                 .find(|l| l.product_id == *product_id && l.warehouse_id == wh_id)
                 .ok_or_else(|| FabricError::NotFound("inventory record missing".to_string()))?;
-            if lvl.available() < *quantity {
+            let product_requested = product_qty_totals
+                .get(product_id)
+                .copied()
+                .unwrap_or(*quantity);
+            if lvl.available() < product_requested {
                 return Err(FabricError::Conflict(format!(
                     "insufficient stock for {} (available {}, requested {})",
                     line_sku,
                     lvl.available(),
-                    quantity
+                    product_requested
                 )));
             }
             let line_total_cents = unit_price
@@ -626,6 +637,7 @@ impl CmsOpsStore {
         state.orders[idx].updated_at = now;
         if req.status == OrderStatus::Cancelled {
             Self::release_order_reservations(&mut state, order_id, &actor.user_id, now);
+            Self::release_order_promo(&mut state, idx);
             let remaining = state
                 .payments
                 .iter()
@@ -662,6 +674,22 @@ impl CmsOpsStore {
         );
         self.save_state(slug, state)?;
         Ok(updated)
+    }
+
+    pub(crate) fn release_order_promo(state: &mut OpsSiteState, order_idx: usize) {
+        if let Some(code) = state
+            .orders
+            .get_mut(order_idx)
+            .and_then(|o| o.promo_code.take())
+        {
+            if let Some(promo) = state
+                .promotions
+                .iter_mut()
+                .find(|p| p.code.eq_ignore_ascii_case(&code))
+            {
+                promo.used_count = promo.used_count.saturating_sub(1);
+            }
+        }
     }
 
     pub(crate) fn release_order_reservations(

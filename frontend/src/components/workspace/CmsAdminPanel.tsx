@@ -97,6 +97,14 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
     [storageKey],
   );
 
+  const siteFetch = useCallback(
+    <T,>(
+      path: string,
+      opts: { method?: string; portalToken?: string; body?: unknown } = {},
+    ) => portalFetch<T>(baseUrl, siteRef, path, { tenantBearer, ...opts }),
+    [baseUrl, siteRef, tenantBearer],
+  );
+
   const loadSnapshot = useCallback(
     async (tok: string) => {
       if (!tok || !siteRef) return;
@@ -104,8 +112,8 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
       setError(null);
       try {
         const [me, snap] = await Promise.all([
-          portalFetch<AuthSessionResponse>(baseUrl, siteRef, "/auth/me", { portalToken: tok }),
-          portalFetch<OpsWorkspaceSnapshot>(baseUrl, siteRef, "/ops/overview", { portalToken: tok }),
+          siteFetch<AuthSessionResponse>("/auth/me", { portalToken: tok }),
+          siteFetch<OpsWorkspaceSnapshot>("/ops/overview", { portalToken: tok }),
         ]);
         setSession(me);
         setSnapshot(snap);
@@ -118,7 +126,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
         setBusy(false);
       }
     },
-    [baseUrl, persistToken, siteRef],
+    [persistToken, siteFetch, siteRef],
   );
 
   const handleOwnerSso = useCallback(async () => {
@@ -126,9 +134,8 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
     setBusy(true);
     setError(null);
     try {
-      const auth = await portalFetch<AuthSessionResponse>(baseUrl, siteRef, "/auth/owner-sso", {
+      const auth = await siteFetch<AuthSessionResponse>("/auth/owner-sso", {
         method: "POST",
-        tenantBearer,
       });
       persistToken(auth.token);
       setSession(auth);
@@ -138,7 +145,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
     } finally {
       setBusy(false);
     }
-  }, [baseUrl, loadSnapshot, persistToken, siteRef, tenantBearer]);
+  }, [loadSnapshot, persistToken, siteFetch, siteRef]);
 
   useEffect(() => {
     if (appMissing) {
@@ -153,7 +160,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
   }, [siteRef, appMissing]);
 
   const handleLogin = async (email: string, password: string, required_portal: "admin" | "customer") => {
-    const auth = await portalFetch<AuthSessionResponse>(baseUrl, siteRef, "/auth/login", {
+    const auth = await siteFetch<AuthSessionResponse>("/auth/login", {
       method: "POST",
       body: { email, password, required_portal },
     });
@@ -163,7 +170,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
   };
 
   const handleRegisterCustomer = async (display_name: string, email: string, password: string) => {
-    const auth = await portalFetch<AuthSessionResponse>(baseUrl, siteRef, "/auth/register", {
+    const auth = await siteFetch<AuthSessionResponse>("/auth/register", {
       method: "POST",
       body: { display_name, email, password },
     });
@@ -174,7 +181,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
 
   const handleLogout = async () => {
     if (token) {
-      await portalFetch(baseUrl, siteRef, "/auth/logout", { method: "POST", portalToken: token }).catch(
+      await siteFetch("/auth/logout", { method: "POST", portalToken: token }).catch(
         () => {},
       );
     }
@@ -468,7 +475,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                     e.preventDefault();
                     setPwdMsg(null);
                     setError(null);
-                    void portalFetch(baseUrl, siteRef, "/auth/password", {
+                    void siteFetch("/auth/password", {
                       method: "POST",
                       portalToken: token,
                       body: { current_password: curPassword, new_password: nextPassword },
@@ -540,7 +547,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onCreateCustomer={async (payload) => {
-                  await portalFetch(baseUrl, siteRef, "/ops/customers", {
+                  await siteFetch("/ops/customers", {
                     method: "POST",
                     portalToken: token,
                     body: payload,
@@ -548,7 +555,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onCreateSupplier={async (payload) => {
-                  await portalFetch(baseUrl, siteRef, "/ops/suppliers", {
+                  await siteFetch("/ops/suppliers", {
                     method: "POST",
                     portalToken: token,
                     body: payload,
@@ -556,12 +563,12 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onInspectCustomer={(customerId) =>
-                  portalFetch<CustomerDetailResponse>(baseUrl, siteRef, `/ops/customers/${customerId}`, {
+                  siteFetch<CustomerDetailResponse>(`/ops/customers/${customerId}`, {
                     portalToken: token,
                   })
                 }
                 onCreateProduct={async (payload) => {
-                  await portalFetch(baseUrl, siteRef, "/ops/products", {
+                  await siteFetch("/ops/products", {
                     method: "POST",
                     portalToken: token,
                     body: payload,
@@ -569,7 +576,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onAdjustInventory={async (product_id, delta, reason) => {
-                  await portalFetch(baseUrl, siteRef, "/ops/inventory/adjust", {
+                  await siteFetch("/ops/inventory/adjust", {
                     method: "POST",
                     portalToken: token,
                     body: { product_id, delta, reason },
@@ -577,7 +584,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onPlaceOrder={async (customer_id, product_id, quantity) => {
-                  await portalFetch(baseUrl, siteRef, "/ops/orders", {
+                  await siteFetch("/ops/orders", {
                     method: "POST",
                     portalToken: token,
                     body: { customer_id, items: [{ product_id, quantity }] },
@@ -606,7 +613,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                 }
                 onOpenProductIntegrity={(productId) => setInspectProductId(productId)}
                 onFulfillOrder={async (orderId, carrier, tracking_number) => {
-                  await portalFetch(baseUrl, siteRef, `/ops/orders/${orderId}/fulfill`, {
+                  await siteFetch(`/ops/orders/${orderId}/fulfill`, {
                     method: "POST",
                     portalToken: token,
                     body: { carrier, tracking_number },
@@ -614,7 +621,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onCancelOrder={async (orderId) => {
-                  await portalFetch(baseUrl, siteRef, `/ops/orders/${orderId}/status`, {
+                  await siteFetch(`/ops/orders/${orderId}/status`, {
                     method: "POST",
                     portalToken: token,
                     body: { status: "cancelled" },
@@ -622,7 +629,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onRefundOrder={async (orderId, amount_cents, reason) => {
-                  await portalFetch(baseUrl, siteRef, `/ops/orders/${orderId}/refund`, {
+                  await siteFetch(`/ops/orders/${orderId}/refund`, {
                     method: "POST",
                     portalToken: token,
                     body: { amount_cents, reason },
@@ -649,7 +656,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onCreateTask={async (payload) => {
-                  await portalFetch(baseUrl, siteRef, "/ops/tasks", {
+                  await siteFetch("/ops/tasks", {
                     method: "POST",
                     portalToken: token,
                     body: payload,
@@ -657,7 +664,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onResolveTask={async (taskId, status) => {
-                  await portalFetch(baseUrl, siteRef, `/ops/tasks/${taskId}/resolve`, {
+                  await siteFetch(`/ops/tasks/${taskId}/resolve`, {
                     method: "POST",
                     portalToken: token,
                     body: { status },
@@ -665,7 +672,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onCreateTicket={async (payload) => {
-                  await portalFetch(baseUrl, siteRef, "/ops/tickets", {
+                  await siteFetch("/ops/tickets", {
                     method: "POST",
                     portalToken: token,
                     body: payload,
@@ -673,7 +680,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onReplyTicket={async (ticketId, body, is_internal) => {
-                  await portalFetch(baseUrl, siteRef, `/ops/tickets/${ticketId}/messages`, {
+                  await siteFetch(`/ops/tickets/${ticketId}/messages`, {
                     method: "POST",
                     portalToken: token,
                     body: { body, is_internal },
@@ -681,7 +688,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onResolveTicket={async (ticketId, status) => {
-                  await portalFetch(baseUrl, siteRef, `/ops/tickets/${ticketId}`, {
+                  await siteFetch(`/ops/tickets/${ticketId}`, {
                     method: "PUT",
                     portalToken: token,
                     body: { status },
@@ -689,7 +696,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onCreateReturn={async (order_id, reason, refund_amount_cents) => {
-                  await portalFetch(baseUrl, siteRef, "/ops/returns", {
+                  await siteFetch("/ops/returns", {
                     method: "POST",
                     portalToken: token,
                     body: { order_id, reason, refund_amount_cents, restock: true },
@@ -697,7 +704,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onProcessReturn={async (returnId, status) => {
-                  await portalFetch(baseUrl, siteRef, `/ops/returns/${returnId}/process`, {
+                  await siteFetch(`/ops/returns/${returnId}/process`, {
                     method: "POST",
                     portalToken: token,
                     body: { status, approve_refund: status === "refunded" },
@@ -713,7 +720,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                 permissions={perms}
                 currentUserId={snapshot.viewer.user_id}
                 onProvisionUser={async (payload) => {
-                  await portalFetch(baseUrl, siteRef, "/ops/users", {
+                  await siteFetch("/ops/users", {
                     method: "POST",
                     portalToken: token,
                     body: payload,
@@ -721,7 +728,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onUpdateRole={async (userId, role, status) => {
-                  await portalFetch(baseUrl, siteRef, `/ops/users/${userId}/role`, {
+                  await siteFetch(`/ops/users/${userId}/role`, {
                     method: "PUT",
                     portalToken: token,
                     body: { role, status },
@@ -729,9 +736,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   await loadSnapshot(token);
                 }}
                 onRevokeSessions={(userId) =>
-                  portalFetch<{ revoked_count: number }>(
-                    baseUrl,
-                    siteRef,
+                  siteFetch<{ revoked_count: number }>(
                     `/ops/users/${userId}/revoke-sessions`,
                     { method: "POST", portalToken: token },
                   )

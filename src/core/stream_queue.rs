@@ -88,7 +88,10 @@ impl StreamHubDO {
                     let (tx, mut rx) =
                         tokio::sync::mpsc::channel::<(String, String, RunEvent)>(4096);
                     let base = base_url.clone();
-                    let client = reqwest::Client::new();
+                    let client = reqwest::Client::builder()
+                        .timeout(std::time::Duration::from_secs(10))
+                        .build()
+                        .unwrap_or_default();
                     let secret = std::env::var("GALXAI_INTERNAL_SECRET")
                         .ok()
                         .map(|s| s.trim().to_string())
@@ -161,7 +164,7 @@ impl StreamHubDO {
             });
             while let Some((channel, payload)) = rx.recv().await {
                 if let Some(rest) = channel.strip_prefix("galxai:stream:") {
-                    if let Some((tenant_id, run_id)) = rest.split_once(':') {
+                    if let Some((tenant_id, run_id)) = rest.rsplit_once(':') {
                         if let Ok(event) = serde_json::from_slice::<RunEvent>(&payload) {
                             hub.publish_local(tenant_id, run_id, event);
                         }
@@ -173,6 +176,9 @@ impl StreamHubDO {
 
     pub fn subscribe(&self, tenant_id: &str, run_id: &str) -> broadcast::Receiver<RunEvent> {
         let mut guard = self.channels.write();
+        if guard.len() > 2048 {
+            guard.retain(|_, ch| ch.receiver_count() > 0);
+        }
         let tx = guard
             .entry((tenant_id.to_string(), run_id.to_string()))
             .or_insert_with(|| {

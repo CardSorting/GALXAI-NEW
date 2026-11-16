@@ -418,12 +418,20 @@ footer a:hover { color: var(--accent); }
             format!("<section class=\"grid\" aria-label=\"Site pages\">{pages_html}</section>")
         };
         format!(
-            "<section class=\"hero\"><div class=\"meta-row\"><span class=\"chip\">{}</span><span class=\"chip chip-muted\">HEAV3NS-PRESS • rev {}</span><span class=\"chip chip-muted\">{} · {layout_name}</span></div><h1>{}</h1><p class=\"hero-desc\">{}</p></section>{pages_section}",
+            "<section class=\"hero\"><div class=\"meta-row\"><span class=\"chip\">{}</span><span class=\"chip chip-muted\">HEAV3NS-PRESS • rev {}</span><span class=\"chip chip-muted\">{} · {layout_name}</span></div><h1>{}</h1><p class=\"hero-desc\">{}</p>{}</section>{pages_section}",
             escape_html(domain_label),
             app.micro_revision,
             escape_html(&app.model),
             escape_html(site_title),
             escape_html(site_subtitle),
+            if base_preview_href.is_some() {
+                format!(
+                    "<p class=\"hero-actions\"><a class=\"pager-btn pager-btn-primary\" href=\"/v1/cms/sites/{}/portal\">Shop &amp; Cart Portal</a></p>",
+                    escape_html(slug_label)
+                )
+            } else {
+                String::new()
+            },
         )
     };
 

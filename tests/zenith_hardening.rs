@@ -271,6 +271,9 @@ fn test_cross_pool_concurrent_shard_lease_enforcement() {
                         in_flight.fetch_sub(1, Ordering::SeqCst);
                         let coord = router.get_or_create_coordinator("tenant_C", &pool.pool_id);
                         coord.release_lease("tenant_C", &lease.lease_id).unwrap();
+                    } else {
+                        // Back off briefly under full shard saturation so contenders don't exhaust all 25 attempts before 2ms holders release.
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                 }
             });

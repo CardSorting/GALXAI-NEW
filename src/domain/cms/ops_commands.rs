@@ -249,8 +249,17 @@ pub struct AddCartItemRequest {
     pub selections: std::collections::BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct UpdateCartItemRequest {
+    #[serde(default)]
+    pub variant_id: Option<String>,
+    pub quantity: i64,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct CheckoutCartRequest {
+    #[serde(default)]
+    pub guest_email: Option<String>,
     #[serde(default)]
     pub promo_code: Option<String>,
     #[serde(default)]

@@ -382,6 +382,12 @@ impl HeavensFabric {
             })) => {
                 let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
                 let _ = coord.release_lease(tenant_id, &lease_id);
+                let err_out = FabricError::ProviderError {
+                    provider,
+                    message: message.clone(),
+                    rate_limited,
+                    timeout,
+                };
                 if timeout {
                     let _ = self.ledger.transition_run_status(
                         tenant_id,
@@ -399,12 +405,13 @@ impl HeavensFabric {
                         Some(format!("single-flight leader provider failure: {message}")),
                     );
                 }
-                return Err(FabricError::ProviderError {
-                    provider,
-                    message,
-                    rate_limited,
+                self.publish_terminal_failure_event(
+                    tenant_id,
+                    run_id,
+                    &err_out.to_string(),
                     timeout,
-                });
+                );
+                return Err(err_out);
             }
             FlightJoinResult::BypassOrFailed(Some(other_err)) => {
                 let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
@@ -414,6 +421,12 @@ impl HeavensFabric {
                     run_id,
                     RunStatus::Failed,
                     Some(format!("single-flight leader failed: {other_err}")),
+                );
+                self.publish_terminal_failure_event(
+                    tenant_id,
+                    run_id,
+                    &other_err.to_string(),
+                    false,
                 );
                 return Err(other_err);
             }

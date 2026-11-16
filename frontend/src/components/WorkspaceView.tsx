@@ -190,12 +190,19 @@ export function WorkspaceView({
   }, [themeMeta]);
 
   // Debounce preview HTML so rapid code edits don't flicker the iframe
+  const publishedSiteSlug = app?.published?.isPublished ? app.published.slug : undefined;
   const rawPreviewHtml = useMemo(
     () =>
       app
-        ? buildPreviewHtml(app.files, app.id, visualEditMode, previewLocale)
+        ? buildPreviewHtml(
+            app.files,
+            app.id,
+            visualEditMode,
+            previewLocale,
+            publishedSiteSlug,
+          )
         : "",
-    [app, visualEditMode, previewLocale],
+    [app, visualEditMode, previewLocale, publishedSiteSlug],
   );
   const [debouncedPreviewHtml, setDebouncedPreviewHtml] =
     useState(rawPreviewHtml);

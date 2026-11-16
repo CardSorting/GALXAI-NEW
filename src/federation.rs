@@ -369,9 +369,13 @@ impl FederationRouter {
     }
 
     pub fn get_or_create_coordinator(&self, tenant_id: &str, pool_id: &str) -> PoolCoordinatorDO {
+        let key = (tenant_id.to_string(), pool_id.to_string());
+        if let Some(existing) = self.coordinators.read().get(&key) {
+            return existing.clone();
+        }
         let mut guard = self.coordinators.write();
         guard
-            .entry((tenant_id.to_string(), pool_id.to_string()))
+            .entry(key)
             .or_insert_with(|| {
                 PoolCoordinatorDO::new(
                     tenant_id.to_string(),

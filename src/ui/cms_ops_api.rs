@@ -235,12 +235,11 @@ async fn get_site_portal_handler(
     let accept_lang = headers
         .get(header::ACCEPT_LANGUAGE)
         .and_then(|v| v.to_str().ok());
-    (
+    crate::ui::cms_host::ssr_html_response(
         StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-store")],
         render_cms_portal_html(&app, display_slug, query.lang.as_deref(), accept_lang),
+        Some("no-store"),
     )
-        .into_response()
 }
 
 async fn register_portal_user_handler(
@@ -261,15 +260,20 @@ async fn register_portal_user_handler(
     } else {
         extract_portal_token(&headers).ok()
     };
+    let guest_tok = crate::ui::cms_ops_c17_api::guest_cart_token(&headers);
     let ops = fabric.cms_ops.clone();
     ops_json(StatusCode::CREATED, move || {
-        ops.register_user(
+        let session = ops.register_user(
             &site_key,
             &app.app_id,
             req,
             actor_token.as_deref(),
             is_owner,
-        )
+        )?;
+        if let Some(gt) = guest_tok.as_deref() {
+            let _ = ops.merge_guest_cart(&site_key, &app.app_id, &session.token, gt);
+        }
+        Ok(session)
     })
     .await
 }
@@ -284,9 +288,14 @@ async fn login_portal_handler(
         Ok(r) => r,
         Err(e) => return map_error(e),
     };
+    let guest_tok = crate::ui::cms_ops_c17_api::guest_cart_token(&headers);
     let ops = fabric.cms_ops.clone();
     ops_json(StatusCode::OK, move || {
-        ops.login_user(&site_key, &app.app_id, req)
+        let session = ops.login_user(&site_key, &app.app_id, req)?;
+        if let Some(gt) = guest_tok.as_deref() {
+            let _ = ops.merge_guest_cart(&site_key, &app.app_id, &session.token, gt);
+        }
+        Ok(session)
     })
     .await
 }

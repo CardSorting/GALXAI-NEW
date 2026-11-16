@@ -14,7 +14,7 @@ use crate::domain::types::{
     CmsChatThread, FabricError, PostChatMessageInput, PostChatOutcome,
 };
 use crate::infrastructure::cms_coherence::CoherenceCoordinator;
-use crate::plumbing::crypto::sha256_hex;
+use crate::plumbing::crypto::{constant_time_eq, sha256_hex};
 use crate::plumbing::sync::SharedState;
 use crate::storage::R2ObjectStore;
 
@@ -184,7 +184,10 @@ impl CmsChatStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or(FabricError::Unauthorized)?;
-        if Self::hash_secret(&thread.slug, provided) == thread.visitor_token_hash {
+        if constant_time_eq(
+            Self::hash_secret(&thread.slug, provided).as_bytes(),
+            thread.visitor_token_hash.as_bytes(),
+        ) {
             Ok(())
         } else {
             Err(FabricError::Unauthorized)
@@ -262,6 +265,11 @@ impl CmsChatStore {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or(FabricError::Unauthorized)?;
+                if secret.len() < 16 {
+                    return Err(FabricError::BadRequest(
+                        "visitor_token must be at least 16 characters".to_string(),
+                    ));
+                }
                 let visitor_name = sanitize_chat_sender_name(input.sender_name, "Site Visitor");
                 let mut visited_pages = sanitize_chat_visited_pages(input.visited_pages);
                 if let Some(src) = sanitize_chat_source_page(input.source_page) {

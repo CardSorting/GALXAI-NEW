@@ -13,6 +13,29 @@ import {
 
 export type { Env };
 
+function tryParseJsonObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function safePathSegment(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    if (!decoded || decoded.includes("/") || decoded.includes("..") || decoded.includes("\0")) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
 function resolveAllowedCorsOrigin(origin: string | null, env: Env): string | null {
   if (!origin) return null;
   const configured =
@@ -47,9 +70,9 @@ export default {
       const headers: Record<string, string> = {};
       if (allowOrigin) {
         headers["access-control-allow-origin"] = allowOrigin;
-        headers["access-control-allow-methods"] = "GET, POST, PUT, DELETE, OPTIONS";
+        headers["access-control-allow-methods"] = "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS";
         headers["access-control-allow-headers"] =
-          "Authorization, Content-Type, Idempotency-Key, X-GALXAI-Internal-Secret, X-GALXAI-Bypass, X-GALXAI-Single-Flight";
+          "Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-GALXAI-Internal-Secret, X-GALXAI-Bypass, X-GALXAI-Single-Flight, X-Portal-Token, X-Cart-Token, X-Visitor-Token, X-Content-Sha256, X-Sha256, Digest";
         headers["access-control-max-age"] = "86400";
         headers["vary"] = "Origin";
       }
@@ -191,8 +214,8 @@ export default {
     }
 
     if (url.pathname === "/v1/auth/tokens/revoke" && request.method === "POST" && principal) {
-      const body = (await request.json()) as { token_id?: string };
-      if (!body.token_id) {
+      const body = tryParseJsonObject(await request.text()) as { token_id?: string } | null;
+      if (!body || typeof body.token_id !== "string" || !body.token_id.trim()) {
         return Response.json({ error: "token_id_required" }, { status: 400 });
       }
       const existing = await env.DB.prepare(
@@ -293,12 +316,15 @@ export default {
 
     if (useEdgeControlPlane && url.pathname === "/v1/quotas/tier" && request.method === "PUT" && tenantId) {
       const bodyText = await request.text();
-      const parsed = JSON.parse(bodyText || "{}") as {
+      const parsed = tryParseJsonObject(bodyText || "{}") as {
         tier?: string;
         max_shards_override?: number | null;
         daily_run_limit_override?: number | null;
         daily_token_limit_override?: number | null;
-      };
+      } | null;
+      if (!parsed) {
+        return Response.json({ error: "bad_request", detail: "invalid JSON body" }, { status: 400 });
+      }
       const tierId = (parsed.tier ?? "standard").toLowerCase();
       if (!["free", "standard", "pro", "enterprise"].includes(tierId)) {
         return Response.json({ error: "invalid_tier", message: "Unsupported inference tier" }, { status: 400 });
@@ -335,12 +361,29 @@ export default {
 
     const shardQuotaMatch = url.pathname.match(/^\/v1\/shards\/([^/]+)\/quota$/);
     if (useEdgeControlPlane && shardQuotaMatch && request.method === "PUT" && tenantId) {
-      const shardId = decodeURIComponent(shardQuotaMatch[1]);
+      const shardId = safePathSegment(shardQuotaMatch[1]);
+      if (!shardId) {
+        return Response.json({ error: "bad_request", detail: "invalid shard_id" }, { status: 400 });
+      }
+      const ownedShard = await env.DB.prepare(
+        `SELECT shard_id FROM shards WHERE shard_id = ?1 AND tenant_id = ?2 LIMIT 1`
+      )
+        .bind(shardId, tenantId)
+        .first<{ shard_id: string }>();
+      if (!ownedShard) {
+        return Response.json(
+          { error: "not_found", detail: `shard '${shardId}' not found for tenant` },
+          { status: 404 }
+        );
+      }
       const bodyText = await request.text();
-      const parsed = JSON.parse(bodyText || "{}") as {
+      const parsed = tryParseJsonObject(bodyText || "{}") as {
         daily_run_limit?: number | null;
         daily_token_limit?: number | null;
-      };
+      } | null;
+      if (!parsed) {
+        return Response.json({ error: "bad_request", detail: "invalid JSON body" }, { status: 400 });
+      }
       const windowDate = new Date().toISOString().slice(0, 10);
       await env.DB.prepare(
         `INSERT INTO shard_quotas (tenant_id, shard_id, window_date, daily_run_limit, daily_token_limit)
@@ -390,7 +433,9 @@ export default {
     // Native R2 artifact read endpoints at the edge (immutable ETag + Cache-Control)
     const resultMatch = url.pathname.match(/^\/v1\/runs\/([^/]+)\/result$/);
     if (useEdgeControlPlane && resultMatch && request.method === "GET" && tenantId) {
-      const obj = await env.ARTIFACTS.get(`tenants/${tenantId}/runs/${resultMatch[1]}/result.json`);
+      const runId = safePathSegment(resultMatch[1]);
+      if (!runId) return Response.json({ error: "bad_request" }, { status: 400 });
+      const obj = await env.ARTIFACTS.get(`tenants/${tenantId}/runs/${runId}/result.json`);
       if (!obj) return Response.json({ error: "artifact_not_found" }, { status: 404 });
       const headers: Record<string, string> = {
         "content-type": "application/json",
@@ -402,7 +447,9 @@ export default {
 
     const manifestMatch = url.pathname.match(/^\/v1\/runs\/([^/]+)\/manifest$/);
     if (useEdgeControlPlane && manifestMatch && request.method === "GET" && tenantId) {
-      const obj = await env.ARTIFACTS.get(`tenants/${tenantId}/runs/${manifestMatch[1]}/manifest.json`);
+      const runId = safePathSegment(manifestMatch[1]);
+      if (!runId) return Response.json({ error: "bad_request" }, { status: 400 });
+      const obj = await env.ARTIFACTS.get(`tenants/${tenantId}/runs/${runId}/manifest.json`);
       if (!obj) return Response.json({ error: "artifact_not_found" }, { status: 404 });
       const headers: Record<string, string> = {
         "content-type": "application/json",
@@ -426,6 +473,9 @@ export default {
       fwdHeaders.set("x-galxai-role-id", principal.roleId);
       if (principal.accountId) {
         fwdHeaders.set("x-galxai-account-id", principal.accountId);
+      }
+      if (env.GALXAI_INTERNAL_SECRET) {
+        fwdHeaders.set("x-galxai-internal-secret", env.GALXAI_INTERNAL_SECRET);
       }
     }
 
@@ -539,7 +589,19 @@ export default {
         .run();
 
       if ((claim.meta?.changes ?? 0) === 0) {
-        msg.ack();
+        const existing = await env.DB.prepare(
+          `SELECT status FROM execution_runs WHERE run_id = ?1 AND tenant_id = ?2 LIMIT 1`
+        )
+          .bind(run_id, tenant_id)
+          .first<{ status: string }>();
+        const attempts = (msg as unknown as { attempts?: number }).attempts ?? 1;
+        if (!existing && attempts < 4) {
+          (msg as unknown as { retry: (opts?: { delaySeconds?: number }) => void }).retry({
+            delaySeconds: 2,
+          });
+        } else {
+          msg.ack();
+        }
         continue;
       }
 
@@ -586,7 +648,7 @@ export default {
       `UPDATE execution_runs
        SET status = 'Unknown', error_message = 'worker heartbeat expired'
        WHERE status = 'Streaming'
-         AND datetime(COALESCE(heartbeat_at, created_at)) < datetime('now', '-5 minutes')`
+         AND datetime(COALESCE(heartbeat_at, created_at)) < datetime('now', '-7 minutes')`
     ).run();
 
     // Sweep expired CMS inventory stock reservations across active tenants

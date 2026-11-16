@@ -8,6 +8,7 @@ import {
   formatCents,
   getAdminProductDetail,
   getCatalogQuality,
+  portalFetch,
   reconcileProductProjections,
   resolveProductOffer,
   retireProduct,
@@ -168,6 +169,29 @@ test("admin-ops-client enforces Commission 17/18 promotion and product integrity
     });
     assert.deepEqual(captured[4].body, { target_version: 1 });
     assert.deepEqual(captured[5].body, { reason: "End of season" });
+  } finally {
+    server.close();
+  }
+});
+
+test("portalFetch forwards both x-portal-token and tenantBearer for draft app_id and RBAC requests", async () => {
+  const seenHeaders: http.IncomingHttpHeaders[] = [];
+  const server = http.createServer((req, res) => {
+    seenHeaders.push(req.headers);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    await portalFetch(baseUrl, "cms_draft_app_1", "/auth/me", {
+      portalToken: "cadm_session_tok",
+      tenantBearer: "tok_tenant_a_secret",
+    });
+    assert.equal(seenHeaders[0]?.["x-portal-token"], "cadm_session_tok");
+    assert.equal(seenHeaders[0]?.authorization, "Bearer tok_tenant_a_secret");
   } finally {
     server.close();
   }

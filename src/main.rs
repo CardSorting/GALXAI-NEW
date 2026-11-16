@@ -295,6 +295,9 @@ fn load_cloudflare_backend_from_env() -> Result<galxai::CloudflareBackendConfig,
 
 async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let cfg = parse_serve_config(args).map_err(|e| format!("configuration error: {e}"))?;
+    if !cfg.local && std::env::var("GALXAI_REQUIRE_WEBHOOK_SIGNATURE").is_err() {
+        std::env::set_var("GALXAI_REQUIRE_WEBHOOK_SIGNATURE", "1");
+    }
     let fabric: HeavensFabric = if cfg.use_mock {
         build_default_fabric(&cfg.master_secret)
     } else if cfg.use_cloudflare {

@@ -18,7 +18,7 @@ use crate::execution::HeavensFabric;
 use crate::ui::cms_bio_renderer::{
     render_admin_analytics_html, render_bio_vcard, render_link_in_bio_html_with_locale,
 };
-use crate::ui::cms_host::{handle_site_discovery, DiscoveryAssetKind};
+use crate::ui::cms_host::{handle_site_discovery, ssr_html_response, DiscoveryAssetKind};
 pub use crate::ui::cms_host::{serve_published_host_handler, SitePageQuery};
 use crate::ui::cms_renderer::render_published_site_html_with_locale;
 
@@ -303,7 +303,7 @@ async fn get_site_preview_html_handler(
             let accept_lang = headers
                 .get(header::ACCEPT_LANGUAGE)
                 .and_then(|v| v.to_str().ok());
-            (
+            ssr_html_response(
                 status,
                 render_published_site_html_with_locale(
                     &app,
@@ -312,8 +312,8 @@ async fn get_site_preview_html_handler(
                     query.lang.as_deref(),
                     accept_lang,
                 ),
+                None,
             )
-                .into_response()
         }
         Err(e) => map_error(e),
     }
@@ -347,7 +347,7 @@ async fn get_site_page_preview_html_handler(
             let accept_lang = headers
                 .get(header::ACCEPT_LANGUAGE)
                 .and_then(|v| v.to_str().ok());
-            (
+            ssr_html_response(
                 status,
                 render_published_site_html_with_locale(
                     &app,
@@ -356,8 +356,8 @@ async fn get_site_page_preview_html_handler(
                     query.lang.as_deref(),
                     accept_lang,
                 ),
+                None,
             )
-                .into_response()
         }
         Err(e) => map_error(e),
     }
@@ -386,9 +386,8 @@ async fn get_site_bio_html_handler(
             let accept_lang = headers
                 .get(header::ACCEPT_LANGUAGE)
                 .and_then(|v| v.to_str().ok());
-            (
+            ssr_html_response(
                 StatusCode::OK,
-                [(header::CACHE_CONTROL, "no-store")],
                 render_link_in_bio_html_with_locale(
                     &app,
                     &slug,
@@ -396,8 +395,8 @@ async fn get_site_bio_html_handler(
                     via_q.lang.as_deref(),
                     accept_lang,
                 ),
+                Some("no-store"),
             )
-                .into_response()
         }
         Err(e) => map_error(e),
     }
@@ -444,12 +443,11 @@ async fn get_site_admin_analytics_html_handler(
         .cms_bridge
         .get_site_analytics_by_slug(&slug, viewer_tenant.as_deref())
     {
-        Ok(analytics) => (
+        Ok(analytics) => ssr_html_response(
             StatusCode::OK,
-            [(header::CACHE_CONTROL, "no-store")],
             render_admin_analytics_html(&app, &analytics),
-        )
-            .into_response(),
+            Some("no-store"),
+        ),
         Err(e) => map_error(e),
     }
 }
@@ -485,25 +483,39 @@ fn is_valid_host_header(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
 }
 
+fn trust_forwarded_host() -> bool {
+    std::env::var("GALXAI_TRUST_FORWARDED_HOST")
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
+        .unwrap_or(false)
+}
+
 fn request_origin(headers: &HeaderMap, app: &crate::domain::cms::CmsAppRecord) -> String {
-    if let Some(host) = headers
-        .get("x-forwarded-host")
+    let forwarded_host = if trust_forwarded_host() {
+        headers.get("x-forwarded-host")
+    } else {
+        None
+    };
+    if let Some(host) = forwarded_host
         .or_else(|| headers.get(header::HOST))
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|h| is_valid_host_header(h))
     {
-        let proto = headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .filter(|p| *p == "http" || *p == "https")
-            .unwrap_or_else(|| {
-                if host.starts_with("localhost") || host.starts_with("127.0.0.1") {
-                    "http"
-                } else {
-                    "https"
-                }
-            });
+        let forwarded_proto = if trust_forwarded_host() {
+            headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .filter(|p| *p == "http" || *p == "https")
+        } else {
+            None
+        };
+        let proto = forwarded_proto.unwrap_or_else(|| {
+            if host.starts_with("localhost") || host.starts_with("127.0.0.1") {
+                "http"
+            } else {
+                "https"
+            }
+        });
         return format!("{proto}://{host}");
     }
     app.published
@@ -578,11 +590,8 @@ async fn get_site_bio_qr_svg_handler(
                 header::CONTENT_TYPE,
                 "image/svg+xml; charset=utf-8".to_string(),
             ),
-            (header::CACHE_CONTROL, "public, max-age=60".to_string()),
-            (
-                header::VARY,
-                "Host, X-Forwarded-Host, X-Forwarded-Proto".to_string(),
-            ),
+            (header::CACHE_CONTROL, "private, no-store".to_string()),
+            (header::VARY, "Host".to_string()),
             (header::ETAG, etag),
         ],
         svg,

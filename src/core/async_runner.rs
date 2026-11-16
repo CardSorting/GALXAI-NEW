@@ -36,11 +36,28 @@ impl HeavensFabric {
     /// Async runner worker step: dequeues one item and executes it asynchronously.
     pub async fn process_next_queue_item_async(&self) -> Result<Option<ExecutionRun>, FabricError> {
         if let Some((msg, lease_id)) = self.queue.dequeue_with_lease_async().await {
-            let run = self
+            match self
                 .execute_queued_run_async(&msg.tenant_id, &msg.run_id)
-                .await?;
-            self.queue.ack_async(lease_id).await;
-            Ok(Some(run))
+                .await
+            {
+                Ok(run) => {
+                    self.queue.ack_async(lease_id).await;
+                    Ok(Some(run))
+                }
+                Err(err) => {
+                    if matches!(
+                        err,
+                        FabricError::DuplicateExecutionClaim { .. }
+                            | FabricError::ProviderError { .. }
+                            | FabricError::UnsupportedCapability { .. }
+                            | FabricError::QuotaExceeded { .. }
+                            | FabricError::CrossTenantAccess { .. }
+                    ) {
+                        self.queue.ack_async(lease_id).await;
+                    }
+                    Err(err)
+                }
+            }
         } else {
             Ok(None)
         }
@@ -462,7 +479,7 @@ impl HeavensFabric {
         })
     }
 
-    fn publish_terminal_failure_event(
+    pub(super) fn publish_terminal_failure_event(
         &self,
         tenant_id: &str,
         run_id: &str,

@@ -152,12 +152,12 @@ pub fn explain_entry(
 ) -> JoyRideExplainResult {
     let age_ms = now.saturating_sub(entry.created_at_ms);
     let expires_at_ms = if entry.ttl_ms > 0 {
-        Some(entry.created_at_ms + entry.ttl_ms)
+        Some(entry.created_at_ms.saturating_add(entry.ttl_ms))
     } else {
         None
     };
 
-    let is_expired = entry.ttl_ms > 0 && now > entry.created_at_ms + entry.ttl_ms;
+    let is_expired = entry.ttl_ms > 0 && now > entry.created_at_ms.saturating_add(entry.ttl_ms);
     let mut stale_reason = entry.stale_reason.clone();
     if is_expired && stale_reason.is_none() {
         stale_reason = Some(JoyRideInvalidationReason::TtlExpired);
