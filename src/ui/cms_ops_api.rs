@@ -126,9 +126,10 @@ pub fn cms_ops_router() -> Router<HeavensFabric> {
             "/v1/cms/sites/:slug/ops/tasks/:task_id/resolve",
             post(resolve_task_handler),
         )
+        .merge(crate::ui::cms_ops_c17_api::cms_ops_c17_router())
 }
 
-fn extract_portal_token(headers: &HeaderMap) -> Result<String, FabricError> {
+pub(crate) fn extract_portal_token(headers: &HeaderMap) -> Result<String, FabricError> {
     if let Some(val) = headers
         .get("x-portal-token")
         .and_then(|v| v.to_str().ok())
@@ -152,7 +153,7 @@ fn extract_portal_token(headers: &HeaderMap) -> Result<String, FabricError> {
 
 /// Resolves a site by published slug or (if authenticated as owning GALXAI tenant) draft `app_id`.
 /// Uses canonical `app.app_id` as the storage partition so pre-publish and post-publish state stays unified.
-fn resolve_site_record(
+pub(crate) fn resolve_site_record(
     fabric: &HeavensFabric,
     headers: &HeaderMap,
     site_ref: &str,
@@ -174,7 +175,7 @@ fn resolve_site_record(
     }
 }
 
-fn resolve_site_and_token(
+pub(crate) fn resolve_site_and_token(
     fabric: &HeavensFabric,
     headers: &HeaderMap,
     site_ref: &str,
@@ -185,7 +186,7 @@ fn resolve_site_and_token(
     Ok((site_key, app, token))
 }
 
-async fn ops_json<T, F>(ok_status: StatusCode, f: F) -> Response
+pub(crate) async fn ops_json<T, F>(ok_status: StatusCode, f: F) -> Response
 where
     T: serde::Serialize + Send + 'static,
     F: FnOnce() -> Result<T, FabricError> + Send + 'static,

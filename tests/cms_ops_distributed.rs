@@ -257,6 +257,7 @@ fn test_cms_ops_shared_disk_multi_replica_coherence_and_cross_process_lock() {
                 currency: None,
                 supplier_id: None,
                 initial_stock: Some(1),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -312,6 +313,7 @@ fn test_cms_ops_shared_disk_multi_replica_coherence_and_cross_process_lock() {
                 discount_cents: None,
                 tax_bps: Some(0),
                 payment_method: None,
+                ..Default::default()
             },
         )
     });
@@ -330,6 +332,7 @@ fn test_cms_ops_shared_disk_multi_replica_coherence_and_cross_process_lock() {
                 discount_cents: None,
                 tax_bps: Some(0),
                 payment_method: None,
+                ..Default::default()
             },
         )
     });
@@ -383,6 +386,7 @@ async fn test_cms_ops_redis_distributed_coherence_and_legacy_argon2_upgrade() {
                 currency: None,
                 supplier_id: None,
                 initial_stock: Some(5),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -444,6 +448,7 @@ async fn test_cms_ops_redis_distributed_coherence_and_legacy_argon2_upgrade() {
                 discount_cents: Some(0),
                 tax_bps: Some(0),
                 payment_method: None,
+                ..Default::default()
             },
         )
         .unwrap();

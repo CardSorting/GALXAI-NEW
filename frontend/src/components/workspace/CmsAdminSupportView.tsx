@@ -9,6 +9,7 @@ import {
   type CmsReturnRecord,
   type CmsTaskRecord,
   type CmsTicketRecord,
+  type OperationalExceptionRecord,
   type PortalUserView,
 } from "@/lib/admin-ops-client";
 
@@ -21,6 +22,7 @@ interface CmsAdminSupportViewProps {
   tickets: CmsTicketRecord[];
   returns: CmsReturnRecord[];
   tasks: CmsTaskRecord[];
+  exceptions?: OperationalExceptionRecord[];
   auditLogs: AuditRecordView[];
   onCreateTicket: (payload: {
     customer_id?: string;
@@ -35,6 +37,7 @@ interface CmsAdminSupportViewProps {
   onProcessReturn: (returnId: string, status: "refunded" | "rejected") => Promise<void>;
   onCreateTask: (payload: { kind: string; title: string; target_type: string; target_id: string }) => Promise<void>;
   onResolveTask: (taskId: string, status: "approved" | "rejected" | "completed") => Promise<void>;
+  onResolveException?: (exceptionId: string, resolutionNote: string) => Promise<void>;
 }
 
 export function CmsAdminSupportView({
@@ -46,6 +49,7 @@ export function CmsAdminSupportView({
   tickets,
   returns,
   tasks,
+  exceptions = [],
   auditLogs,
   onCreateTicket,
   onReplyTicket,
@@ -54,6 +58,7 @@ export function CmsAdminSupportView({
   onProcessReturn,
   onCreateTask,
   onResolveTask,
+  onResolveException,
 }: CmsAdminSupportViewProps) {
   const isCustomer = viewer.account_kind === "customer";
   const has = (p: string) => permissions.includes(p);
@@ -173,6 +178,33 @@ export function CmsAdminSupportView({
             </form>
           )}
         </div>
+
+        {exceptions.length > 0 && (
+          <div className="rounded-xl border border-amber-500/30 bg-card p-4 space-y-2.5 text-xs">
+            <h3 className="text-sm font-semibold">Operational Exceptions Queue ({exceptions.length})</h3>
+            <div className="space-y-2">
+              {exceptions.map((ex) => (
+                <div key={ex.exception_id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
+                  <div>
+                    <div className="font-medium">[{ex.severity}] {ex.kind} — {ex.reference_type} {ex.reference_id}</div>
+                    <div className="text-muted-foreground">{ex.summary}</div>
+                  </div>
+                  {ex.status === "open" && has("exceptions:resolve") && onResolveException ? (
+                    <button
+                      type="button"
+                      onClick={() => void run(() => onResolveException(ex.exception_id, "Resolved via Studio admin console"))}
+                      className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground cursor-pointer"
+                    >
+                      Resolve Exception
+                    </button>
+                  ) : (
+                    <span className="font-mono text-[11px] text-muted-foreground">{ex.status}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -316,6 +348,33 @@ export function CmsAdminSupportView({
             </form>
           )}
         </div>
+
+        {exceptions.length > 0 && (
+          <div className="rounded-xl border border-amber-500/30 bg-card p-4 space-y-2.5 text-xs">
+            <h3 className="text-sm font-semibold">Operational Exceptions Queue ({exceptions.length})</h3>
+            <div className="space-y-2">
+              {exceptions.map((ex) => (
+                <div key={ex.exception_id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
+                  <div>
+                    <div className="font-medium">[{ex.severity}] {ex.kind} — {ex.reference_type} {ex.reference_id}</div>
+                    <div className="text-muted-foreground">{ex.summary}</div>
+                  </div>
+                  {ex.status === "open" && has("exceptions:resolve") && onResolveException ? (
+                    <button
+                      type="button"
+                      onClick={() => void run(() => onResolveException(ex.exception_id, "Resolved via Studio admin console"))}
+                      className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground cursor-pointer"
+                    >
+                      Resolve Exception
+                    </button>
+                  ) : (
+                    <span className="font-mono text-[11px] text-muted-foreground">{ex.status}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   }

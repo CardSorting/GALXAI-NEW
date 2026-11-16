@@ -8,8 +8,10 @@ pub mod cms_host;
 pub mod cms_messenger_renderer;
 pub mod cms_nav;
 pub mod cms_ops_api;
+pub mod cms_ops_c17_api;
 pub mod cms_portal_renderer;
 pub mod cms_renderer;
+pub(crate) mod cms_renderer_sections;
 
 pub use cas_api::cas_router;
 pub use cms_api::{cms_router, serve_published_host_handler};

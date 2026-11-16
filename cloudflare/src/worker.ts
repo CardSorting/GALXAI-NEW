@@ -776,6 +776,24 @@ export default {
        WHERE status = 'Streaming'
          AND datetime(COALESCE(heartbeat_at, created_at)) < datetime('now', '-5 minutes')`
     ).run();
+
+    // Sweep expired CMS inventory stock reservations across active tenants
+    try {
+      const headers = new Headers();
+      if (env.GALXAI_INTERNAL_SECRET) {
+        headers.set("x-galxai-internal-secret", env.GALXAI_INTERNAL_SECRET);
+      }
+      await forwardToContainer(
+        env,
+        new Request("http://internal/internal/cms/ops/expire-reservations", {
+          method: "POST",
+          headers,
+        }),
+        null
+      );
+    } catch {
+      // Best-effort sweep on cron tick; container cold-start or idle skip does not fail outbox cron
+    }
   },
 };
 

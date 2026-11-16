@@ -5,11 +5,11 @@ use chrono::{Duration, Utc};
 use uuid::Uuid;
 
 use crate::domain::types::{
-    authorize_staff, validate_display_name, AccountKind, AddTicketMessageRequest, AuditOutcome,
-    CmsPermission, CmsReturnRequest, CmsTaskApproval, CmsTicket, CreateReturnRequest,
-    CreateTaskRequest, CreateTicketRequest, FabricError, MovementKind, OrderStatus,
-    ProcessReturnRequest, ResolveTaskRequest, ReturnStatus, TaskStatus, TicketMessage,
-    TicketPriority, TicketStatus, UpdateTicketRequest,
+    allocate_partial_return_refund_cents, authorize_staff, validate_display_name, AccountKind,
+    AddTicketMessageRequest, AuditOutcome, CmsPermission, CmsReturnRequest, CmsTaskApproval,
+    CmsTicket, CreateReturnRequest, CreateTaskRequest, CreateTicketRequest, FabricError,
+    MovementKind, OrderStatus, ProcessReturnRequest, ResolveTaskRequest, ReturnDisposition,
+    ReturnStatus, TaskStatus, TicketMessage, TicketPriority, TicketStatus, UpdateTicketRequest,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 
@@ -259,6 +259,15 @@ impl CmsOpsStore {
                 "cannot request return on an already cancelled or refunded order".to_string(),
             ));
         }
+        if !matches!(
+            ord.payment_status,
+            crate::domain::types::PaymentStatus::Captured
+                | crate::domain::types::PaymentStatus::PartiallyRefunded
+        ) {
+            return Err(FabricError::Conflict(
+                "cannot request return for an order without captured payment".to_string(),
+            ));
+        }
         let already_refunded = state
             .refunds
             .iter()
@@ -281,10 +290,42 @@ impl CmsOpsStore {
             .total_cents
             .saturating_sub(already_refunded)
             .saturating_sub(open_return_claims);
-        if req.refund_amount_cents <= 0 || req.refund_amount_cents > remaining_eligible {
+        if !req.items.is_empty() {
+            let mut prior_sku_qtys: std::collections::BTreeMap<String, i64> =
+                std::collections::BTreeMap::new();
+            for existing in state
+                .returns
+                .iter()
+                .filter(|r| r.order_id == ord.order_id && r.status != ReturnStatus::Rejected)
+            {
+                for item in &existing.items {
+                    *prior_sku_qtys.entry(item.product_id.clone()).or_insert(0) += item.quantity;
+                }
+            }
+            for ri in &req.items {
+                let ordered = ord
+                    .items
+                    .iter()
+                    .find(|li| li.product_id == ri.product_id)
+                    .map(|li| li.quantity)
+                    .unwrap_or(0);
+                let already = prior_sku_qtys.get(&ri.product_id).copied().unwrap_or(0);
+                if already.saturating_add(ri.quantity) > ordered {
+                    return Err(FabricError::Conflict(format!(
+                        "cumulative return quantity for '{}' exceeds ordered quantity ({ordered})",
+                        ri.product_id
+                    )));
+                }
+            }
+        }
+        let computed_refund = if !req.items.is_empty() {
+            allocate_partial_return_refund_cents(&ord, &req.items)?
+        } else {
+            req.refund_amount_cents
+        };
+        if computed_refund <= 0 || computed_refund > remaining_eligible {
             return Err(FabricError::Conflict(format!(
-                "requested return ({}) exceeds remaining refundable balance ({remaining_eligible})",
-                req.refund_amount_cents
+                "requested return ({computed_refund}) exceeds remaining refundable balance ({remaining_eligible})"
             )));
         }
         let now = Utc::now();
@@ -293,8 +334,10 @@ impl CmsOpsStore {
             order_id: ord.order_id,
             customer_id: ord.customer_id,
             reason,
-            refund_amount_cents: req.refund_amount_cents,
+            refund_amount_cents: computed_refund,
             restock: req.restock,
+            items: req.items,
+            disposition: None,
             status: ReturnStatus::Requested,
             created_at: now,
             updated_at: now,
@@ -366,35 +409,80 @@ impl CmsOpsStore {
         let order_id = state.returns[idx].order_id.clone();
         let amount = state.returns[idx].refund_amount_cents;
         let reason = state.returns[idx].reason.clone();
-        let do_restock = state.returns[idx].restock
-            && state.returns[idx].status != ReturnStatus::Received
+        let return_items = state.returns[idx].items.clone();
+        let apply_disposition = state.returns[idx].status != ReturnStatus::Received
             && matches!(
                 target_status,
                 ReturnStatus::Received | ReturnStatus::Refunded
             );
+        let chosen_disp = req.disposition.unwrap_or(if state.returns[idx].restock {
+            ReturnDisposition::Restock
+        } else {
+            ReturnDisposition::WriteOffDamaged
+        });
+        if matches!(
+            target_status,
+            ReturnStatus::Received | ReturnStatus::Refunded
+        ) {
+            state.returns[idx].disposition = Some(chosen_disp);
+        }
 
-        if do_restock {
+        if apply_disposition {
             if let Some(ord) = state
                 .orders
                 .iter()
                 .find(|o| o.order_id == order_id)
                 .cloned()
             {
-                for line in &ord.items {
-                    if let Some(lvl) = state.inventory.iter_mut().find(|l| {
-                        l.product_id == line.product_id && l.warehouse_id == ord.warehouse_id
-                    }) {
-                        lvl.on_hand = lvl.on_hand.saturating_add(line.quantity);
+                let item_qtys: Vec<(String, i64)> = if !return_items.is_empty() {
+                    return_items
+                        .iter()
+                        .map(|ri| (ri.product_id.clone(), ri.quantity))
+                        .collect()
+                } else {
+                    ord.items
+                        .iter()
+                        .map(|li| (li.product_id.clone(), li.quantity))
+                        .collect()
+                };
+                for (pid, qty) in item_qtys {
+                    if let Some(lvl) = state
+                        .inventory
+                        .iter_mut()
+                        .find(|l| l.product_id == pid && l.warehouse_id == ord.warehouse_id)
+                    {
+                        match chosen_disp {
+                            ReturnDisposition::Restock => {
+                                lvl.on_hand = lvl.on_hand.saturating_add(qty);
+                            }
+                            ReturnDisposition::WriteOffDamaged => {
+                                lvl.damaged = lvl.damaged.saturating_add(qty);
+                            }
+                            ReturnDisposition::Quarantine => {
+                                lvl.quarantined = lvl.quarantined.saturating_add(qty);
+                            }
+                        }
                         lvl.updated_at = Utc::now();
                     }
+                    let (kind, desc) = match chosen_disp {
+                        ReturnDisposition::Restock => {
+                            (MovementKind::ReturnRestock, "Return restock")
+                        }
+                        ReturnDisposition::WriteOffDamaged => {
+                            (MovementKind::ReturnWriteOff, "Return write-off (damaged)")
+                        }
+                        ReturnDisposition::Quarantine => {
+                            (MovementKind::ReturnQuarantine, "Return quarantined")
+                        }
+                    };
                     Self::push_movement(
                         &mut state,
-                        &line.product_id,
+                        &pid,
                         &ord.warehouse_id,
-                        MovementKind::ReturnRestock,
-                        line.quantity,
+                        kind,
+                        qty,
                         Some(return_id.to_string()),
-                        format!("Return restock {return_id}"),
+                        format!("{desc} {return_id}"),
                         &actor.user_id,
                     );
                 }

@@ -551,8 +551,23 @@ impl CmsOpsStore {
             return Err(err);
         }
 
+        if actor.user_id == target_user_id
+            && req
+                .status
+                .as_ref()
+                .is_some_and(|st| *st != UserStatus::Active)
+        {
+            return Err(FabricError::Conflict(
+                "administrators cannot suspend their own account".to_string(),
+            ));
+        }
+
         if target.role == CmsRole::SiteOwner
-            && (new_role != CmsRole::SiteOwner || req.status == Some(UserStatus::Suspended))
+            && (new_role != CmsRole::SiteOwner
+                || req
+                    .status
+                    .as_ref()
+                    .is_some_and(|st| *st != UserStatus::Active))
         {
             let active_owners = state
                 .users

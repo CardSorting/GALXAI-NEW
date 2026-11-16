@@ -313,9 +313,179 @@ pub fn random_session_token(prefix: &str) -> String {
     )
 }
 
+/// Computes RFC 2104 HMAC-SHA256 over `data` using `key`.
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut k_pad = [0u8; 64];
+    if key.len() > 64 {
+        let mut h = Sha256::new();
+        h.update(key);
+        k_pad[..32].copy_from_slice(&h.finalize());
+    } else {
+        k_pad[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k_pad[i];
+        opad[i] ^= k_pad[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    outer.finalize().into()
+}
+
+/// Encodes arbitrary bytes into standard Base64 (RFC 4648).
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Verifies a Stripe `Stripe-Signature` header (`t=<unix>,v1=<hex>,...`) against raw wire body bytes.
+pub fn verify_stripe_webhook_signature(
+    secret: &str,
+    signature_header: &str,
+    raw_body: &[u8],
+    now_unix: i64,
+    tolerance_secs: i64,
+) -> Result<(), CryptoError> {
+    if secret.trim().is_empty() {
+        return Err(CryptoError::InvalidInput(
+            "stripe webhook secret must be non-empty".to_string(),
+        ));
+    }
+    let mut timestamp: Option<i64> = None;
+    let mut v1_sigs: Vec<String> = Vec::new();
+    for part in signature_header.split(',') {
+        let trimmed = part.trim();
+        if let Some(ts) = trimmed.strip_prefix("t=") {
+            timestamp = ts.parse::<i64>().ok();
+        } else if let Some(sig) = trimmed.strip_prefix("v1=") {
+            v1_sigs.push(sig.to_ascii_lowercase());
+        }
+    }
+    let ts = timestamp.ok_or_else(|| {
+        CryptoError::InvalidInput("missing timestamp in Stripe-Signature header".to_string())
+    })?;
+    let within_window = now_unix
+        .checked_sub(ts)
+        .map(|delta| delta.abs() <= tolerance_secs)
+        .unwrap_or(false);
+    if tolerance_secs > 0 && !within_window {
+        return Err(CryptoError::CipherFailure(
+            "Stripe-Signature timestamp outside replay tolerance window".to_string(),
+        ));
+    }
+    if v1_sigs.is_empty() {
+        return Err(CryptoError::InvalidInput(
+            "missing v1 signature in Stripe-Signature header".to_string(),
+        ));
+    }
+
+    let mut signed_payload = Vec::with_capacity(32 + raw_body.len());
+    signed_payload.extend_from_slice(ts.to_string().as_bytes());
+    signed_payload.push(b'.');
+    signed_payload.extend_from_slice(raw_body);
+    let expected_hex = hex::encode(hmac_sha256(secret.as_bytes(), &signed_payload));
+
+    if v1_sigs
+        .iter()
+        .any(|sig| constant_time_eq(sig.as_bytes(), expected_hex.as_bytes()))
+    {
+        Ok(())
+    } else {
+        Err(CryptoError::CipherFailure(
+            "Stripe-Signature HMAC verification failed".to_string(),
+        ))
+    }
+}
+
+/// Verifies an Adyen HMAC-SHA256 webhook signature (Base64-encoded) against raw wire body bytes.
+/// Accepts either a hex-encoded Adyen HMAC key or a raw UTF-8 secret string.
+pub fn verify_adyen_webhook_hmac(
+    hmac_key: &str,
+    signature_header_b64: &str,
+    raw_body: &[u8],
+) -> Result<(), CryptoError> {
+    let trimmed_key = hmac_key.trim();
+    if trimmed_key.is_empty() {
+        return Err(CryptoError::InvalidInput(
+            "adyen hmac key must be non-empty".to_string(),
+        ));
+    }
+    let sig_trimmed = signature_header_b64.trim();
+    if sig_trimmed.is_empty() {
+        return Err(CryptoError::InvalidInput(
+            "missing Adyen HMAC signature header".to_string(),
+        ));
+    }
+    let key_bytes =
+        if trimmed_key.len() % 2 == 0 && trimmed_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            hex::decode(trimmed_key).unwrap_or_else(|_| trimmed_key.as_bytes().to_vec())
+        } else {
+            trimmed_key.as_bytes().to_vec()
+        };
+    let expected_b64 = base64_encode(&hmac_sha256(&key_bytes, raw_body));
+    if constant_time_eq(sig_trimmed.as_bytes(), expected_b64.as_bytes()) {
+        Ok(())
+    } else {
+        Err(CryptoError::CipherFailure(
+            "Adyen HMAC signature verification failed".to_string(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stripe_and_adyen_hmac_webhook_signatures_verify_and_reject_tampering() {
+        let body = br#"{"event_id":"evt_1","order_id":"ord_1","status":"paid"}"#;
+        let secret = "whsec_test_stripe_secret";
+        let ts = 1_760_000_000i64;
+        let mut payload = format!("{ts}.").into_bytes();
+        payload.extend_from_slice(body);
+        let sig_hex = hex::encode(hmac_sha256(secret.as_bytes(), &payload));
+        let header = format!("t={ts},v1={sig_hex}");
+
+        assert!(verify_stripe_webhook_signature(secret, &header, body, ts + 10, 300).is_ok());
+        assert!(verify_stripe_webhook_signature(secret, &header, body, ts + 999, 300).is_err());
+        assert!(verify_stripe_webhook_signature(secret, &header, b"{}", ts + 10, 300).is_err());
+        assert!(verify_stripe_webhook_signature("wrong", &header, body, ts + 10, 300).is_err());
+
+        let adyen_key_hex = hex::encode(b"adyen-secret-key-bytes-01234567");
+        let adyen_key_bytes = hex::decode(&adyen_key_hex).unwrap();
+        let adyen_sig = base64_encode(&hmac_sha256(&adyen_key_bytes, body));
+        assert!(verify_adyen_webhook_hmac(&adyen_key_hex, &adyen_sig, body).is_ok());
+        assert!(verify_adyen_webhook_hmac(&adyen_key_hex, &adyen_sig, b"tampered").is_err());
+    }
 
     #[test]
     fn salted_password_hash_verifies_and_rejects_mismatch() {

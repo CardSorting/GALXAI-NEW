@@ -589,6 +589,7 @@ async fn test_cloudflare_do_multi_replica_cms_and_ops_coherence_without_redis() 
                 currency: Some("USD".to_string()),
                 initial_stock: Some(8),
                 supplier_id: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -639,6 +640,7 @@ async fn test_cloudflare_do_multi_replica_cms_and_ops_coherence_without_redis() 
                 discount_cents: Some(0),
                 tax_bps: Some(0),
                 payment_method: None,
+                ..Default::default()
             },
         )
         .unwrap();

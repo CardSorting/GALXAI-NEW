@@ -4,6 +4,9 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::domain::cms::ops_commerce_ext::{
+    CmsProductVariant, CmsShipmentEvent, FulfillmentStatus, ProductLifecycleStatus, ShipmentStatus,
+};
 use crate::domain::FabricError;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +53,10 @@ pub struct CmsProduct {
     pub price_cents: i64,
     pub currency: String,
     pub active: bool,
+    #[serde(default)]
+    pub status: ProductLifecycleStatus,
+    #[serde(default)]
+    pub variants: Vec<CmsProductVariant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier_id: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -70,12 +77,20 @@ pub struct InventoryLevel {
     pub warehouse_id: String,
     pub on_hand: i64,
     pub reserved: i64,
+    #[serde(default)]
+    pub committed: i64,
+    #[serde(default)]
+    pub damaged: i64,
+    #[serde(default)]
+    pub quarantined: i64,
+    #[serde(default)]
+    pub in_transit: i64,
     pub updated_at: DateTime<Utc>,
 }
 
 impl InventoryLevel {
     pub fn available(&self) -> i64 {
-        (self.on_hand - self.reserved).max(0)
+        (self.on_hand - self.reserved - self.damaged - self.quarantined).max(0)
     }
 }
 
@@ -88,6 +103,11 @@ pub enum MovementKind {
     Fulfill,
     ReturnRestock,
     ManualAdjust,
+    TransferOut,
+    TransferIn,
+    ExpireRelease,
+    ReturnWriteOff,
+    ReturnQuarantine,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +132,8 @@ pub struct StockReservation {
     pub warehouse_id: String,
     pub quantity: i64,
     pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -152,15 +174,27 @@ impl OrderStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaymentStatus {
+    Pending,
     Authorized,
     Captured,
+    Failed,
+    Ambiguous,
+    Voided,
     PartiallyRefunded,
     Refunded,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct OrderLineInput {
+    pub product_id: String,
+    pub quantity: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderLineItem {
     pub product_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
     pub sku: String,
     pub title: String,
     pub quantity: i64,
@@ -177,8 +211,20 @@ pub struct CmsOrder {
     pub subtotal_cents: i64,
     pub discount_cents: i64,
     pub tax_cents: i64,
+    #[serde(default)]
+    pub shipping_cents: i64,
     pub total_cents: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promo_code: Option<String>,
+    #[serde(default)]
+    pub policy_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shipping_address: Option<CustomerAddress>,
     pub status: OrderStatus,
+    #[serde(default)]
+    pub fulfillment_status: FulfillmentStatus,
     pub payment_status: PaymentStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -216,6 +262,12 @@ pub struct CmsShipment {
     pub carrier: String,
     pub tracking_number: String,
     pub status: String,
+    #[serde(default)]
+    pub shipment_status: ShipmentStatus,
+    #[serde(default)]
+    pub shipped_items: Vec<OrderLineItem>,
+    #[serde(default)]
+    pub events: Vec<CmsShipmentEvent>,
     pub shipped_at: DateTime<Utc>,
 }
 
@@ -276,6 +328,7 @@ mod tests {
 
         let lines = vec![OrderLineItem {
             product_id: "prod_1".to_string(),
+            variant_id: None,
             sku: "SKU-1".to_string(),
             title: "Plan".to_string(),
             quantity: 2,

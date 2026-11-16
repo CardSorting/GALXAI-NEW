@@ -12,6 +12,7 @@ pub mod models;
 pub mod ops_auth;
 pub mod ops_commands;
 pub mod ops_commerce;
+pub mod ops_commerce_ext;
 pub mod ops_support;
 pub mod policy;
 pub mod runtime;
@@ -42,6 +43,7 @@ pub use ops_auth::{
 };
 pub use ops_commands::*;
 pub use ops_commerce::*;
+pub use ops_commerce_ext::*;
 pub use ops_support::*;
 pub use policy::{
     allocate_unique_slug, build_app_domain, build_app_url, build_immutable_press_manifest_file,

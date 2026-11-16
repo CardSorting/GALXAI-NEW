@@ -7,6 +7,7 @@ import {
 import {
   buildCmsClientPortalSection,
   buildCmsClientPortalTypes,
+  buildCmsPortalRuntimeSource,
   buildCmsSpaLocaleSource,
 } from "./cms-portal-source.ts";
 
@@ -74,129 +75,7 @@ export function App(): React.ReactElement {
       return m ? decodeURIComponent(m[1]) : "";
     } catch { return ""; }
   })();
-  const portalTokenKey = "galxai_client_portal_tok_" + (liveSlug || "preview");
-  const [portalToken, setPortalToken] = useState<string>(() => {
-    try { return localStorage.getItem(portalTokenKey) || ""; } catch { return ""; }
-  });
-  const [portalUser, setPortalUser] = useState<ClientPortalUser | null>(null);
-  const [portalAuthMode, setPortalAuthMode] = useState<string>("customer_in");
-  const [portalName, setPortalName] = useState<string>("");
-  const [portalEmail, setPortalEmail] = useState<string>("");
-  const [portalPass, setPortalPass] = useState<string>("");
-  const [portalErr, setPortalErr] = useState<string>("");
-  const [portalProducts, setPortalProducts] = useState<ClientPortalProduct[]>([
-    { product_id: "prod_core_pro", sku: "ZN-PRO-01", title: "Pro Workspace License", price_cents: 4900 },
-    { product_id: "prod_hardware_key", sku: "ZN-KEY-02", title: "NFC Titanium Pass", price_cents: 7900 },
-  ]);
-  const [portalOrders, setPortalOrders] = useState<ClientPortalOrder[]>([]);
-
-  const hydratePortalOverview = async (tok: string) => {
-    if (!liveSlug || !tok) return;
-    try {
-      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/overview", {
-        headers: { "x-portal-token": tok },
-      });
-      if (res.status === 401 || res.status === 403) {
-        setPortalToken("");
-        setPortalUser(null);
-        setPortalOrders([]);
-        try { localStorage.removeItem(portalTokenKey); } catch {}
-        return;
-      }
-      if (!res.ok) return;
-      const snap = await res.json();
-      if (snap && snap.viewer) setPortalUser(snap.viewer);
-      if (snap && Array.isArray(snap.products) && snap.products.length > 0) setPortalProducts(snap.products);
-      if (snap && Array.isArray(snap.orders)) setPortalOrders(snap.orders);
-    } catch {}
-  };
-
-  useEffect(() => {
-    if (!liveSlug) return;
-    if (portalToken && !portalUser) {
-      void hydratePortalOverview(portalToken);
-      return;
-    }
-    void fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/catalog")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((prods) => {
-        if (Array.isArray(prods) && prods.length > 0) setPortalProducts(prods);
-      })
-      .catch(() => {});
-  }, [liveSlug, portalToken]);
-
-  const signOutPortal = async () => {
-    if (liveSlug && portalToken) {
-      await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/auth/logout", {
-        method: "POST",
-        headers: { "x-portal-token": portalToken },
-      }).catch(() => {});
-    }
-    setPortalUser(null);
-    setPortalToken("");
-    setPortalOrders([]);
-    try { localStorage.removeItem(portalTokenKey); } catch {}
-  };
-
-  const submitPortalAuth = async () => {
-    setPortalErr("");
-    if (portalPass.length < 8) {
-      setPortalErr("Password must be at least 8 characters.");
-      return;
-    }
-    if (liveSlug) {
-      try {
-        const ep = portalAuthMode === "customer_up" ? "/auth/register" : "/auth/login";
-        const body = portalAuthMode === "customer_up"
-          ? { display_name: portalName, email: portalEmail, password: portalPass }
-          : { email: portalEmail, password: portalPass, required_portal: portalAuthMode === "admin_in" ? "admin" : "customer" };
-        const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + ep, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          setPortalErr((data && data.error && data.error.message) || "Authentication failed.");
-          return;
-        }
-        setPortalToken(data.token);
-        setPortalUser(data.user);
-        try { localStorage.setItem(portalTokenKey, data.token); } catch {}
-        void hydratePortalOverview(data.token);
-        return;
-      } catch (e) {
-        setPortalErr("Network error during authentication.");
-        return;
-      }
-    }
-    if (portalAuthMode === "admin_in" && portalEmail.toLowerCase().includes("customer")) {
-      setPortalErr("Customer accounts cannot sign in to Staff Admin RBAC.");
-      return;
-    }
-    const mockKind = portalAuthMode === "admin_in" ? "staff" : "customer";
-    const mockRole = portalAuthMode === "admin_in" ? "ops_admin" : "customer_standard";
-    setPortalUser({ email: portalEmail, display_name: portalName || portalEmail.split("@")[0] || "User", account_kind: mockKind, role: mockRole });
-  };
-
-  const placePortalOrder = async (prod: ClientPortalProduct) => {
-    if (liveSlug && portalToken) {
-      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/orders", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-portal-token": portalToken },
-        body: JSON.stringify({ items: [{ product_id: prod.product_id, quantity: 1 }] }),
-      });
-      if (res.ok) {
-        const ord = await res.json();
-        setPortalOrders((prev: ClientPortalOrder[]) => [ord, ...prev]);
-        return;
-      }
-    }
-    setPortalOrders((prev: ClientPortalOrder[]) => [
-      { order_id: "ord_preview_" + Date.now().toString(36), total_cents: prod.price_cents, status: "confirmed", created_at: new Date().toISOString() },
-      ...prev,
-    ]);
-  };
+${buildCmsPortalRuntimeSource()}
 
   useEffect(() => {
     const onHashChange = () => {

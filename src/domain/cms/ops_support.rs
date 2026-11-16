@@ -9,7 +9,11 @@ use crate::domain::cms::ops_auth::{
 };
 use crate::domain::cms::ops_commerce::{
     CmsCustomer, CmsOrder, CmsPayment, CmsProduct, CmsRefund, CmsShipment, CmsSupplier,
-    CmsWarehouse, InventoryLevel, InventoryMovement, StockReservation,
+    CmsWarehouse, InventoryLevel, InventoryMovement, OrderLineInput, StockReservation,
+};
+use crate::domain::cms::ops_commerce_ext::{
+    CmsCart, CmsCheckoutSession, CmsPaymentAttempt, CmsPromotion, OperationalException,
+    ReturnDisposition,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +95,10 @@ pub struct CmsReturnRequest {
     pub reason: String,
     pub refund_amount_cents: i64,
     pub restock: bool,
+    #[serde(default)]
+    pub items: Vec<OrderLineInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<ReturnDisposition>,
     pub status: ReturnStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -189,6 +197,24 @@ pub struct OpsSiteState {
     pub activities: Vec<ActivityEvent>,
     #[serde(default)]
     pub audit_logs: Vec<AuditRecord>,
+    #[serde(default)]
+    pub carts: Vec<CmsCart>,
+    #[serde(default)]
+    pub checkouts: Vec<CmsCheckoutSession>,
+    #[serde(default)]
+    pub promotions: Vec<CmsPromotion>,
+    #[serde(default)]
+    pub payment_attempts: Vec<CmsPaymentAttempt>,
+    #[serde(default)]
+    pub exceptions: Vec<OperationalException>,
+    #[serde(default)]
+    pub processed_event_ids: Vec<String>,
+    #[serde(default = "default_policy_version")]
+    pub policy_version: String,
+}
+
+fn default_policy_version() -> String {
+    "c17.v1".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,6 +236,10 @@ pub struct OpsOverviewCounters {
     pub open_tasks: usize,
     pub staff_count: usize,
     pub customer_user_count: usize,
+    #[serde(default)]
+    pub open_exceptions: usize,
+    #[serde(default)]
+    pub active_promotions: usize,
 }
 
 /// Role-filtered operations snapshot returned to authenticated Portal or Admin UI.
@@ -219,6 +249,8 @@ pub struct OpsWorkspaceSnapshot {
     pub app_id: String,
     #[serde(default)]
     pub state_version: u64,
+    #[serde(default)]
+    pub policy_version: String,
     pub viewer: PortalUser,
     pub viewer_permissions: Vec<String>,
     pub counters: OpsOverviewCounters,
@@ -238,6 +270,14 @@ pub struct OpsWorkspaceSnapshot {
     pub users: Vec<PortalUser>,
     pub activities: Vec<ActivityEvent>,
     pub audit_logs: Vec<AuditRecord>,
+    #[serde(default)]
+    pub promotions: Vec<CmsPromotion>,
+    #[serde(default)]
+    pub payment_attempts: Vec<CmsPaymentAttempt>,
+    #[serde(default)]
+    pub checkouts: Vec<CmsCheckoutSession>,
+    #[serde(default)]
+    pub exceptions: Vec<OperationalException>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,6 +354,7 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
             slug: state.slug.clone(),
             app_id: state.app_id.clone(),
             state_version: state.state_version,
+            policy_version: state.policy_version.clone(),
             viewer: viewer.clone(),
             viewer_permissions: perms,
             counters: OpsOverviewCounters {
@@ -332,6 +373,8 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
                 open_tasks: 0,
                 staff_count: 0,
                 customer_user_count: 1,
+                open_exceptions: 0,
+                active_promotions: state.promotions.iter().filter(|p| p.active).count(),
             },
             customers: own_customers,
             suppliers: Vec::new(),
@@ -342,7 +385,17 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
                 .cloned()
                 .collect(),
             warehouses: Vec::new(),
-            inventory: state.inventory.clone(),
+            inventory: state
+                .inventory
+                .iter()
+                .map(|lvl| InventoryLevel {
+                    committed: 0,
+                    damaged: 0,
+                    quarantined: 0,
+                    in_transit: 0,
+                    ..lvl.clone()
+                })
+                .collect(),
             movements: Vec::new(),
             orders: own_orders,
             payments: own_payments,
@@ -354,6 +407,15 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
             users: vec![viewer.clone()],
             activities: Vec::new(),
             audit_logs: Vec::new(),
+            promotions: state
+                .promotions
+                .iter()
+                .filter(|p| p.active)
+                .cloned()
+                .collect(),
+            payment_attempts: Vec::new(),
+            checkouts: Vec::new(),
+            exceptions: Vec::new(),
         };
     }
 
@@ -363,6 +425,7 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
         slug: state.slug.clone(),
         app_id: state.app_id.clone(),
         state_version: state.state_version,
+        policy_version: state.policy_version.clone(),
         viewer: viewer.clone(),
         viewer_permissions: perms,
         counters: OpsOverviewCounters {
@@ -387,6 +450,14 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
                 .count(),
             staff_count: state.users.iter().filter(|u| u.role.is_staff()).count(),
             customer_user_count: state.users.iter().filter(|u| !u.role.is_staff()).count(),
+            open_exceptions: state
+                .exceptions
+                .iter()
+                .filter(|e| {
+                    e.status != crate::domain::cms::ops_commerce_ext::ExceptionStatus::Resolved
+                })
+                .count(),
+            active_promotions: state.promotions.iter().filter(|p| p.active).count(),
         },
         customers: if has(CmsPermission::CustomersRead) {
             state.customers.clone()
@@ -453,6 +524,25 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
         activities: state.activities.clone(),
         audit_logs: if has(CmsPermission::AuditRead) {
             state.audit_logs.clone()
+        } else {
+            Vec::new()
+        },
+        promotions: state.promotions.clone(),
+        payment_attempts: if has(CmsPermission::OrdersRead) || has(CmsPermission::PaymentsRefund) {
+            state.payment_attempts.clone()
+        } else {
+            Vec::new()
+        },
+        checkouts: if has(CmsPermission::OrdersRead) {
+            state.checkouts.clone()
+        } else {
+            Vec::new()
+        },
+        exceptions: if has(CmsPermission::ResolveExceptions)
+            || has(CmsPermission::OrdersRead)
+            || has(CmsPermission::FulfillmentShip)
+        {
+            state.exceptions.clone()
         } else {
             Vec::new()
         },

@@ -35,7 +35,7 @@ This map describes the repository as organized today. The authoritative path-to-
 ### Domain
 
 - `src/domain/interfaces/`: adapter and orchestration contracts.
-- `src/domain/cms/`: multi-tenant `HEAV3NS-PRESS` / `HEAV3NS-MICRO` CMS models, policies, runtime manifests, zero-maintenance analytics/Link-in-Bio domain logic (`analytics.rs`), and Live Messenger chat models/commands (`chat.rs`, `chat_commands.rs`).
+- `src/domain/cms/`: multi-tenant `HEAV3NS-PRESS` / `HEAV3NS-MICRO` CMS models, policies, runtime manifests, zero-maintenance analytics/Link-in-Bio domain logic (`analytics.rs`), Live Messenger chat (`chat.rs`, `chat_commands.rs`), and Enterprise Admin/RBAC & Unified Commerce (`ops_auth.rs`, `ops_commerce.rs`, `ops_commerce_ext.rs`, `ops_support.rs`, `ops_commands.rs`).
 - `src/domain/commission12/`: provider execution profiles, price assumptions, and replay records.
 - `src/domain/composition/`: workload composition policy and decision models.
 - `src/domain/mechanism_attribution/`: contribution and interaction attribution types.
@@ -46,12 +46,12 @@ This map describes the repository as organized today. The authoritative path-to-
 - `src/core/joyride/`: identity, cache, compression, summaries, statistics, and single-flight coordination.
 - `src/core/simulation/`: workloads, schedulers, fault injection, comparative studies, reporting, economics, and saturation/capacity studies.
 - `src/execution.rs` and `src/federation.rs`: durable run orchestration, `CmsChatSignal` real-time broadcast hub, and tenant/pool/shard coordination.
-- `src/infrastructure/`: `cms_analytics` (Link-in-Bio/channel analytics), `cms_chat` (R2-backed live chat threads, capability isolation & presence), `press_bridge` (`ICmsBridge`), `cloudflare`, `distributed`, and `sse_dialects`/`sse_stream`.
+- `src/infrastructure/`: `cms_analytics` (Link-in-Bio/channel analytics), `cms_chat` (R2-backed live chat threads, capability isolation & presence), `cms_ops*` (Enterprise Auth/RBAC, Catalog, Commerce, Fulfillment, Enterprise Checkout/Promos/Webhooks/Exceptions, & Service), `cf_coordination`, `r2_coherence`, `press_bridge*` (`ICmsBridge`), `cloudflare`, `distributed`, and `sse_dialects`/`sse_stream`.
 
 ### Plumbing & UI HTTP
 
 - `src/plumbing/`: `crypto`, `html`, `prng`, `qr` (ISO/IEC 18004 V1–V14 ECC-M SVG encoder), `sync`, and `joy_zoning`.
-- `src/ui/`: `cas_api`, `cms_api`, `cms_chat_api`, `cms_renderer`, `cms_messenger_renderer`, `cms_bio_renderer`, `cms_nav`, and `cms_feeds`.
+- `src/ui/`: `cas_api`, `cms_api`, `cms_chat_api`, `cms_ops_api`, `cms_ops_c17_api`, `cms_portal_renderer`, `cms_renderer`, `cms_renderer_sections`, `cms_messenger_renderer`, `cms_bio_renderer`, `cms_host`, `cms_nav`, and `cms_feeds`.
 
 ### Documentation collections
 

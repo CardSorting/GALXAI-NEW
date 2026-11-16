@@ -196,16 +196,50 @@ export function buildCmsClientPortalSection(): string {
                         <div className="text-xs font-semibold">{prod.title}</div>
                         <div className="cms-muted font-mono text-[10px]">{prod.sku} · {"$" + (prod.price_cents / 100).toFixed(2)}</div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void placePortalOrder(prod)}
-                        className="accent-btn px-2.5 py-1 text-[11px] font-semibold"
-                      >
-                        Order
-                      </button>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void addToPortalCart(prod)}
+                          className="cms-surface border px-2 py-1 text-[11px] font-medium"
+                        >
+                          + Cart
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void placePortalOrder(prod)}
+                          className="accent-btn px-2.5 py-1 text-[11px] font-semibold"
+                        >
+                          Order
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
+
+                {portalCartItems.length > 0 && (
+                  <div className="cms-surface border p-3 space-y-2 text-xs">
+                    <div className="flex items-center justify-between font-semibold">
+                      <span>Shopping Cart ({portalCartItems.reduce((s: number, i: { quantity: number }) => s + i.quantity, 0)} items)</span>
+                      <span>{"$" + (portalCartItems.reduce((s: number, i: { unit_price_cents: number; quantity: number }) => s + i.unit_price_cents * i.quantity, 0) / 100).toFixed(2)}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        value={portalPromoCode}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPortalPromoCode(e.target.value)}
+                        placeholder="Promo code (e.g. WELCOME10)"
+                        className="cms-surface border px-2 py-1 text-xs flex-1 min-w-[140px]"
+                      />
+                      <button type="button" onClick={() => void validatePortalPromo()} className="cms-surface border px-2.5 py-1 text-xs">
+                        Apply Promo
+                      </button>
+                      <button type="button" onClick={() => void checkoutPortalCart()} className="accent-btn px-3 py-1 text-xs font-semibold">
+                        Checkout Cart
+                      </button>
+                    </div>
+                    {portalPromoNote && <div className="cms-muted text-[11px]">{portalPromoNote}</div>}
+                  </div>
+                )}
 
                 {portalOrders.length > 0 && (
                   <div className="space-y-1.5">
@@ -231,4 +265,216 @@ export function buildCmsClientPortalSection(): string {
               </div>
             )}
           </section>`;
+}
+
+export function buildCmsPortalRuntimeSource(): string {
+  return `  const portalTokenKey = "galxai_client_portal_tok_" + (liveSlug || "preview");
+  const [portalToken, setPortalToken] = useState<string>(() => {
+    try { return localStorage.getItem(portalTokenKey) || ""; } catch { return ""; }
+  });
+  const [portalUser, setPortalUser] = useState<ClientPortalUser | null>(null);
+  const [portalAuthMode, setPortalAuthMode] = useState<string>("customer_in");
+  const [portalName, setPortalName] = useState<string>("");
+  const [portalEmail, setPortalEmail] = useState<string>("");
+  const [portalPass, setPortalPass] = useState<string>("");
+  const [portalErr, setPortalErr] = useState<string>("");
+  const [portalProducts, setPortalProducts] = useState<ClientPortalProduct[]>([
+    { product_id: "prod_core_pro", sku: "ZN-PRO-01", title: "Pro Workspace License", price_cents: 4900 },
+    { product_id: "prod_hardware_key", sku: "ZN-KEY-02", title: "NFC Titanium Pass", price_cents: 7900 },
+  ]);
+  const [portalOrders, setPortalOrders] = useState<ClientPortalOrder[]>([]);
+  const [portalCartItems, setPortalCartItems] = useState<{ product_id: string; sku: string; title: string; quantity: number; unit_price_cents: number }[]>([]);
+  const [portalPromoCode, setPortalPromoCode] = useState<string>("");
+  const [portalPromoNote, setPortalPromoNote] = useState<string>("");
+  const [guestCartId] = useState<string>(() =>
+    "guest_" + (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "")
+      : Date.now().toString(36) + Math.random().toString(36).slice(2, 10))
+  );
+
+  const hydratePortalOverview = async (tok: string) => {
+    if (!liveSlug || !tok) return;
+    try {
+      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/overview", {
+        headers: { "x-portal-token": tok },
+      });
+      if (res.status === 401 || res.status === 403) {
+        setPortalToken("");
+        setPortalUser(null);
+        setPortalOrders([]);
+        try { localStorage.removeItem(portalTokenKey); } catch {}
+        return;
+      }
+      if (!res.ok) return;
+      const snap = await res.json();
+      if (snap && snap.viewer) setPortalUser(snap.viewer);
+      if (snap && Array.isArray(snap.products) && snap.products.length > 0) setPortalProducts(snap.products);
+      if (snap && Array.isArray(snap.orders)) setPortalOrders(snap.orders);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!liveSlug) return;
+    if (portalToken && !portalUser) {
+      void hydratePortalOverview(portalToken);
+      return;
+    }
+    void fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/catalog")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((prods) => {
+        if (Array.isArray(prods) && prods.length > 0) setPortalProducts(prods);
+      })
+      .catch(() => {});
+  }, [liveSlug, portalToken]);
+
+  const signOutPortal = async () => {
+    if (liveSlug && portalToken) {
+      await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/auth/logout", {
+        method: "POST",
+        headers: { "x-portal-token": portalToken },
+      }).catch(() => {});
+    }
+    setPortalUser(null);
+    setPortalToken("");
+    setPortalOrders([]);
+    try { localStorage.removeItem(portalTokenKey); } catch {}
+  };
+
+  const submitPortalAuth = async () => {
+    setPortalErr("");
+    if (portalPass.length < 8) {
+      setPortalErr("Password must be at least 8 characters.");
+      return;
+    }
+    if (liveSlug) {
+      try {
+        const ep = portalAuthMode === "customer_up" ? "/auth/register" : "/auth/login";
+        const body = portalAuthMode === "customer_up"
+          ? { display_name: portalName, email: portalEmail, password: portalPass }
+          : { email: portalEmail, password: portalPass, required_portal: portalAuthMode === "admin_in" ? "admin" : "customer" };
+        const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + ep, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setPortalErr((data && data.error && data.error.message) || "Authentication failed.");
+          return;
+        }
+        setPortalToken(data.token);
+        setPortalUser(data.user);
+        try { localStorage.setItem(portalTokenKey, data.token); } catch {}
+        void hydratePortalOverview(data.token);
+        return;
+      } catch (e) {
+        setPortalErr("Network error during authentication.");
+        return;
+      }
+    }
+    if (portalAuthMode === "admin_in" && portalEmail.toLowerCase().includes("customer")) {
+      setPortalErr("Customer accounts cannot sign in to Staff Admin RBAC.");
+      return;
+    }
+    const mockKind = portalAuthMode === "admin_in" ? "staff" : "customer";
+    const mockRole = portalAuthMode === "admin_in" ? "ops_admin" : "customer_standard";
+    setPortalUser({ email: portalEmail, display_name: portalName || portalEmail.split("@")[0] || "User", account_kind: mockKind, role: mockRole });
+  };
+
+  const addToPortalCart = async (prod: ClientPortalProduct) => {
+    setPortalErr("");
+    if (liveSlug) {
+      const headers: Record<string, string> = { "content-type": "application/json", "x-cart-token": guestCartId };
+      if (portalToken) headers["x-portal-token"] = portalToken;
+      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/cart/items", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ product_id: prod.product_id, quantity: 1 }),
+      });
+      if (res.ok) {
+        const cart = await res.json();
+        if (cart && Array.isArray(cart.items)) setPortalCartItems(cart.items);
+        return;
+      }
+    }
+    setPortalCartItems((prev) => {
+      const idx = prev.findIndex((i) => i.product_id === prod.product_id);
+      if (idx >= 0) {
+        return prev.map((i, k) => (k === idx ? { ...i, quantity: i.quantity + 1 } : i));
+      }
+      return [...prev, { product_id: prod.product_id, sku: prod.sku, title: prod.title, quantity: 1, unit_price_cents: prod.price_cents }];
+    });
+  };
+
+  const validatePortalPromo = async () => {
+    setPortalPromoNote("");
+    if (!portalPromoCode.trim()) return;
+    if (liveSlug) {
+      const subtotal = portalCartItems.reduce((s, i) => s + i.unit_price_cents * i.quantity, 0);
+      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/promotions/validate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: portalPromoCode.trim(), subtotal_cents: subtotal }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPortalPromoNote(data.valid ? ("Applied: -$" + ((data.discount_cents || 0) / 100).toFixed(2)) : (data.reason || "Invalid code"));
+        return;
+      }
+    }
+    setPortalPromoNote("Promo " + portalPromoCode.trim().toUpperCase() + " ready for checkout");
+  };
+
+  const checkoutPortalCart = async () => {
+    if (portalCartItems.length === 0) return;
+    setPortalErr("");
+    if (liveSlug) {
+      const headers: Record<string, string> = { "content-type": "application/json", "x-cart-token": guestCartId };
+      if (portalToken) headers["x-portal-token"] = portalToken;
+      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/cart/checkout", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          guest_email: portalUser ? undefined : (portalEmail || "guest@example.com"),
+          promo_code: portalPromoCode.trim() || undefined,
+          idempotency_key: "chk_" + Date.now().toString(36),
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.order) setPortalOrders((prev: ClientPortalOrder[]) => [data.order, ...prev]);
+        setPortalCartItems([]);
+        setPortalPromoNote("");
+        return;
+      }
+      const errJson = await res.json().catch(() => null);
+      setPortalErr((errJson && errJson.error && errJson.error.message) || "Checkout failed");
+      return;
+    }
+    const total = portalCartItems.reduce((s, i) => s + i.unit_price_cents * i.quantity, 0);
+    setPortalOrders((prev: ClientPortalOrder[]) => [
+      { order_id: "ord_preview_" + Date.now().toString(36), total_cents: total, status: "confirmed", created_at: new Date().toISOString() },
+      ...prev,
+    ]);
+    setPortalCartItems([]);
+  };
+
+  const placePortalOrder = async (prod: ClientPortalProduct) => {
+    if (liveSlug && portalToken) {
+      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-portal-token": portalToken },
+        body: JSON.stringify({ items: [{ product_id: prod.product_id, quantity: 1 }] }),
+      });
+      if (res.ok) {
+        const ord = await res.json();
+        setPortalOrders((prev: ClientPortalOrder[]) => [ord, ...prev]);
+        return;
+      }
+    }
+    setPortalOrders((prev: ClientPortalOrder[]) => [
+      { order_id: "ord_preview_" + Date.now().toString(36), total_cents: prod.price_cents, status: "confirmed", created_at: new Date().toISOString() },
+      ...prev,
+    ]);
+  };`;
 }

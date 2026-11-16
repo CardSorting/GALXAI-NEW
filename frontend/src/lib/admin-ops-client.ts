@@ -76,6 +76,10 @@ export interface InventoryLevelRecord {
   warehouse_id: string;
   on_hand: number;
   reserved: number;
+  committed?: number;
+  damaged?: number;
+  quarantined?: number;
+  in_transit?: number;
   updated_at: string;
 }
 
@@ -97,6 +101,9 @@ export interface CmsOrderRecord {
   total_cents: number;
   status: string;
   payment_status: string;
+  fulfillment_status?: string;
+  promo_code?: string;
+  policy_version?: string;
   created_at: string;
 }
 
@@ -201,6 +208,31 @@ export interface InventoryMovementRecord {
   created_at: string;
 }
 
+export interface CmsPromotionRecord {
+  promo_id: string;
+  code: string;
+  kind: "percentage" | "fixed_cents" | "free_shipping";
+  value: number;
+  min_subtotal_cents: number;
+  max_redemptions?: number;
+  redemptions: number;
+  active: boolean;
+  expires_at?: string;
+}
+
+export interface OperationalExceptionRecord {
+  exception_id: string;
+  kind: string;
+  severity: string;
+  status: "open" | "resolved";
+  reference_type: string;
+  reference_id: string;
+  summary: string;
+  resolution_note?: string;
+  created_at: string;
+  resolved_at?: string;
+}
+
 export interface OpsWorkspaceSnapshot {
   slug: string;
   app_id: string;
@@ -215,6 +247,7 @@ export interface OpsWorkspaceSnapshot {
     open_tickets: number;
     pending_returns: number;
     open_tasks: number;
+    open_exceptions?: number;
     staff_count: number;
     customer_user_count: number;
   };
@@ -231,6 +264,8 @@ export interface OpsWorkspaceSnapshot {
   tickets: CmsTicketRecord[];
   returns: CmsReturnRecord[];
   tasks: CmsTaskRecord[];
+  promotions?: CmsPromotionRecord[];
+  exceptions?: OperationalExceptionRecord[];
   users: PortalUserView[];
   audit_logs: AuditRecordView[];
 }
@@ -307,4 +342,69 @@ export async function portalFetch<T>(
 
 export function formatCents(cents: number): string {
   return `$${(Number(cents || 0) / 100).toFixed(2)}`;
+}
+
+export function createPromotion(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  body: { code: string; kind: "percentage" | "fixed_cents" | "free_shipping"; value: number; min_subtotal_cents?: number; max_redemptions?: number },
+  tenantBearer?: string,
+) {
+  return portalFetch<CmsPromotionRecord>(baseUrl, siteRef, "/ops/promotions", {
+    method: "POST",
+    portalToken: token,
+    tenantBearer,
+    body,
+  });
+}
+
+export function transferInventory(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  body: { product_id: string; from_warehouse_id: string; to_warehouse_id: string; quantity: number; reason: string },
+  tenantBearer?: string,
+) {
+  return portalFetch<{ movements: InventoryMovementRecord[] }>(baseUrl, siteRef, "/ops/inventory/transfer", {
+    method: "POST",
+    portalToken: token,
+    tenantBearer,
+    body,
+  });
+}
+
+export function expireReservations(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  tenantBearer?: string,
+) {
+  return portalFetch<{ released_count: number }>(baseUrl, siteRef, "/ops/inventory/expire-reservations", {
+    method: "POST",
+    portalToken: token,
+    tenantBearer,
+    body: {},
+  });
+}
+
+export function resolveException(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  exceptionId: string,
+  resolutionNote: string,
+  tenantBearer?: string,
+) {
+  return portalFetch<OperationalExceptionRecord>(
+    baseUrl,
+    siteRef,
+    `/ops/exceptions/${encodeURIComponent(exceptionId)}/resolve`,
+    {
+      method: "POST",
+      portalToken: token,
+      tenantBearer,
+      body: { resolution_note: resolutionNote },
+    },
+  );
 }

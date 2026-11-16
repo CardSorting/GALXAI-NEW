@@ -56,6 +56,11 @@ To run an isolated local stack for internal testing without modifying or deployi
    ```
    Uses [cloudflare/wrangler.local.toml](../cloudflare/wrangler.local.toml) and [cloudflare/local-seed.sql](../cloudflare/local-seed.sql) with `wrangler dev --local`, routing `GalxaiContainer` via `LOCAL_CONTAINER_URL` (`http://127.0.0.1:8080`) while keeping [cloudflare/wrangler.toml](../cloudflare/wrangler.toml) untouched for production.
 
+## Scheduled Cron Sweeps & Multi-Replica CMS Coordination
+
+- **Cron Reservation Sweeper**: The Worker `scheduled()` handler ([`cloudflare/src/worker.ts`](../cloudflare/src/worker.ts), triggered by `[triggers] crons = ["*/1 * * * *"]`) sweeps stale D1 outbox/run heartbeats and dispatches `POST /internal/cms/ops/expire-reservations` (authenticated via `x-galxai-internal-secret`) to `GalxaiContainer` so expired CMS stock reservations are released automatically across active tenants.
+- **Zero-Redis CMS Coordination**: In `--cloudflare` mode, `CmsOpsStore` and `Heav3nsPressBridge` use `CmsCoordinationDO` SQLite leases/CAS (`GALXAI_CF_COORDINATION_URL`) and R2 conditional S3 `If-Match`/`If-None-Match` preconditions, while `/ops/payments/webhook` enforces fail-closed Stripe/Adyen HMAC signature verification when `GALXAI_CLOUDFLARE=1`. See [KB-09](knowledgebase/09-cms-admin-panel-rbac-auth-and-enterprise-ops.md).
+
 3. **Automated Local E2E Smoke Test**:
    ```bash
    npm run test:local

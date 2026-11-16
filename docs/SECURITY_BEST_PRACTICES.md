@@ -20,6 +20,12 @@ The current implementation is a local model with in-memory storage and a simulat
 - Verify tenant identity, object path, manifest, and content digest when loading durable artifacts.
 - Bound request sizes, output buffers, retries, event retention, and shared state.
 
+## CMS Portal Auth, RBAC & Payment Webhooks
+
+- Isolate `AccountKind::Customer` (`cusr_`) from `AccountKind::Staff` (`cadm_`) with OWASP Argon2id password hashes, constant-time unknown-email verification, brute-force lockouts, and per-user session caps (`16`).
+- Verify external payment gateway webhooks on raw wire bytes (`Stripe-Signature` with 300s replay tolerance or Adyen Base64 HMAC) in constant time with bounded payload sizes (`<= 256 KiB`) and fail-closed `GALXAI_INTERNAL_SECRET` checks on internal cron endpoints (`/internal/cms/ops/expire-reservations`).
+- Enforce server-authoritative pricing, atomic single-lock cart checkout, and `Customer` discount/return/exception-queue isolation; see [KB-09](knowledgebase/09-cms-admin-panel-rbac-auth-and-enterprise-ops.md).
+
 ## Change and incident handling
 
 - Review cryptography and tenant-boundary changes independently from ordinary refactors.

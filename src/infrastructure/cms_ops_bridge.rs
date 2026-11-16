@@ -264,4 +264,120 @@ impl ICmsOpsBridge for CmsOpsStore {
     fn start_coherence_subscriber(&self) -> bool {
         CmsOpsStore::spawn_coherence_subscriber(self).is_some()
     }
+
+    fn get_or_create_cart(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+    ) -> Result<crate::domain::types::CmsCart, FabricError> {
+        self.get_or_create_cart_impl(slug, app_id, token, guest_token)
+    }
+
+    fn add_cart_item(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        req: crate::domain::types::AddCartItemRequest,
+    ) -> Result<crate::domain::types::CmsCart, FabricError> {
+        self.add_cart_item_impl(slug, app_id, token, guest_token, req)
+    }
+
+    fn remove_cart_item(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        product_id: &str,
+    ) -> Result<crate::domain::types::CmsCart, FabricError> {
+        self.remove_cart_item_impl(slug, app_id, token, guest_token, product_id)
+    }
+
+    fn checkout_cart(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        req: crate::domain::types::CheckoutCartRequest,
+    ) -> Result<crate::domain::types::CmsOrder, FabricError> {
+        self.checkout_cart_impl(slug, app_id, token, guest_token, req)
+    }
+
+    fn create_promotion(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::CreatePromotionRequest,
+    ) -> Result<crate::domain::types::CmsPromotion, FabricError> {
+        self.create_promotion_impl(slug, token, req)
+    }
+
+    fn validate_promotion(
+        &self,
+        slug: &str,
+        app_id: &str,
+        req: crate::domain::types::ValidatePromoRequest,
+    ) -> Result<crate::domain::types::ValidatePromoResponse, FabricError> {
+        self.validate_promotion_impl(slug, app_id, req)
+    }
+
+    fn transfer_inventory(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::TransferInventoryRequest,
+    ) -> Result<InventoryLevel, FabricError> {
+        self.transfer_inventory_impl(slug, token, req)
+    }
+
+    fn expire_reservations(&self, slug: &str, token: &str) -> Result<usize, FabricError> {
+        self.expire_reservations_impl(slug, token)
+    }
+
+    fn expire_all_reservations(&self) -> Result<(usize, usize), FabricError> {
+        self.expire_all_reservations_impl()
+    }
+
+    fn capture_payment(
+        &self,
+        slug: &str,
+        token: &str,
+        order_id: &str,
+    ) -> Result<crate::domain::types::CmsPayment, FabricError> {
+        self.capture_payment_impl(slug, token, order_id)
+    }
+
+    fn process_payment_webhook(
+        &self,
+        slug: &str,
+        app_id: &str,
+        req: crate::domain::types::PaymentWebhookRequest,
+    ) -> Result<crate::domain::types::CmsOrder, FabricError> {
+        self.process_payment_webhook_impl(slug, app_id, req)
+    }
+
+    fn record_shipment_event(
+        &self,
+        slug: &str,
+        token: &str,
+        shipment_id: &str,
+        req: crate::domain::types::RecordShipmentEventRequest,
+    ) -> Result<crate::domain::types::CmsShipment, FabricError> {
+        self.record_shipment_event_impl(slug, token, shipment_id, req)
+    }
+
+    fn resolve_exception(
+        &self,
+        slug: &str,
+        token: &str,
+        exception_id: &str,
+        req: crate::domain::types::ResolveExceptionRequest,
+    ) -> Result<crate::domain::types::OperationalException, FabricError> {
+        self.resolve_exception_impl(slug, token, exception_id, req)
+    }
 }

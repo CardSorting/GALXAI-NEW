@@ -11,8 +11,9 @@ use uuid::Uuid;
 
 use crate::domain::types::{
     authorize_staff, normalize_reason, ActivityEvent, AuditOutcome, AuditRecord, CmsPermission,
-    CmsProduct, CmsSupplier, CmsWarehouse, FabricError, InventoryLevel, InventoryMovement,
-    MovementKind, OpsSiteState, PortalSession, PortalUser, UserStatus,
+    CmsProduct, CmsPromotion, CmsSupplier, CmsWarehouse, FabricError, InventoryLevel,
+    InventoryMovement, MovementKind, OpsSiteState, PortalSession, PortalUser,
+    ProductLifecycleStatus, PromotionKind, UserStatus,
 };
 use crate::infrastructure::cf_coordination::CloudflareCoordinationClient;
 use crate::infrastructure::cms_coherence::{CoherenceCoordinator, DistributedLeaseGuard};
@@ -388,12 +389,37 @@ impl CmsOpsStore {
 
     fn seed_site_defaults(state: &mut OpsSiteState) {
         let now = Utc::now();
+        if state.policy_version.is_empty() {
+            state.policy_version = "c17.v1".to_string();
+        }
         if state.warehouses.is_empty() {
             state.warehouses.push(CmsWarehouse {
                 warehouse_id: "wh_primary".to_string(),
                 code: "WH-01".to_string(),
                 name: "Primary Fulfillment Center".to_string(),
                 location: "US-West Edge Hub".to_string(),
+                created_at: now,
+            });
+            state.warehouses.push(CmsWarehouse {
+                warehouse_id: "wh_east".to_string(),
+                code: "WH-02".to_string(),
+                name: "East Edge Fulfillment".to_string(),
+                location: "US-East Edge Hub".to_string(),
+                created_at: now,
+            });
+        }
+        if state.promotions.is_empty() {
+            state.promotions.push(CmsPromotion {
+                promo_id: "promo_welcome10".to_string(),
+                code: "WELCOME10".to_string(),
+                kind: PromotionKind::PercentBps,
+                value: 1000,
+                min_order_cents: 1000,
+                max_discount_cents: Some(50_000),
+                active: true,
+                expires_at: None,
+                usage_limit: None,
+                used_count: 0,
                 created_at: now,
             });
         }
@@ -415,6 +441,8 @@ impl CmsOpsStore {
                 price_cents: 4900,
                 currency: "USD".to_string(),
                 active: true,
+                status: ProductLifecycleStatus::Active,
+                variants: Vec::new(),
                 supplier_id: Some("sup_zenith".to_string()),
                 created_at: now,
             };
@@ -426,6 +454,8 @@ impl CmsOpsStore {
                 price_cents: 7900,
                 currency: "USD".to_string(),
                 active: true,
+                status: ProductLifecycleStatus::Active,
+                variants: Vec::new(),
                 supplier_id: Some("sup_zenith".to_string()),
                 created_at: now,
             };
@@ -437,6 +467,10 @@ impl CmsOpsStore {
                     warehouse_id: "wh_primary".to_string(),
                     on_hand: qty,
                     reserved: 0,
+                    committed: 0,
+                    damaged: 0,
+                    quarantined: 0,
+                    in_transit: 0,
                     updated_at: now,
                 });
                 Self::push_movement(

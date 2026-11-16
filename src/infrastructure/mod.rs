@@ -9,6 +9,8 @@ mod cms_ops_auth;
 mod cms_ops_bridge;
 mod cms_ops_catalog;
 mod cms_ops_commerce;
+mod cms_ops_enterprise;
+mod cms_ops_fulfillment;
 mod cms_ops_service;
 pub mod distributed;
 mod ledger_ops;

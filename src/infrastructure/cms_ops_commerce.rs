@@ -7,15 +7,56 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::domain::types::{
-    authorize_staff, compute_order_totals, validate_display_name, AccountKind, AuditOutcome,
-    CmsOrder, CmsPayment, CmsPermission, CmsRefund, CmsShipment, CreateOrderRequest, FabricError,
-    FulfillOrderRequest, IssueRefundRequest, MovementKind, OpsSiteState, OrderLineItem,
-    OrderStatus, PaymentStatus, StockReservation, TransitionOrderRequest,
+    authorize_staff, calculate_promo_discount_cents, compute_order_totals, AccountKind,
+    AuditOutcome, CheckoutStatus, CmsCheckoutSession, CmsOrder, CmsPayment, CmsPaymentAttempt,
+    CmsPermission, CreateOrderRequest, ExceptionStatus, FabricError, FulfillmentStatus,
+    MovementKind, OperationalException, OpsSiteState, OrderLineItem, OrderStatus, PaymentStatus,
+    StockReservation, TransitionOrderRequest,
 };
 use crate::infrastructure::cms_ops::{CmsOpsStore, MAX_CLOSED_RESERVATIONS};
 
 impl CmsOpsStore {
-    fn prune_closed_reservations(state: &mut OpsSiteState) {
+    pub(crate) fn sweep_expired_reservations_inner(
+        state: &mut OpsSiteState,
+        now: chrono::DateTime<Utc>,
+    ) -> usize {
+        let mut expired_releases = Vec::new();
+        for res in &mut state.reservations {
+            if res.active && res.expires_at.is_some_and(|exp| exp <= now) {
+                res.active = false;
+                if let Some(lvl) = state
+                    .inventory
+                    .iter_mut()
+                    .find(|l| l.product_id == res.product_id && l.warehouse_id == res.warehouse_id)
+                {
+                    lvl.reserved = lvl.reserved.saturating_sub(res.quantity);
+                    lvl.updated_at = now;
+                }
+                expired_releases.push((
+                    res.order_id.clone(),
+                    res.product_id.clone(),
+                    res.warehouse_id.clone(),
+                    res.quantity,
+                ));
+            }
+        }
+        let count = expired_releases.len();
+        for (oid, pid, wh, qty) in expired_releases {
+            Self::push_movement(
+                state,
+                &pid,
+                &wh,
+                MovementKind::ExpireRelease,
+                qty,
+                Some(oid.clone()),
+                format!("Expired reservation released for {oid}"),
+                "system",
+            );
+        }
+        Self::prune_closed_reservations(state);
+        count
+    }
+    pub(crate) fn prune_closed_reservations(state: &mut OpsSiteState) {
         let closed_count = state.reservations.iter().filter(|r| !r.active).count();
         if closed_count <= MAX_CLOSED_RESERVATIONS {
             return;
@@ -44,7 +85,40 @@ impl CmsOpsStore {
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
         let mut state = self.load_for_write(slug, app_id);
-        let actor = Self::resolve_session_user(&state, token)?;
+        let order = match Self::create_order_on_state(&mut state, token, req) {
+            Ok(ord) => ord,
+            Err(e @ FabricError::Forbidden(_)) => {
+                let _ = self.save_state(slug, state);
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        self.save_state(slug, state)?;
+        Ok(order)
+    }
+
+    pub(crate) fn create_order_on_state(
+        state: &mut OpsSiteState,
+        token: &str,
+        req: CreateOrderRequest,
+    ) -> Result<CmsOrder, FabricError> {
+        let now = Utc::now();
+        Self::sweep_expired_reservations_inner(state, now);
+
+        if let Some(ref idem) = req.idempotency_key {
+            let clean_idem = idem.trim();
+            if !clean_idem.is_empty() {
+                if let Some(existing) = state
+                    .orders
+                    .iter()
+                    .find(|o| o.idempotency_key.as_deref() == Some(clean_idem))
+                    .cloned()
+                {
+                    return Ok(existing);
+                }
+            }
+        }
+        let actor = Self::resolve_session_user(state, token)?;
 
         let customer_id = if actor.account_kind == AccountKind::Customer {
             let own_cid = actor.customer_id.clone().ok_or_else(|| {
@@ -53,7 +127,7 @@ impl CmsOpsStore {
             if let Some(ref requested) = req.customer_id {
                 if requested != &own_cid {
                     Self::push_audit(
-                        &mut state,
+                        state,
                         Some(&actor),
                         "orders.create",
                         "customer",
@@ -61,7 +135,6 @@ impl CmsOpsStore {
                         AuditOutcome::Denied,
                         Some("cross-customer order creation blocked".to_string()),
                     );
-                    let _ = self.save_state(slug, state);
                     return Err(FabricError::Forbidden(
                         "customer cannot create orders for another customer".to_string(),
                     ));
@@ -104,7 +177,11 @@ impl CmsOpsStore {
             let prod = state
                 .products
                 .iter()
-                .find(|p| p.product_id == *product_id && p.active)
+                .find(|p| {
+                    p.product_id == *product_id
+                        && p.active
+                        && p.status == crate::domain::types::ProductLifecycleStatus::Active
+                })
                 .ok_or_else(|| FabricError::NotFound(format!("product '{product_id}' not found")))?
                 .clone();
             let lvl = state
@@ -126,6 +203,7 @@ impl CmsOpsStore {
                 .ok_or_else(|| FabricError::BadRequest("order line total overflows".to_string()))?;
             lines.push(OrderLineItem {
                 product_id: prod.product_id,
+                variant_id: None,
                 sku: prod.sku,
                 title: prod.title,
                 quantity: *quantity,
@@ -134,18 +212,57 @@ impl CmsOpsStore {
             });
         }
 
-        let (subtotal, discount, tax, total) = compute_order_totals(
-            &lines,
-            req.discount_cents.unwrap_or(0),
-            req.tax_bps.unwrap_or(825),
-        )?;
+        let gross_subtotal: i64 = lines.iter().map(|l| l.line_total_cents).sum();
+        let mut promo_discount = 0i64;
+        let clean_promo = req
+            .promo_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_uppercase());
+        if let Some(ref code) = clean_promo {
+            let promo_idx = state
+                .promotions
+                .iter()
+                .position(|p| p.code.eq_ignore_ascii_case(code))
+                .ok_or_else(|| {
+                    FabricError::BadRequest(format!("promotion code '{code}' not found"))
+                })?;
+            promo_discount =
+                calculate_promo_discount_cents(&state.promotions[promo_idx], gross_subtotal, now)?;
+            state.promotions[promo_idx].used_count =
+                state.promotions[promo_idx].used_count.saturating_add(1);
+        }
+
+        let manual_discount = if actor.account_kind == AccountKind::Customer {
+            if req.discount_cents.unwrap_or(0) > 0 {
+                return Err(FabricError::Forbidden(
+                    "customers cannot specify manual order discounts".to_string(),
+                ));
+            }
+            0
+        } else {
+            req.discount_cents.unwrap_or(0).max(0)
+        };
+        let total_discount = manual_discount.saturating_add(promo_discount);
+        let (subtotal, discount, tax, merch_total) =
+            compute_order_totals(&lines, total_discount, req.tax_bps.unwrap_or(825))?;
+        let shipping_cents = req.shipping_cents.unwrap_or(0).max(0);
+        let total = merch_total
+            .checked_add(shipping_cents)
+            .ok_or_else(|| FabricError::BadRequest("order total overflows".to_string()))?;
         let method = req
             .payment_method
             .map(|m| m.trim().chars().take(32).collect::<String>())
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| "card".to_string());
-        let now = Utc::now();
         let order_id = format!("ord_{}", Uuid::new_v4().simple());
+        let is_timeout = req.simulate_payment_timeout.unwrap_or(false);
+        let res_expires = if is_timeout {
+            Some(now + chrono::Duration::minutes(15))
+        } else {
+            None
+        };
 
         for line in &lines {
             if let Some(lvl) = state
@@ -163,10 +280,11 @@ impl CmsOpsStore {
                 warehouse_id: wh_id.clone(),
                 quantity: line.quantity,
                 active: true,
+                expires_at: res_expires,
                 created_at: now,
             });
             Self::push_movement(
-                &mut state,
+                state,
                 &line.product_id,
                 &wh_id,
                 MovementKind::Reserve,
@@ -176,7 +294,22 @@ impl CmsOpsStore {
                 &actor.user_id,
             );
         }
-        Self::prune_closed_reservations(&mut state);
+        Self::prune_closed_reservations(state);
+
+        let (ord_status, pay_status) = if is_timeout {
+            (OrderStatus::Pending, PaymentStatus::Ambiguous)
+        } else {
+            (OrderStatus::Confirmed, PaymentStatus::Captured)
+        };
+        let policy_ver = if state.policy_version.is_empty() {
+            "c17.v1".to_string()
+        } else {
+            state.policy_version.clone()
+        };
+        let clean_idem = req
+            .idempotency_key
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         let order = CmsOrder {
             order_id: order_id.clone(),
@@ -186,28 +319,92 @@ impl CmsOpsStore {
             subtotal_cents: subtotal,
             discount_cents: discount,
             tax_cents: tax,
+            shipping_cents,
             total_cents: total,
-            status: OrderStatus::Confirmed,
-            payment_status: PaymentStatus::Captured,
+            promo_code: clean_promo.clone(),
+            policy_version: policy_ver.clone(),
+            idempotency_key: clean_idem.clone(),
+            shipping_address: req.shipping_address,
+            status: ord_status,
+            fulfillment_status: FulfillmentStatus::Pending,
+            payment_status: pay_status,
             created_at: now,
             updated_at: now,
         };
         state.orders.insert(0, order.clone());
+        let pay_id = format!("pay_{}", Uuid::new_v4().simple());
         state.payments.insert(
             0,
             CmsPayment {
-                payment_id: format!("pay_{}", Uuid::new_v4().simple()),
+                payment_id: pay_id.clone(),
                 order_id: order_id.clone(),
                 customer_id,
                 amount_cents: total,
                 refunded_cents: 0,
-                status: PaymentStatus::Captured,
+                status: pay_status,
                 method,
                 created_at: now,
             },
         );
+        state.payment_attempts.insert(
+            0,
+            CmsPaymentAttempt {
+                attempt_id: format!("pat_{}", Uuid::new_v4().simple()),
+                order_id: order_id.clone(),
+                idempotency_key: clean_idem.clone(),
+                provider_ref: format!("prov_{}", Uuid::new_v4().simple()),
+                amount_cents: total,
+                status: pay_status,
+                error_message: is_timeout
+                    .then(|| "Payment gateway timed out awaiting confirmation".to_string()),
+                created_at: now,
+            },
+        );
+        state.checkouts.insert(
+            0,
+            CmsCheckoutSession {
+                checkout_id: format!("chk_{}", Uuid::new_v4().simple()),
+                cart_id: None,
+                order_id: Some(order_id.clone()),
+                idempotency_key: clean_idem.unwrap_or_else(|| order_id.clone()),
+                payment_status: pay_status,
+                promo_code: clean_promo,
+                policy_version: policy_ver,
+                total_cents: total,
+                status: if is_timeout {
+                    CheckoutStatus::PaymentPending
+                } else {
+                    CheckoutStatus::Completed
+                },
+                expires_at: now + chrono::Duration::minutes(30),
+                created_at: now,
+                updated_at: now,
+            },
+        );
+        if is_timeout {
+            state.exceptions.insert(
+                0,
+                OperationalException {
+                    exception_id: format!("exc_{}", Uuid::new_v4().simple()),
+                    entity_type: "order".to_string(),
+                    entity_id: order_id.clone(),
+                    category: "payment_timeout".to_string(),
+                    severity: "high".to_string(),
+                    detected_at: now,
+                    attempt_history: vec![format!("Payment timeout on {pay_id}")],
+                    owner_user_id: None,
+                    required_action: "Await delayed payment webhook or verify provider status"
+                        .to_string(),
+                    dependencies: vec![pay_id],
+                    status: ExceptionStatus::Open,
+                    evidence: vec!["Gateway response timed out before confirmation".to_string()],
+                    resolution_note: None,
+                    updated_at: now,
+                },
+            );
+        }
         Self::push_activity(
-            &mut state,
+            state,
             "order",
             &order_id,
             format!(
@@ -217,7 +414,7 @@ impl CmsOpsStore {
             Some(&actor.user_id),
         );
         Self::push_audit(
-            &mut state,
+            state,
             Some(&actor),
             "orders.create",
             "order",
@@ -225,7 +422,6 @@ impl CmsOpsStore {
             AuditOutcome::Allowed,
             None,
         );
-        self.save_state(slug, state)?;
         Ok(order)
     }
 
@@ -255,6 +451,40 @@ impl CmsOpsStore {
             return Err(FabricError::NotFound("order not found".to_string()));
         };
         let current = state.orders[idx].status;
+        if req.status == OrderStatus::Cancelled
+            && matches!(
+                state.orders[idx].fulfillment_status,
+                FulfillmentStatus::PartiallyFulfilled | FulfillmentStatus::Fulfilled
+            )
+        {
+            let now = Utc::now();
+            state.exceptions.insert(
+                0,
+                OperationalException {
+                    exception_id: format!("exc_{}", Uuid::new_v4().simple()),
+                    entity_type: "order".to_string(),
+                    entity_id: order_id.to_string(),
+                    category: "cancellation_conflict".to_string(),
+                    severity: "high".to_string(),
+                    detected_at: now,
+                    attempt_history: vec!["Cancel requested after fulfillment started".to_string()],
+                    owner_user_id: Some(actor.user_id.clone()),
+                    required_action: "Coordinate return/recall instead of cancel".to_string(),
+                    dependencies: vec![],
+                    status: ExceptionStatus::Open,
+                    evidence: vec![format!(
+                        "fulfillment_status={:?}",
+                        state.orders[idx].fulfillment_status
+                    )],
+                    resolution_note: None,
+                    updated_at: now,
+                },
+            );
+            let _ = self.save_state(slug, state);
+            return Err(FabricError::Conflict(
+                "cannot cancel order after fulfillment has started".to_string(),
+            ));
+        }
         if !current.can_transition_to(req.status) {
             return Err(FabricError::Conflict(format!(
                 "invalid order transition from {:?} to {:?}",
@@ -263,6 +493,9 @@ impl CmsOpsStore {
         }
         let now = Utc::now();
         state.orders[idx].status = req.status;
+        if req.status == OrderStatus::Cancelled {
+            state.orders[idx].fulfillment_status = FulfillmentStatus::Cancelled;
+        }
         state.orders[idx].updated_at = now;
         if req.status == OrderStatus::Cancelled {
             Self::release_order_reservations(&mut state, order_id, &actor.user_id, now);
@@ -342,235 +575,5 @@ impl CmsOpsStore {
             );
         }
         Self::prune_closed_reservations(state);
-    }
-
-    pub(crate) fn fulfill_order_impl(
-        &self,
-        slug: &str,
-        token: &str,
-        order_id: &str,
-        req: FulfillOrderRequest,
-    ) -> Result<CmsShipment, FabricError> {
-        let site_lock = self.site_lock(slug);
-        let _guard = site_lock
-            .lock()
-            .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
-        let actor = self.authorize_and_audit(
-            slug,
-            &mut state,
-            token,
-            "orders.fulfill",
-            "order",
-            Some(order_id),
-            CmsPermission::FulfillmentShip,
-        )?;
-        let carrier = validate_display_name(&req.carrier)?;
-        let tracking_number = validate_display_name(&req.tracking_number)?;
-        let Some(idx) = state.orders.iter().position(|o| o.order_id == order_id) else {
-            return Err(FabricError::NotFound("order not found".to_string()));
-        };
-        if !state.orders[idx]
-            .status
-            .can_transition_to(OrderStatus::Fulfilled)
-        {
-            return Err(FabricError::Conflict(format!(
-                "order in status {:?} cannot be fulfilled",
-                state.orders[idx].status
-            )));
-        }
-        let now = Utc::now();
-        let mut fulfilled_lines = Vec::new();
-        for res in &mut state.reservations {
-            if res.order_id == order_id && res.active {
-                res.active = false;
-                if let Some(lvl) = state
-                    .inventory
-                    .iter_mut()
-                    .find(|l| l.product_id == res.product_id && l.warehouse_id == res.warehouse_id)
-                {
-                    lvl.reserved = lvl.reserved.saturating_sub(res.quantity);
-                    lvl.on_hand = lvl.on_hand.saturating_sub(res.quantity);
-                    lvl.updated_at = now;
-                }
-                fulfilled_lines.push((
-                    res.product_id.clone(),
-                    res.warehouse_id.clone(),
-                    res.quantity,
-                ));
-            }
-        }
-        for (prod_id, wh_id, qty) in fulfilled_lines {
-            Self::push_movement(
-                &mut state,
-                &prod_id,
-                &wh_id,
-                MovementKind::Fulfill,
-                -qty,
-                Some(order_id.to_string()),
-                format!("Shipped for {order_id}"),
-                &actor.user_id,
-            );
-        }
-        Self::prune_closed_reservations(&mut state);
-        let customer_id = state.orders[idx].customer_id.clone();
-        let warehouse_id = state.orders[idx].warehouse_id.clone();
-        state.orders[idx].status = OrderStatus::Fulfilled;
-        state.orders[idx].updated_at = now;
-
-        let shipment = CmsShipment {
-            shipment_id: format!("shp_{}", Uuid::new_v4().simple()),
-            order_id: order_id.to_string(),
-            customer_id,
-            warehouse_id,
-            carrier,
-            tracking_number,
-            status: "in_transit".to_string(),
-            shipped_at: now,
-        };
-        state.shipments.insert(0, shipment.clone());
-        Self::push_activity(
-            &mut state,
-            "shipment",
-            &shipment.shipment_id,
-            format!(
-                "Order {order_id} shipped via {} ({})",
-                shipment.carrier, shipment.tracking_number
-            ),
-            Some(&actor.user_id),
-        );
-        Self::push_audit(
-            &mut state,
-            Some(&actor),
-            "orders.fulfill",
-            "shipment",
-            Some(&shipment.shipment_id),
-            AuditOutcome::Allowed,
-            None,
-        );
-        self.save_state(slug, state)?;
-        Ok(shipment)
-    }
-
-    pub(crate) fn execute_refund_inner(
-        state: &mut OpsSiteState,
-        order_id: &str,
-        amount_cents: i64,
-        reason: String,
-        actor_user_id: &str,
-    ) -> Result<CmsRefund, FabricError> {
-        if amount_cents <= 0 {
-            return Err(FabricError::BadRequest(
-                "refund amount must be positive".to_string(),
-            ));
-        }
-        let reason_clean = Self::bounded_text(&reason, "refund reason", 1000)?;
-        let Some(p_idx) = state.payments.iter().position(|p| p.order_id == order_id) else {
-            return Err(FabricError::NotFound(
-                "payment for order not found".to_string(),
-            ));
-        };
-        let remaining = state.payments[p_idx]
-            .amount_cents
-            .checked_sub(state.payments[p_idx].refunded_cents)
-            .ok_or_else(|| FabricError::Internal("corrupt payment refund balance".to_string()))?;
-        if amount_cents > remaining {
-            return Err(FabricError::Conflict(format!(
-                "refund amount {amount_cents} exceeds remaining balance {remaining}"
-            )));
-        }
-        state.payments[p_idx].refunded_cents = state.payments[p_idx]
-            .refunded_cents
-            .checked_add(amount_cents)
-            .ok_or_else(|| FabricError::BadRequest("refunded amount overflows".to_string()))?;
-        let fully = state.payments[p_idx].refunded_cents >= state.payments[p_idx].amount_cents;
-        state.payments[p_idx].status = if fully {
-            PaymentStatus::Refunded
-        } else {
-            PaymentStatus::PartiallyRefunded
-        };
-        let payment_id = state.payments[p_idx].payment_id.clone();
-        let now = Utc::now();
-        let mut released_unfulfilled = false;
-        if let Some(ord) = state.orders.iter_mut().find(|o| o.order_id == order_id) {
-            ord.payment_status = state.payments[p_idx].status;
-            if fully && ord.status.can_transition_to(OrderStatus::Refunded) {
-                if !matches!(
-                    ord.status,
-                    OrderStatus::Fulfilled | OrderStatus::Completed | OrderStatus::Cancelled
-                ) {
-                    released_unfulfilled = true;
-                }
-                ord.status = OrderStatus::Refunded;
-            }
-            ord.updated_at = now;
-        }
-        if released_unfulfilled {
-            Self::release_order_reservations(state, order_id, actor_user_id, now);
-        }
-        let refund = CmsRefund {
-            refund_id: format!("ref_{}", Uuid::new_v4().simple()),
-            order_id: order_id.to_string(),
-            payment_id,
-            amount_cents,
-            reason: reason_clean,
-            approved_by_user_id: actor_user_id.to_string(),
-            created_at: now,
-        };
-        state.refunds.insert(0, refund.clone());
-        Ok(refund)
-    }
-
-    pub(crate) fn issue_refund_impl(
-        &self,
-        slug: &str,
-        token: &str,
-        order_id: &str,
-        req: IssueRefundRequest,
-    ) -> Result<CmsRefund, FabricError> {
-        let site_lock = self.site_lock(slug);
-        let _guard = site_lock
-            .lock()
-            .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
-        let actor = self.authorize_and_audit(
-            slug,
-            &mut state,
-            token,
-            "payments.refund",
-            "order",
-            Some(order_id),
-            CmsPermission::PaymentsRefund,
-        )?;
-        let refund = Self::execute_refund_inner(
-            &mut state,
-            order_id,
-            req.amount_cents,
-            req.reason,
-            &actor.user_id,
-        )?;
-        Self::push_activity(
-            &mut state,
-            "refund",
-            &refund.refund_id,
-            format!(
-                "Refunded ${:.2} on {order_id}",
-                refund.amount_cents as f64 / 100.0
-            ),
-            Some(&actor.user_id),
-        );
-        Self::push_audit(
-            &mut state,
-            Some(&actor),
-            "payments.refund",
-            "refund",
-            Some(&refund.refund_id),
-            AuditOutcome::Allowed,
-            None,
-        );
-        self.save_state(slug, state)?;
-        Ok(refund)
     }
 }

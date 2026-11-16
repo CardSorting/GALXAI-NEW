@@ -12,7 +12,7 @@ This portal is the authoritative entry point for architecture, APIs, operations,
 | Understand zones, paths, and interfaces | [Constitution](CONSTITUTION.md) · [Project Map](PROJECT_MAP.md) · [Codebase Standards](CODEBASE_STANDARDS.md) |
 | Find which docs a code change affects | [Code-to-Doc Map](CODE_TO_DOC_MAP.md) |
 | Understand system behavior | [Knowledgebase](knowledgebase/README.md) |
-| Configure CMS Link-in-Bio, QR/NFC, Analytics & Live Chat Inbox | [KB-07: Bio, QR, NFC & Analytics](knowledgebase/07-cms-link-in-bio-qr-nfc-and-analytics.md) · [KB-08: Live Messenger Chat & Inbox](knowledgebase/08-cms-live-messenger-chat-and-owner-inbox.md) |
+| Configure CMS Link-in-Bio, QR/NFC, Analytics, Live Chat & Enterprise Commerce | [KB-07: Bio, QR, NFC & Analytics](knowledgebase/07-cms-link-in-bio-qr-nfc-and-analytics.md) · [KB-08: Live Messenger Chat & Inbox](knowledgebase/08-cms-live-messenger-chat-and-owner-inbox.md) · [KB-09: Enterprise Admin, RBAC & Unified Commerce](knowledgebase/09-cms-admin-panel-rbac-auth-and-enterprise-ops.md) |
 | Compare Direct, JoyRide, single-flight, Full, and selective policies | [Execution strategy reference](knowledgebase/06-execution-strategies-and-candidate-study.md) · [Wiki explanation](wiki/Workload-Aware-Execution-Strategy.md) · [ADR-0007](adr/ADR-0007-selective-execution-with-direct-bypass.md) |
 | Recover an operational failure | [Operations](OPERATIONS.md) · [Playbooks](playbooks/README.md) |
 | Deploy on Cloudflare-native services | [Cloudflare-Native Architecture](CLOUDFLARE_NATIVE_ARCHITECTURE.md) |

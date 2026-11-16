@@ -7,10 +7,14 @@ import { CmsAdminRbacView } from "@/components/workspace/CmsAdminRbacView";
 import { CmsAdminSupportView } from "@/components/workspace/CmsAdminSupportView";
 import { useParams } from "react-router-dom";
 import {
+  createPromotion,
+  expireReservations,
   formatCents,
   portalFetch,
   resolveApiBase,
+  resolveException,
   resolveTenantBearer,
+  transferInventory,
   type AuthSessionResponse,
   type CustomerDetailResponse,
   type OpsWorkspaceSnapshot,
@@ -361,10 +365,24 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                 customers={snapshot.customers}
                 suppliers={snapshot.suppliers}
                 products={snapshot.products}
+                warehouses={snapshot.warehouses}
                 inventory={snapshot.inventory}
                 movements={snapshot.movements}
                 orders={snapshot.orders}
                 shipments={snapshot.shipments}
+                promotions={snapshot.promotions}
+                onTransferInventory={async (payload) => {
+                  await transferInventory(baseUrl, siteRef, token, payload, tenantBearer);
+                  await loadSnapshot(token);
+                }}
+                onExpireReservations={async () => {
+                  await expireReservations(baseUrl, siteRef, token, tenantBearer);
+                  await loadSnapshot(token);
+                }}
+                onCreatePromotion={async (payload) => {
+                  await createPromotion(baseUrl, siteRef, token, payload, tenantBearer);
+                  await loadSnapshot(token);
+                }}
                 onCreateCustomer={async (payload) => {
                   await portalFetch(baseUrl, siteRef, "/ops/customers", {
                     method: "POST",
@@ -447,7 +465,12 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                 tickets={snapshot.tickets}
                 returns={snapshot.returns}
                 tasks={snapshot.tasks}
+                exceptions={snapshot.exceptions}
                 auditLogs={snapshot.audit_logs}
+                onResolveException={async (exceptionId, note) => {
+                  await resolveException(baseUrl, siteRef, token, exceptionId, note, tenantBearer);
+                  await loadSnapshot(token);
+                }}
                 onCreateTask={async (payload) => {
                   await portalFetch(baseUrl, siteRef, "/ops/tasks", {
                     method: "POST",

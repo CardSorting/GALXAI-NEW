@@ -276,6 +276,9 @@ impl CmsOpsStore {
             }
         }
         let now = Utc::now();
+        let status = req
+            .status
+            .unwrap_or(crate::domain::types::ProductLifecycleStatus::Active);
         let prod = CmsProduct {
             product_id: format!("prod_{}", Uuid::new_v4().simple()),
             sku,
@@ -291,7 +294,9 @@ impl CmsOpsStore {
                 .map(|c| c.trim().to_ascii_uppercase())
                 .filter(|c| c.len() == 3)
                 .unwrap_or_else(|| "USD".to_string()),
-            active: true,
+            active: status == crate::domain::types::ProductLifecycleStatus::Active,
+            status,
+            variants: req.variants,
             supplier_id: req.supplier_id.filter(|s| !s.trim().is_empty()),
             created_at: now,
         };
@@ -306,6 +311,10 @@ impl CmsOpsStore {
             warehouse_id: wh_id.clone(),
             on_hand: initial_qty,
             reserved: 0,
+            committed: 0,
+            damaged: 0,
+            quarantined: 0,
+            in_transit: 0,
             updated_at: now,
         });
         if initial_qty > 0 {

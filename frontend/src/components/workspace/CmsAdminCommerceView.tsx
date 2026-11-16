@@ -6,6 +6,7 @@ import {
   type CmsCustomerRecord,
   type CmsOrderRecord,
   type CmsProductRecord,
+  type CmsPromotionRecord,
   type CmsShipmentRecord,
   type CustomerDetailResponse,
   type InventoryLevelRecord,
@@ -20,10 +21,12 @@ interface CmsAdminCommerceViewProps {
   customers: CmsCustomerRecord[];
   suppliers: { supplier_id: string; name: string; contact_email: string; lead_time_days: number }[];
   products: CmsProductRecord[];
+  warehouses?: { warehouse_id: string; code: string; name: string; location: string }[];
   inventory: InventoryLevelRecord[];
   movements: InventoryMovementRecord[];
   orders: CmsOrderRecord[];
   shipments: CmsShipmentRecord[];
+  promotions?: CmsPromotionRecord[];
   onCreateCustomer: (payload: { name: string; email: string; segment: string }) => Promise<void>;
   onInspectCustomer: (customerId: string) => Promise<CustomerDetailResponse>;
   onCreateSupplier: (payload: { name: string; contact_email: string; lead_time_days: number }) => Promise<void>;
@@ -34,6 +37,19 @@ interface CmsAdminCommerceViewProps {
     initial_stock: number;
   }) => Promise<void>;
   onAdjustInventory: (productId: string, delta: number, reason: string) => Promise<void>;
+  onTransferInventory?: (payload: {
+    product_id: string;
+    from_warehouse_id: string;
+    to_warehouse_id: string;
+    quantity: number;
+    reason: string;
+  }) => Promise<void>;
+  onExpireReservations?: () => Promise<void>;
+  onCreatePromotion?: (payload: {
+    code: string;
+    kind: "percentage" | "fixed_cents" | "free_shipping";
+    value: number;
+  }) => Promise<void>;
   onPlaceOrder: (customerId: string | undefined, productId: string, qty: number) => Promise<void>;
   onFulfillOrder: (orderId: string, carrier: string, tracking: string) => Promise<void>;
   onCancelOrder: (orderId: string) => Promise<void>;
@@ -47,15 +63,20 @@ export function CmsAdminCommerceView({
   customers,
   suppliers,
   products,
+  warehouses = [],
   inventory,
   movements,
   orders,
   shipments,
+  promotions = [],
   onCreateCustomer,
   onInspectCustomer,
   onCreateSupplier,
   onCreateProduct,
   onAdjustInventory,
+  onTransferInventory,
+  onExpireReservations,
+  onCreatePromotion,
   onPlaceOrder,
   onFulfillOrder,
   onCancelOrder,
@@ -76,6 +97,13 @@ export function CmsAdminCommerceView({
 
   const [orderCustId, setOrderCustId] = useState(customers[0]?.customer_id ?? "");
   const [carrier, setCarrier] = useState("FedEx Priority");
+  const [xferProductId, setXferProductId] = useState(products[0]?.product_id ?? "");
+  const [xferFromWh, setXferFromWh] = useState(warehouses[0]?.warehouse_id ?? "wh_primary");
+  const [xferToWh, setXferToWh] = useState(warehouses[1]?.warehouse_id ?? "wh_east");
+  const [xferQty, setXferQty] = useState(2);
+  const [promoCode, setPromoCode] = useState("");
+  const [promoKind, setPromoKind] = useState<"percentage" | "fixed_cents" | "free_shipping">("percentage");
+  const [promoValue, setPromoValue] = useState(15);
   const [err, setErr] = useState<string | null>(null);
 
   const isCustomer = viewer.account_kind === "customer";
@@ -235,7 +263,11 @@ export function CmsAdminCommerceView({
               <tbody>
                 {products.map((p) => {
                   const lvl = inventory.find((i) => i.product_id === p.product_id);
-                  const avail = lvl ? Math.max(0, lvl.on_hand - lvl.reserved) : 0;
+                  const avail = lvl ? Math.max(0, lvl.on_hand - lvl.reserved - (lvl.committed ?? 0)) : 0;
+                  const extra =
+                    (lvl?.damaged ?? 0) > 0 || (lvl?.quarantined ?? 0) > 0
+                      ? ` · ${lvl?.damaged ?? 0} dmg · ${lvl?.quarantined ?? 0} quar`
+                      : "";
                   return (
                     <tr key={p.product_id} className="border-b border-border/60">
                       <td className="py-2">
@@ -244,7 +276,7 @@ export function CmsAdminCommerceView({
                       </td>
                       <td className="py-2">{formatCents(p.price_cents)}</td>
                       <td className="py-2">
-                        {lvl ? `${lvl.on_hand} hand · ${lvl.reserved} rsv · ${avail} avail` : "0"}
+                        {lvl ? `${lvl.on_hand} hand · ${lvl.reserved} rsv · ${avail} avail${extra}` : "0"}
                       </td>
                       <td className="py-2 flex flex-wrap gap-1.5">
                         {(isCustomer || has("orders:write")) && (
@@ -393,6 +425,95 @@ export function CmsAdminCommerceView({
             </div>
           </div>
         )}
+
+        {(has("inventory:adjust") || has("promotions:write") || promotions.length > 0) && (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {has("inventory:adjust") && (
+              <div className="rounded-xl border border-border bg-card p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">Multi-Warehouse Stock &amp; Reservations</h3>
+                  {onExpireReservations && (
+                    <button
+                      type="button"
+                      onClick={() => void run(() => onExpireReservations())}
+                      className="rounded-md border border-border px-2.5 py-1 text-[11px] font-medium hover:bg-muted cursor-pointer"
+                    >
+                      Sweep Expired Reservations
+                    </button>
+                  )}
+                </div>
+                {onTransferInventory && warehouses.length > 1 && products.length > 0 && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void run(() =>
+                        onTransferInventory({
+                          product_id: xferProductId || products[0].product_id,
+                          from_warehouse_id: xferFromWh,
+                          to_warehouse_id: xferToWh,
+                          quantity: xferQty,
+                          reason: "Studio warehouse transfer",
+                        }),
+                      );
+                    }}
+                    className="grid grid-cols-2 gap-2 pt-1"
+                  >
+                    <select value={xferProductId || products[0].product_id} onChange={(e) => setXferProductId(e.target.value)} className="rounded-md border border-border bg-background px-2 py-1">
+                      {products.map((p) => <option key={p.product_id} value={p.product_id}>{p.sku}</option>)}
+                    </select>
+                    <input type="number" min={1} value={xferQty} onChange={(e) => setXferQty(Number(e.target.value))} className="rounded-md border border-border bg-background px-2 py-1" />
+                    <select value={xferFromWh} onChange={(e) => setXferFromWh(e.target.value)} className="rounded-md border border-border bg-background px-2 py-1">
+                      {warehouses.map((w) => <option key={w.warehouse_id} value={w.warehouse_id}>From: {w.code}</option>)}
+                    </select>
+                    <select value={xferToWh} onChange={(e) => setXferToWh(e.target.value)} className="rounded-md border border-border bg-background px-2 py-1">
+                      {warehouses.map((w) => <option key={w.warehouse_id} value={w.warehouse_id}>To: {w.code}</option>)}
+                    </select>
+                    <button type="submit" className="col-span-2 rounded-md bg-primary py-1.5 font-semibold text-primary-foreground cursor-pointer">
+                      Transfer Stock Between Warehouses
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {(has("promotions:write") || promotions.length > 0) && (
+              <div className="rounded-xl border border-border bg-card p-4 space-y-2.5 text-xs">
+                <h3 className="text-sm font-semibold">Promotions &amp; Discount Codes ({promotions.length})</h3>
+                <div className="space-y-1 max-h-28 overflow-y-auto">
+                  {promotions.map((pr) => (
+                    <div key={pr.promo_id} className="flex items-center justify-between border-b border-border/50 py-1">
+                      <span className="font-mono font-semibold">{pr.code}</span>
+                      <span className="text-muted-foreground">{pr.kind} ({pr.value}) · {pr.redemptions} used</span>
+                    </div>
+                  ))}
+                </div>
+                {has("promotions:write") && onCreatePromotion && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void run(async () => {
+                        await onCreatePromotion({ code: promoCode, kind: promoKind, value: promoValue });
+                        setPromoCode("");
+                      });
+                    }}
+                    className="grid grid-cols-3 gap-2 pt-1"
+                  >
+                    <input required value={promoCode} onChange={(e) => setPromoCode(e.target.value)} placeholder="Code (SAVE20)" className="rounded-md border border-border bg-background px-2 py-1 uppercase" />
+                    <select value={promoKind} onChange={(e) => setPromoKind(e.target.value as "percentage" | "fixed_cents" | "free_shipping")} className="rounded-md border border-border bg-background px-2 py-1">
+                      <option value="percentage">% Off</option>
+                      <option value="fixed_cents">Cents Off</option>
+                      <option value="free_shipping">Free Shipping</option>
+                    </select>
+                    <div className="flex gap-1">
+                      <input type="number" min={0} value={promoValue} onChange={(e) => setPromoValue(Number(e.target.value))} className="w-16 rounded-md border border-border bg-background px-2 py-1" />
+                      <button type="submit" className="flex-1 rounded-md bg-primary px-2 py-1 font-semibold text-primary-foreground cursor-pointer">Add</button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -436,8 +557,10 @@ export function CmsAdminCommerceView({
                     <div className="font-semibold">{formatCents(o.total_cents)}</div>
                   </td>
                   <td className="py-2">
-                    <div>{o.status}</div>
-                    <div className="text-[11px] text-muted-foreground">{o.payment_status}</div>
+                    <div>{o.status}{o.fulfillment_status ? ` · ${o.fulfillment_status}` : ""}</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {o.payment_status}{o.promo_code ? ` · promo ${o.promo_code}` : ""}
+                    </div>
                   </td>
                   <td className="py-2 space-x-1.5">
                     {shp ? (

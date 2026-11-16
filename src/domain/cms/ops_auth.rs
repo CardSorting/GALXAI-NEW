@@ -79,6 +79,8 @@ pub enum CmsPermission {
     UsersWrite,
     RolesAssign,
     AuditRead,
+    ManagePromotions,
+    ResolveExceptions,
 }
 
 impl CmsPermission {
@@ -103,6 +105,8 @@ impl CmsPermission {
             Self::UsersWrite => "users:write",
             Self::RolesAssign => "roles:assign",
             Self::AuditRead => "audit:read",
+            Self::ManagePromotions => "promotions:write",
+            Self::ResolveExceptions => "exceptions:resolve",
         }
     }
 }
@@ -127,6 +131,8 @@ const SITE_OWNER_PERMS: &[CmsPermission] = &[
     CmsPermission::UsersWrite,
     CmsPermission::RolesAssign,
     CmsPermission::AuditRead,
+    CmsPermission::ManagePromotions,
+    CmsPermission::ResolveExceptions,
 ];
 
 const OPS_ADMIN_PERMS: &[CmsPermission] = &[
@@ -149,6 +155,8 @@ const OPS_ADMIN_PERMS: &[CmsPermission] = &[
     CmsPermission::UsersWrite,
     CmsPermission::RolesAssign,
     CmsPermission::AuditRead,
+    CmsPermission::ManagePromotions,
+    CmsPermission::ResolveExceptions,
 ];
 
 const COMMERCE_MANAGER_PERMS: &[CmsPermission] = &[
@@ -163,6 +171,8 @@ const COMMERCE_MANAGER_PERMS: &[CmsPermission] = &[
     CmsPermission::FulfillmentShip,
     CmsPermission::ReturnsApprove,
     CmsPermission::TasksWrite,
+    CmsPermission::ManagePromotions,
+    CmsPermission::ResolveExceptions,
 ];
 
 const SUPPORT_AGENT_PERMS: &[CmsPermission] = &[
@@ -173,6 +183,7 @@ const SUPPORT_AGENT_PERMS: &[CmsPermission] = &[
     CmsPermission::TicketsWrite,
     CmsPermission::TicketsAssign,
     CmsPermission::TasksWrite,
+    CmsPermission::ResolveExceptions,
 ];
 
 const WAREHOUSE_OPERATOR_PERMS: &[CmsPermission] = &[
@@ -183,6 +194,7 @@ const WAREHOUSE_OPERATOR_PERMS: &[CmsPermission] = &[
     CmsPermission::FulfillmentShip,
     CmsPermission::ReturnsApprove,
     CmsPermission::TasksWrite,
+    CmsPermission::ResolveExceptions,
 ];
 
 const AUDITOR_READONLY_PERMS: &[CmsPermission] = &[
