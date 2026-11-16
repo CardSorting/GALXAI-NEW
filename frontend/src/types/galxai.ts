@@ -318,7 +318,46 @@ export type CmsSectionBlock =
       heading: string;
       subtext: string;
       buttonLabel: string;
+    }
+  | {
+      id: string;
+      type: "links";
+      heading: string;
+      handle?: string;
+      bio?: string;
+      items: BioLinkItem[];
     };
+
+export interface BioLinkItem {
+  id: string;
+  platform: string;
+  label: string;
+  handle?: string;
+  href: string;
+}
+
+export interface CmsDailyVisitBucket {
+  date: string;
+  visits: number;
+  clicks: number;
+}
+
+export interface CmsSiteAnalytics {
+  app_id: string;
+  slug: string;
+  total_visits: number;
+  unique_visitors: number;
+  bio_visits: number;
+  total_link_clicks: number;
+  page_views: Record<string, number>;
+  link_clicks: Record<string, number>;
+  daily_visits: CmsDailyVisitBucket[];
+  referrer_counts: Record<string, number>;
+  channel_counts?: Record<string, number>;
+  updated_at: string;
+}
+
+export type CmsNavPlacement = "auto" | "header" | "footer" | "hidden";
 
 export interface CmsPageOverlay {
   slug: string;
@@ -327,6 +366,8 @@ export interface CmsPageOverlay {
   summary: string;
   body: string[];
   sections?: CmsSectionBlock[];
+  nav_placement?: CmsNavPlacement;
+  nav_group?: string;
   version?: number;
   sha256_hash?: string;
   updated_at?: string | null;

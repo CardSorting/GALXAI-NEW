@@ -2,12 +2,17 @@
 //! Multi-tenant CMS domain module uniting HEAV3NS-PRESS core immutability,
 //! HEAV3NS-MICRO page overlays, and React + TypeScript client bundles.
 
+pub mod analytics;
 pub mod app;
 pub mod commands;
 pub mod models;
 pub mod policy;
 pub mod runtime;
 
+pub use analytics::{
+    extract_bio_links_from_pages, extract_bio_profile, normalize_share_channel,
+    sanitize_external_url, BioLinkRef, CmsSiteAnalytics, DailyVisitBucket,
+};
 pub use app::{CmsAppRecord, CmsPublishRecord, CmsSyndicationFeed};
 pub use commands::{CreateCmsAppRequest, MicroUpdateRequest, PublishCmsRequest};
 pub use models::{CmsPageOverlay, CmsPublishTarget, CmsVisibility};

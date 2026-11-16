@@ -76,6 +76,7 @@ struct ServeConfig {
     bind: String,
     data_dir: Option<PathBuf>,
     use_mock: bool,
+    local: bool,
     allow_loopback_http: bool,
     master_secret: String,
     workers: usize,
@@ -93,6 +94,9 @@ fn parse_serve_config(args: &[String]) -> Result<ServeConfig, String> {
         .map(PathBuf::from);
     let mut use_mock = std::env::var("GALXAI_RUNTIME")
         .map(|v| v.eq_ignore_ascii_case("mock"))
+        .unwrap_or(false);
+    let mut local = std::env::var("GALXAI_LOCAL")
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
         .unwrap_or(false);
     let mut allow_loopback_http = std::env::var("GALXAI_ALLOW_LOOPBACK_HTTP")
         .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
@@ -187,6 +191,9 @@ fn parse_serve_config(args: &[String]) -> Result<ServeConfig, String> {
             "--cloudflare" => {
                 use_cloudflare = true;
             }
+            "--local" => {
+                local = true;
+            }
             "--bootstrap-tenant" => {
                 i += 1;
                 let pair = args
@@ -202,6 +209,20 @@ fn parse_serve_config(args: &[String]) -> Result<ServeConfig, String> {
         i += 1;
     }
 
+    if local && use_cloudflare {
+        return Err("--local and --cloudflare are mutually exclusive".to_string());
+    }
+
+    if local {
+        allow_loopback_http = true;
+        if data_dir.is_none() && !use_mock {
+            data_dir = Some(PathBuf::from(".galxai-local/data"));
+        }
+        if bootstrap_tenants.is_empty() {
+            bootstrap_tenants.push(("tenant_A".to_string(), "tok_tenant_a_secret".to_string()));
+        }
+    }
+
     let resolved_secret = match master_secret.filter(|s| !s.trim().is_empty()) {
         Some(s) => s,
         None if use_mock => {
@@ -210,9 +231,15 @@ fn parse_serve_config(args: &[String]) -> Result<ServeConfig, String> {
             );
             format!("ephemeral-{}", uuid::Uuid::new_v4().simple())
         }
+        None if local => {
+            eprintln!(
+                "WARN: GALXAI_MASTER_SECRET not set; using deterministic local testing master secret (--local). Do not use in production."
+            );
+            "galxai-local-dev-master-secret-00000000000000000000000000000000".to_string()
+        }
         None => {
             return Err(
-                "GALXAI_MASTER_SECRET (or --master-secret) is required in production mode; pass --runtime mock for ephemeral local testing".to_string(),
+                "GALXAI_MASTER_SECRET (or --master-secret) is required in production mode; pass --local or --runtime mock for local testing".to_string(),
             );
         }
     };
@@ -221,6 +248,7 @@ fn parse_serve_config(args: &[String]) -> Result<ServeConfig, String> {
         bind,
         data_dir,
         use_mock,
+        local,
         allow_loopback_http,
         master_secret: resolved_secret,
         workers: workers.clamp(1, 64),
@@ -361,7 +389,8 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
     if cfg.role.runs_gateway() {
         let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
         println!(
-            "GALXAI production server listening on http://{} (role={}, runtime={}, workers={}, persistent={}, redis={})",
+            "GALXAI {} server listening on http://{} (role={}, runtime={}, workers={}, persistent={}, redis={})",
+            if cfg.local { "local" } else { "production" },
             cfg.bind,
             cfg.role.as_str(),
             if cfg.use_mock {
@@ -630,4 +659,33 @@ async fn run_default_demo() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_serve_config_local_sets_defaults() {
+        let args = vec!["--local".to_string()];
+        let cfg = parse_serve_config(&args).expect("--local should succeed without env secrets");
+        assert!(cfg.local);
+        assert!(!cfg.use_cloudflare);
+        assert!(cfg.allow_loopback_http);
+        assert_eq!(cfg.data_dir, Some(PathBuf::from(".galxai-local/data")));
+        assert_eq!(
+            cfg.bootstrap_tenants,
+            vec![("tenant_A".to_string(), "tok_tenant_a_secret".to_string())]
+        );
+        assert!(!cfg.master_secret.is_empty());
+    }
+
+    #[test]
+    fn parse_serve_config_rejects_local_and_cloudflare_together() {
+        let args = vec!["--local".to_string(), "--cloudflare".to_string()];
+        let err = parse_serve_config(&args)
+            .err()
+            .expect("--local and --cloudflare must be mutually exclusive");
+        assert!(err.contains("mutually exclusive"));
+    }
 }

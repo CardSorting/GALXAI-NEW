@@ -10,10 +10,12 @@ import {
   Cpu,
   Hammer,
   History,
+  LayoutTemplate,
   Map,
   MessageCircle,
   Mic,
   MousePointerClick,
+  Palette,
   Paperclip,
   RotateCcw,
   ShieldCheck,
@@ -22,6 +24,10 @@ import {
 import { MarkdownText } from "@/components/MarkdownText";
 import { useToast } from "@/components/ui/Toast";
 import { MODELS } from "@/data/models";
+import {
+  extractMicroPagesFromFiles,
+  extractMicroThemeFromFiles,
+} from "@/lib/micro-cms-sync";
 import { cn, readPromptAttachments } from "@/lib/utils";
 import type {
   BuilderApp,
@@ -37,6 +43,7 @@ interface BuilderChatPaneProps {
   selectedTarget?: SelectedElementTarget | null;
   onClearTarget?: () => void;
   onOpenKnowledge?: () => void;
+  onOpenCmsTab?: (section?: "pages" | "design") => void;
   onUpdateRouting?: (appId: string, model: string, poolId: string | null) => void;
   onIterate: (
     appId: string,
@@ -65,6 +72,7 @@ export function BuilderChatPane({
   selectedTarget,
   onClearTarget,
   onOpenKnowledge,
+  onOpenCmsTab,
   onUpdateRouting,
   onIterate,
   onSelectVersion,
@@ -80,23 +88,24 @@ export function BuilderChatPane({
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   const lastMsg = app.messages[app.messages.length - 1];
+  const cmsPages = useMemo(() => extractMicroPagesFromFiles(app.files), [app.files]);
+  const cmsTheme = useMemo(() => extractMicroThemeFromFiles(app.files), [app.files]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [app.messages.length, lastMsg?.content, lastMsg?.status]);
 
   const followUpChips = useMemo(() => {
-    const combined = app.files.map((f) => f.content).join("\n");
-    const isDark = combined.includes('"surface": "dark"');
     const chips: string[] = [];
-    if (!isDark) chips.push("Switch to dark mode");
+    if (cmsTheme.surface !== "dark") chips.push("Switch to dark mode");
+    else chips.push("Switch to warm paper");
     chips.push(
       "Add a Pricing page",
-      "Switch accent to emerald",
-      "Switch to editorial serif",
+      cmsTheme.layout === "docs" ? "Switch to editorial layout" : "Switch to docs layout",
+      "Add a FAQ section",
     );
     return chips.slice(0, 4);
-  }, [app.files]);
+  }, [cmsTheme.surface, cmsTheme.layout]);
 
   const handleFollowUpSubmit = () => {
     if (!followUp.trim() || app.status === "Streaming") return;
@@ -178,6 +187,62 @@ export function BuilderChatPane({
   return (
     <div className="flex flex-col min-w-0 h-full bg-background">
       <div className="flex-1 overflow-y-auto px-4 py-5 space-y-5">
+        {app.messages.length === 0 && (
+          <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-foreground truncate">
+                  {app.name}
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  {cmsPages.length} page{cmsPages.length === 1 ? "" : "s"} ·{" "}
+                  {cmsTheme.layout ?? "showcase"} layout · {cmsTheme.surface} ·{" "}
+                  {cmsTheme.font}
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                HEAV3NS-PRESS
+              </span>
+            </div>
+            {cmsPages.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {cmsPages.slice(0, 6).map((p, i) => (
+                  <span
+                    key={`${p.slug}-${i}`}
+                    className="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+                  >
+                    /{p.slug}
+                  </span>
+                ))}
+              </div>
+            )}
+            {onOpenCmsTab && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenCmsTab("pages")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground hover:border-primary/40 transition-colors cursor-pointer"
+                >
+                  <LayoutTemplate className="h-3.5 w-3.5 text-primary" />
+                  <span>Open CMS Pages</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenCmsTab("design")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/15 transition-colors cursor-pointer"
+                >
+                  <Palette className="h-3.5 w-3.5" />
+                  <span>Customize Design</span>
+                </button>
+              </div>
+            )}
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Ask GALXAI below to add pages, rewrite editorial copy, switch presets,
+              or target any element visually while keeping{" "}
+              <code>press.runtime.json</code> immutable.
+            </p>
+          </div>
+        )}
         {app.messages.map((msg, idx) => {
           if (msg.role === "user") {
             return (

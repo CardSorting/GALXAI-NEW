@@ -1,13 +1,5 @@
 // [LAYER: UI]
 import { sha256Hex } from "./utils.ts";
-import {
-  allocateUniqueSubdomain,
-  buildAppDomain,
-  buildAppUrl,
-  normalizeCustomDomain,
-  slugifyDomainLabel,
-  validateCustomDomain,
-} from "./domain-utils.ts";
 import type {
   AppFile,
   AppSettings,
@@ -15,6 +7,7 @@ import type {
   CasBlob,
   CmsAppRecord,
   CmsPageOverlay,
+  CmsSiteAnalytics,
   CompressionResult,
   ExecutionResult,
   PoolRegistrationRequest,
@@ -38,6 +31,17 @@ export interface StreamCallbacks {
 import { LocalFabricSimulator } from "./local-fabric-simulator.ts";
 
 const simulator = new LocalFabricSimulator();
+
+function toWireCapabilities(caps: string[]): string[] {
+  const map: Record<string, string> = {
+    Reasoning: "reasoning",
+    LowLatency: "low_latency",
+    ToolsAndCode: "tools_and_code",
+    Streaming: "streaming",
+    Vision: "vision",
+  };
+  return Array.from(new Set(caps.map((c) => map[c]).filter(Boolean)));
+}
 
 export class GalxaiClient {
   private settings: AppSettings;
@@ -67,7 +71,7 @@ export class GalxaiClient {
   private shouldTryLive(): boolean {
     if (this.settings.connectionMode === "simulation") return false;
     if (this.settings.connectionMode === "live") return true;
-    return Boolean(this.settings.apiBaseUrl.trim());
+    return typeof window !== "undefined" || Boolean(this.settings.apiBaseUrl.trim());
   }
 
   private async tryLive<T>(path: string, init?: RequestInit): Promise<T | null> {
@@ -282,7 +286,10 @@ export class GalxaiClient {
         result_url?: string;
       }>("/v1/runs", {
         method: "POST",
-        body: JSON.stringify(req),
+        body: JSON.stringify({
+          ...req,
+          required_capabilities: toWireCapabilities(req.required_capabilities),
+        }),
       });
 
       if (liveSubmitted) {
@@ -530,21 +537,60 @@ export class GalxaiClient {
 
   // --- Multi-Tenant HEAV3NS-PRESS & HEAV3NS-MICRO CMS Bridge ---
 
-  async listCmsApps(): Promise<CmsAppRecord[]> {
+  private async fetchCmsOrFallback<T>(
+    path: string,
+    init: RequestInit | undefined,
+    fallback: () => Promise<T> | T,
+  ): Promise<T> {
     if (this.shouldTryLive()) {
       try {
-        const res = await fetch(this.url("/v1/cms/apps"), {
-          headers: this.headers(),
+        const res = await fetch(this.url(path), {
+          ...init,
+          headers: {
+            ...this.headers(),
+            ...(init?.headers as Record<string, string> | undefined),
+          },
+          signal: AbortSignal.timeout(3000),
         });
-        if (res.ok) return (await res.json()) as CmsAppRecord[];
-      } catch {
-        if (this.settings.connectionMode === "live") {
-          throw new Error("Failed to list CMS apps from GALXAI backend");
+        const ct = res.headers.get("content-type") ?? "";
+        if (res.ok) {
+          if (res.status === 204) return undefined as T;
+          if (!ct.includes("application/json")) {
+            if (this.settings.connectionMode === "auto") return await fallback();
+            throw new Error(`Expected JSON from live API (${res.status})`);
+          }
+          return (await res.json()) as T;
         }
+        const errBody = ct.includes("application/json")
+          ? await res.json().catch(() => null)
+          : null;
+        const msg = errBody?.error?.message;
+        if (this.settings.connectionMode === "auto" && !msg && res.status >= 500) {
+          return await fallback();
+        }
+        throw new Error(msg ?? `CMS request failed (${res.status})`);
+      } catch (err) {
+        if (
+          this.settings.connectionMode === "auto" &&
+          err instanceof Error &&
+          (err.name === "TypeError" ||
+            err.name === "SyntaxError" ||
+            err.name === "TimeoutError" ||
+            err.name === "AbortError")
+        ) {
+          return await fallback();
+        }
+        throw err;
       }
     }
-    return Array.from(simulator.cmsApps.values()).filter(
-      (a) => a.tenant_id === this.settings.tenantId,
+    return await fallback();
+  }
+
+  async listCmsApps(): Promise<CmsAppRecord[]> {
+    return this.fetchCmsOrFallback("/v1/cms/apps", undefined, () =>
+      Array.from(simulator.cmsApps.values()).filter(
+        (a) => a.tenant_id === this.settings.tenantId,
+      ),
     );
   }
 
@@ -557,66 +603,69 @@ export class GalxaiClient {
     files: AppFile[];
     pages: CmsPageOverlay[];
   }): Promise<CmsAppRecord> {
-    if (this.shouldTryLive()) {
-      const res = await fetch(this.url("/v1/cms/apps"), {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify(req),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.error?.message ?? `CMS app creation failed (${res.status})`);
-      }
-      return (await res.json()) as CmsAppRecord;
-    }
-    const now = new Date().toISOString();
-    const record: CmsAppRecord = {
-      app_id: req.app_id ?? `cms_${Math.random().toString(36).slice(2, 10)}`,
-      tenant_id: this.settings.tenantId,
-      name: req.name,
-      description: req.description,
-      model: req.model,
-      pool_id: req.pool_id ?? null,
-      files: req.files,
-      pages: req.pages,
-      micro_revision: 1,
-      published: null,
-      created_at: now,
-      updated_at: now,
-    };
-    simulator.cmsApps.set(`${record.tenant_id}:${record.app_id}`, record);
-    return record;
+    return this.fetchCmsOrFallback(
+      "/v1/cms/apps",
+      { method: "POST", body: JSON.stringify(req) },
+      () => {
+        const now = new Date().toISOString();
+        const record: CmsAppRecord = {
+          app_id: req.app_id ?? `cms_${Math.random().toString(36).slice(2, 10)}`,
+          tenant_id: this.settings.tenantId,
+          name: req.name,
+          description: req.description,
+          model: req.model,
+          pool_id: req.pool_id ?? null,
+          files: req.files,
+          pages: req.pages,
+          micro_revision: 1,
+          published: null,
+          created_at: now,
+          updated_at: now,
+        };
+        simulator.cmsApps.set(`${record.tenant_id}:${record.app_id}`, record);
+        return record;
+      },
+    );
   }
 
   async applyMicroUpdate(
     appId: string,
     req: { summary?: string; files?: AppFile[]; pages?: CmsPageOverlay[] },
   ): Promise<CmsAppRecord> {
-    if (this.shouldTryLive()) {
-      const res = await fetch(this.url(`/v1/cms/apps/${encodeURIComponent(appId)}/micro`), {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify(req),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.error?.message ?? `HEAV3NS-MICRO update failed (${res.status})`);
-      }
-      return (await res.json()) as CmsAppRecord;
-    }
-    const key = `${this.settings.tenantId}:${appId}`;
-    const existing = simulator.cmsApps.get(key);
-    if (!existing) throw new Error(`CMS app '${appId}' not found`);
-    const next: CmsAppRecord = {
-      ...existing,
-      description: req.summary ?? existing.description,
-      files: req.files && req.files.length > 0 ? req.files : existing.files,
-      pages: req.pages && req.pages.length > 0 ? req.pages : existing.pages,
-      micro_revision: existing.micro_revision + 1,
-      updated_at: new Date().toISOString(),
+    // Strip immutable HEAV3NS-PRESS core manifests before pushing HEAV3NS-MICRO overlays
+    const microFiles = req.files?.filter(
+      (f) => f.path !== "press.runtime.json" && f.layer !== "press-core",
+    );
+    const wirePayload = {
+      ...req,
+      ...(microFiles ? { files: microFiles } : {}),
     };
-    simulator.cmsApps.set(key, next);
-    return next;
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/micro`,
+      { method: "POST", body: JSON.stringify(wirePayload) },
+      () => {
+        const key = `${this.settings.tenantId}:${appId}`;
+        const existing = simulator.cmsApps.get(key);
+        if (!existing) throw new Error(`CMS app '${appId}' not found`);
+        const coreFiles = existing.files.filter(
+          (f) => f.path === "press.runtime.json" || f.layer === "press-core",
+        );
+        const nextFiles =
+          microFiles && microFiles.length > 0
+            ? [...coreFiles, ...microFiles]
+            : existing.files;
+        const next: CmsAppRecord = {
+          ...existing,
+          description: req.summary ?? existing.description,
+          files: nextFiles,
+          pages: req.pages && req.pages.length > 0 ? req.pages : existing.pages,
+          micro_revision: existing.micro_revision + 1,
+          updated_at: new Date().toISOString(),
+        };
+        simulator.cmsApps.set(key, next);
+        return next;
+      },
+    );
   }
 
   async publishCmsApp(
@@ -627,118 +676,68 @@ export class GalxaiClient {
       custom_domain?: string;
     },
   ): Promise<CmsAppRecord> {
-    if (this.shouldTryLive()) {
-      const res = await fetch(this.url(`/v1/cms/apps/${encodeURIComponent(appId)}/publish`), {
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/publish`,
+      {
         method: "POST",
-        headers: this.headers(),
         body: JSON.stringify({
           publish_target: "heav3ns-press",
           slug: req.slug,
           visibility: req.visibility,
           custom_domain: req.custom_domain ?? null,
         }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.error?.message ?? `HEAV3NS-PRESS publish failed (${res.status})`);
-      }
-      return (await res.json()) as CmsAppRecord;
-    }
-    const key = `${this.settings.tenantId}:${appId}`;
-    const existing = simulator.cmsApps.get(key);
-    if (!existing) throw new Error(`CMS app '${appId}' not found`);
-
-    const takenSlugs = Array.from(simulator.cmsApps.values())
-      .filter((a) => a.app_id !== appId && a.published?.is_published)
-      .map((a) => a.published!.slug.toLowerCase());
-
-    const requested = req.slug.trim().toLowerCase();
-    let finalSlug: string;
-    if (!requested) {
-      finalSlug = allocateUniqueSubdomain(existing.name, appId, takenSlugs);
-    } else {
-      finalSlug = slugifyDomainLabel(requested, appId);
-      if (takenSlugs.includes(finalSlug)) {
-        throw new Error(`CMS slug '${finalSlug}' is already claimed by another deployment`);
-      }
-    }
-
-    const normalizedCustomDomain = normalizeCustomDomain(req.custom_domain);
-    if (normalizedCustomDomain) {
-      const domainError = validateCustomDomain(normalizedCustomDomain);
-      if (domainError) {
-        throw new Error(domainError);
-      }
-      const domainTaken = Array.from(simulator.cmsApps.values()).some(
-        (a) =>
-          a.app_id !== appId &&
-          a.published?.is_published &&
-          a.published.custom_domain?.toLowerCase() === normalizedCustomDomain,
-      );
-      if (domainTaken) {
-        throw new Error(
-          `custom_domain '${normalizedCustomDomain}' is already claimed by another deployment`,
-        );
-      }
-    }
-
-    const casHash = await sha256Hex(JSON.stringify(existing.files));
-    const next: CmsAppRecord = {
-      ...existing,
-      published: {
-        is_published: true,
-        publish_target: "heav3ns-press",
-        micro_engine: "HEAV3NS-MICRO",
-        micro_revision: existing.micro_revision,
-        slug: finalSlug,
-        domain: buildAppDomain(finalSlug),
-        published_url: buildAppUrl(finalSlug, normalizedCustomDomain),
-        visibility: req.visibility,
-        custom_domain: normalizedCustomDomain ?? null,
-        bundle_cas_hash: casHash,
-        published_at: new Date().toISOString(),
       },
-      updated_at: new Date().toISOString(),
-    };
-    simulator.cmsApps.set(key, next);
-    return next;
+      async () => simulator.simulatePublishCmsApp(this.settings.tenantId, appId, req),
+    );
   }
 
   async unpublishCmsApp(appId: string): Promise<CmsAppRecord> {
-    if (this.shouldTryLive()) {
-      const res = await fetch(this.url(`/v1/cms/apps/${encodeURIComponent(appId)}/publish`), {
-        method: "DELETE",
-        headers: this.headers(),
-      });
-      if (!res.ok) {
-        throw new Error(`HEAV3NS-PRESS unpublish failed (${res.status})`);
-      }
-      return (await res.json()) as CmsAppRecord;
-    }
-    const key = `${this.settings.tenantId}:${appId}`;
-    const existing = simulator.cmsApps.get(key);
-    if (!existing) throw new Error(`CMS app '${appId}' not found`);
-    const next: CmsAppRecord = {
-      ...existing,
-      published: null,
-      updated_at: new Date().toISOString(),
-    };
-    simulator.cmsApps.set(key, next);
-    return next;
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/publish`,
+      { method: "DELETE" },
+      () => {
+        const key = `${this.settings.tenantId}:${appId}`;
+        const existing = simulator.cmsApps.get(key);
+        if (!existing) throw new Error(`CMS app '${appId}' not found`);
+        const next: CmsAppRecord = {
+          ...existing,
+          published: null,
+          updated_at: new Date().toISOString(),
+        };
+        simulator.cmsApps.set(key, next);
+        return next;
+      },
+    );
+  }
+
+  async getCmsAnalytics(appId: string): Promise<CmsSiteAnalytics> {
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}/analytics`,
+      { method: "GET" },
+      () => ({
+        app_id: appId,
+        slug: appId,
+        total_visits: 0,
+        unique_visitors: 0,
+        bio_visits: 0,
+        total_link_clicks: 0,
+        page_views: {},
+        link_clicks: {},
+        daily_visits: [],
+        referrer_counts: {},
+        updated_at: new Date().toISOString(),
+      }),
+    );
   }
 
   async deleteCmsApp(appId: string): Promise<void> {
-    if (this.shouldTryLive()) {
-      const res = await fetch(this.url(`/v1/cms/apps/${encodeURIComponent(appId)}`), {
-        method: "DELETE",
-        headers: this.headers(),
-      });
-      if (!res.ok && res.status !== 404) {
-        throw new Error(`Failed to delete CMS app (${res.status})`);
-      }
-      return;
-    }
-    simulator.cmsApps.delete(`${this.settings.tenantId}:${appId}`);
+    return this.fetchCmsOrFallback(
+      `/v1/cms/apps/${encodeURIComponent(appId)}`,
+      { method: "DELETE" },
+      () => {
+        simulator.cmsApps.delete(`${this.settings.tenantId}:${appId}`);
+      },
+    );
   }
 }
 

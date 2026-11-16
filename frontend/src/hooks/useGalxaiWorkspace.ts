@@ -8,6 +8,13 @@ import {
   generateAppFromPrompt,
 } from "@/lib/app-builder";
 import { GalxaiClient } from "@/lib/galxai-client";
+import {
+  applyFileUpdateToAppList,
+  buildDuplicatedBuilderApp,
+  mergeRemoteCmsApps,
+  renameAppInList,
+  upsertAppFile,
+} from "@/lib/cms-hydration";
 import { publishAppWithFallback, toPublishedState } from "@/lib/cms-publish";
 import { buildAppDomain, buildAppUrl } from "@/lib/domain-utils";
 import {
@@ -172,13 +179,14 @@ export function useGalxaiWorkspace() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [conn, nextShards, nextPools, nextCache, nextUsages] =
+      const [conn, nextShards, nextPools, nextCache, nextUsages, nextCmsApps] =
         await Promise.all([
           client.checkConnection(),
           client.listShards(),
           client.listPools(),
           client.getCacheStats(),
           client.listUsage(),
+          client.listCmsApps(),
         ]);
       setConnectionStatus(conn.mode);
       setShards(nextShards);
@@ -186,6 +194,9 @@ export function useGalxaiWorkspace() {
       setCacheStats(nextCache);
       setUsages(nextUsages);
       setCasBlobs(client.listLocalCasBlobs());
+      if (conn.mode === "live" && nextCmsApps.length > 0) {
+        setApps((prev) => mergeRemoteCmsApps(prev, nextCmsApps));
+      }
     } catch {
       // Background refresh can fail transiently while editing live API settings.
       setConnectionStatus("simulation");
@@ -523,28 +534,24 @@ export function useGalxaiWorkspace() {
   const handleDuplicateApp = (appId: string) => {
     const source = apps.find((a) => a.id === appId);
     if (!source) return;
-    const copyId = `app_${Date.now().toString(36)}`;
-    const now = new Date().toISOString();
-    const copy: BuilderApp = {
-      ...source,
-      id: copyId,
-      name: `${source.name} (Copy)`,
-      published: undefined,
-      files: source.files.map((f) => ({ ...f })),
-      versions: source.versions.map((v) => ({
-        ...v,
-        files: v.files.map((f) => ({ ...f })),
-      })),
-      messages: source.messages.map((m) => ({ ...m })),
-      created_at: now,
-      updated_at: now,
-    };
+    const copy = buildDuplicatedBuilderApp(source);
     setApps((prev) => [copy, ...prev]);
-    setActiveAppId(copyId);
+    setActiveAppId(copy.id);
     setActiveSection("workspace");
+    void client
+      .createCmsApp({
+        app_id: copy.id,
+        name: copy.name,
+        description: copy.description,
+        model: copy.model,
+        pool_id: copy.pool_id,
+        files: copy.files,
+        pages: extractMicroPagesFromFiles(copy.files),
+      })
+      .catch(() => undefined);
     toast({
       title: "App duplicated",
-      description: `Opened "${copy.name}" in builder`,
+      description: `Opened "${copy.name}" in studio`,
       tone: "success",
     });
   };
@@ -579,48 +586,47 @@ export function useGalxaiWorkspace() {
   };
 
   const microSyncTimersRef = useRef<Record<string, number>>({});
+  const latestFilesRef = useRef<Record<string, BuilderApp["files"]>>({});
+  const [microSyncStatus, setMicroSyncStatus] = useState<
+    "idle" | "saving" | "saved" | "local"
+  >("idle");
 
   const handleUpdateFile = (appId: string, path: string, content: string) => {
     const now = new Date().toISOString();
-    const targetApp = apps.find((a) => a.id === appId);
-    const nextFilesSnapshot = targetApp
-      ? targetApp.files.map((f) =>
-          f.path === path && !f.readOnly ? { ...f, content } : f,
-        )
-      : null;
+    const baseFiles =
+      latestFilesRef.current[appId] ??
+      apps.find((a) => a.id === appId)?.files ??
+      [];
+    const nextFilesSnapshot = upsertAppFile(baseFiles, path, content);
+    latestFilesRef.current[appId] = nextFilesSnapshot;
 
     setApps((prev) =>
-      prev.map((a) => {
-        if (a.id !== appId) return a;
-        const nextFiles = a.files.map((f) =>
-          f.path === path && !f.readOnly ? { ...f, content } : f,
-        );
-        return {
-          ...a,
-          updated_at: now,
-          files: nextFiles,
-          versions: a.versions.map((v) =>
-            v.version === a.activeVersion ? { ...v, files: nextFiles } : v,
-          ),
-        };
+      applyFileUpdateToAppList(prev, appId, path, content, now, (files) => {
+        latestFilesRef.current[appId] = files;
       }),
     );
 
     if (
-      nextFilesSnapshot &&
-      (path === "src/micro/pages.ts" || path === "src/styles.css" || path === "src/App.tsx")
+      path === "src/micro/pages.ts" ||
+      path === "src/styles.css" ||
+      path === "src/App.tsx"
     ) {
+      setMicroSyncStatus("saving");
       const existingTimer = microSyncTimersRef.current[appId];
       if (existingTimer) window.clearTimeout(existingTimer);
       microSyncTimersRef.current[appId] = window.setTimeout(() => {
+        const snapshot = latestFilesRef.current[appId] ?? nextFilesSnapshot;
         void client
           .applyMicroUpdate(appId, {
             summary: `HEAV3NS-MICRO Studio edit (${path})`,
-            files: nextFilesSnapshot,
-            pages: extractMicroPagesFromFiles(nextFilesSnapshot),
+            files: snapshot,
+            pages: extractMicroPagesFromFiles(snapshot),
+          })
+          .then((res) => {
+            setMicroSyncStatus(res ? "saved" : "local");
           })
           .catch(() => {
-            // Live backend sync is best-effort for offline/local-simulation workspaces
+            setMicroSyncStatus("local");
           });
       }, 450);
     }
@@ -651,7 +657,10 @@ export function useGalxaiWorkspace() {
     );
   };
 
-  const handlePublishApp = (appId: string, published: PublishedState) => {
+  const handlePublishApp = async (
+    appId: string,
+    published: PublishedState,
+  ): Promise<PublishedState> => {
     const targetApp = apps.find((a) => a.id === appId);
     const normalizedPublished: PublishedState = {
       ...published,
@@ -660,41 +669,30 @@ export function useGalxaiWorkspace() {
         published.publishedUrl ||
         buildAppUrl(published.slug, published.customDomain),
     };
-    setApps((prev) =>
-      prev.map((a) =>
-        a.id === appId
-          ? {
-              ...a,
-              published: normalizedPublished,
-              updated_at: new Date().toISOString(),
-            }
-          : a,
-      ),
-    );
-    void publishAppWithFallback(client, appId, targetApp, normalizedPublished)
-      .then((record) => {
-        const synced = toPublishedState(record);
-        if (!synced) return;
-        setApps((prev) =>
-          prev.map((a) =>
-            a.id === appId
-              ? { ...a, published: synced, updated_at: record.updated_at }
-              : a,
-          ),
-        );
-      })
-      .catch((err) => {
-        setApps((prev) =>
-          prev.map((a) =>
-            a.id === appId ? { ...a, published: targetApp?.published } : a,
-          ),
-        );
-        toast({
-          title: "Publish rejected",
-          description: err instanceof Error ? err.message : String(err),
-          tone: "error",
-        });
+    try {
+      const record = await publishAppWithFallback(
+        client,
+        appId,
+        targetApp,
+        normalizedPublished,
+      );
+      const synced = toPublishedState(record) ?? normalizedPublished;
+      setApps((prev) =>
+        prev.map((a) =>
+          a.id === appId
+            ? { ...a, published: synced, updated_at: record.updated_at }
+            : a,
+        ),
+      );
+      return synced;
+    } catch (err) {
+      toast({
+        title: "Publish rejected",
+        description: err instanceof Error ? err.message : String(err),
+        tone: "error",
       });
+      throw err;
+    }
   };
 
   const handleUnpublishApp = (appId: string) => {
@@ -709,13 +707,15 @@ export function useGalxaiWorkspace() {
   };
 
   const handleRenameApp = (appId: string, name: string) => {
-    setApps((prev) =>
-      prev.map((a) =>
-        a.id === appId
-          ? { ...a, name, updated_at: new Date().toISOString() }
-          : a,
-      ),
-    );
+    const target = apps.find((a) => a.id === appId);
+    const nextFiles = target ? (renameAppInList([target], appId, name)[0]?.files ?? []) : [];
+    setApps((prev) => renameAppInList(prev, appId, name));
+    if (nextFiles.length > 0) {
+      latestFilesRef.current[appId] = nextFiles;
+      void client
+        .applyMicroUpdate(appId, { summary: `Renamed app to ${name}`, files: nextFiles, pages: extractMicroPagesFromFiles(nextFiles) })
+        .catch(() => undefined);
+    }
   };
 
   const handleDeleteApp = (appId: string) => {
@@ -764,6 +764,7 @@ export function useGalxaiWorkspace() {
     apps,
     activeAppId,
     setActiveAppId,
+    microSyncStatus,
     client,
     refreshAll,
     handleCreateApp,

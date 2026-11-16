@@ -1,4 +1,5 @@
 // [LAYER: INFRASTRUCTURE]
+import { isTerminalRunEvent, safeJsonParse } from "./shared";
 import type { Env } from "./worker";
 
 export class StreamHubDO {
@@ -173,6 +174,31 @@ export class GalxaiContainer {
     const container = (this.state as unknown as { container?: { fetch: (r: Request) => Promise<Response> } }).container;
     if (container) {
       return container.fetch(request);
+    }
+    // Local internal testing fallback: forward to local `galxai serve --local` when configured in wrangler.local.toml.
+    if (this.env.LOCAL_CONTAINER_URL) {
+      const incoming = new URL(request.url);
+      const targetBase = this.env.LOCAL_CONTAINER_URL.replace(/\/+$/, "");
+      const targetUrl = `${targetBase}${incoming.pathname}${incoming.search}`;
+      const hasBody = request.method !== "GET" && request.method !== "HEAD";
+      try {
+        return await fetch(
+          new Request(targetUrl, {
+            method: request.method,
+            headers: request.headers,
+            body: hasBody ? request.body : undefined,
+          })
+        );
+      } catch (err) {
+        return Response.json(
+          {
+            error: "local_container_unreachable",
+            target: targetUrl,
+            message: err instanceof Error ? err.message : String(err),
+          },
+          { status: 503 }
+        );
+      }
     }
     return Response.json(
       {

@@ -237,7 +237,7 @@ export function AppSidebar({
             <div className="flex-1 overflow-y-auto">
               {apps.length === 0 ? (
                 <p className="px-2.5 py-2 text-xs text-muted-foreground/70 leading-relaxed">
-                  No apps yet. Describe an idea on New App to build your first app.
+                  No apps yet. Describe an idea on New CMS App to build your first site.
                 </p>
               ) : filteredApps.length === 0 ? (
                 <p className="px-2.5 py-2 text-xs text-muted-foreground/70">
@@ -281,6 +281,11 @@ export function AppSidebar({
                               <span className="truncate text-xs font-medium text-sidebar-foreground">
                                 {app.name}
                               </span>
+                              {app.published?.isPublished && (
+                                <span className="rounded bg-emerald-500/12 px-1 py-0.2 text-[9px] font-medium text-emerald-700 dark:text-emerald-300 shrink-0">
+                                  Live
+                                </span>
+                              )}
                             </div>
                             <span className="rounded bg-background/70 px-1 py-0.2 font-mono text-[10px] text-muted-foreground shrink-0">
                               v{app.versions.length || 1}
@@ -337,7 +342,7 @@ export function AppSidebar({
                 )}
               />
               <span>
-                {connectionStatus === "live" ? "Live API" : "Local Fabric"}
+                {connectionStatus === "live" ? "Live API" : "Local Simulation"}
               </span>
             </button>
           )}
@@ -372,6 +377,9 @@ export function AppSidebar({
       {/* Mobile slide-over drawer */}
       {mobileOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
           className="fixed inset-0 z-40 flex md:hidden bg-black/45 backdrop-blur-[1px]"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) onCloseMobile();

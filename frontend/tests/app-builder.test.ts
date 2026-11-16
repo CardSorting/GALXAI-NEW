@@ -10,8 +10,26 @@ import {
   transpileTsxToJs,
 } from "../src/lib/app-builder.ts";
 import {
+  describePageNavLocation,
+  resolveSiteNavigation,
+} from "../src/lib/cms-nav.ts";
+import {
+  buildBrandCmsApp,
+  buildDocsCmsApp,
+  buildEditorialCmsApp,
+  buildKnowledgeCmsApp,
+} from "../src/lib/cms-templates.ts";
+import {
+  cmsRecordToBuilderApp,
+  mergeRemoteCmsApps,
+} from "../src/lib/cms-hydration.ts";
+import {
   createBlueprintPage,
+  DESIGN_PRESETS,
+  ensureStandardSitePages,
   extractMicroThemeFromFiles,
+  findMissingStandardBlueprints,
+  normalizeAccentKey,
   serializeMicroPagesFile,
 } from "../src/lib/micro-cms-sync.ts";
 
@@ -97,7 +115,8 @@ test("buildPreviewHtml escapes closing script tags in user code", () => {
     "app_xss",
   );
   const scriptCloseCount = (html.match(/<\/script>/gi) ?? []).length;
-  assert.equal(scriptCloseCount, 2);
+  assert.equal(scriptCloseCount, 1);
+  assert.ok(html.includes("<\\/script>"));
 });
 
 test("buildPreviewHtml injects visual edit inspector when visualEditMode is enabled", () => {
@@ -210,4 +229,354 @@ test("transpileTsxToJs produces valid JS for all generated TS/TSX files includin
       assert.doesNotThrow(() => new vm.Script(js), file.path);
     }
   }
+});
+
+test("buildPreviewHtml falls back to root styles.css when src/styles.css is absent", () => {
+  const html = buildPreviewHtml([
+    { path: "index.html", language: "html", content: "<h1>Root CSS Test</h1>" },
+    { path: "styles.css", language: "css", content: "h1 { color: rgb(16, 185, 129); }" },
+  ]);
+  assert.ok(html.includes("rgb(16, 185, 129)"), "Root styles.css should be injected into preview HTML");
+});
+
+test("serializeMicroPagesFile and extractMicroThemeFromFiles round-trip theme tokens and section blocks", () => {
+  const page = createBlueprintPage("pricing", []);
+  const theme = {
+    siteTitle: "Zenith Press",
+    subtitle: "World-class CMS ergonomics",
+    accentClass: "emerald",
+    surface: "paper" as const,
+    font: "serif" as const,
+    radius: "pill" as const,
+  };
+  const serialized = serializeMicroPagesFile(theme, [page]);
+  const files = [{ path: "src/micro/pages.ts", language: "tsx" as const, content: serialized }];
+  const parsedTheme = extractMicroThemeFromFiles(files);
+  const parsedPages = extractMicroPagesFromFiles(files);
+  assert.deepEqual(parsedTheme, theme);
+  assert.equal(parsedPages.length, 1);
+  assert.equal(parsedPages[0].slug, "pricing");
+  assert.ok((parsedPages[0].sections?.length ?? 0) > 0);
+});
+
+test("buildPreviewHtml includes MICRO_THEME runtime fallback when src/App.tsx is absent", () => {
+  const page = createBlueprintPage("pricing", []);
+  const serialized = serializeMicroPagesFile(
+    {
+      siteTitle: "API Hydrated Site",
+      subtitle: "Live overlay",
+      accentClass: "emerald",
+      surface: "paper",
+      font: "serif",
+      radius: "pill",
+    },
+    [page],
+  );
+  const html = buildPreviewHtml([
+    { path: "index.html", language: "html", content: "<h1>Static Fallback</h1>" },
+    { path: "src/micro/pages.ts", language: "tsx", content: serialized },
+  ]);
+  assert.ok(html.includes("API Hydrated Site"));
+  assert.ok(html.includes("typeof MICRO_THEME"));
+});
+
+test("starter CMS templates pair valid accent tokens with authentic layout strategies", () => {
+  const editorial = extractMicroThemeFromFiles(buildEditorialCmsApp("Journal").files);
+  assert.equal(editorial.accentClass, "indigo");
+  assert.equal(editorial.surface, "paper");
+  assert.equal(editorial.font, "serif");
+  assert.equal(editorial.layout, "editorial");
+  assert.equal(editorial.density, "airy");
+
+  const docs = extractMicroThemeFromFiles(buildDocsCmsApp("SDK Docs").files);
+  assert.equal(docs.accentClass, "emerald");
+  assert.equal(docs.layout, "docs");
+  assert.equal(docs.density, "compact");
+
+  const brand = extractMicroThemeFromFiles(buildBrandCmsApp("Product Launch").files);
+  assert.equal(brand.accentClass, "violet");
+  assert.equal(brand.surface, "dark");
+  assert.equal(brand.radius, "pill");
+  assert.equal(brand.layout, "showcase");
+
+  const garden = extractMicroThemeFromFiles(buildKnowledgeCmsApp("Research Notes").files);
+  assert.equal(garden.accentClass, "amber");
+  assert.equal(garden.layout, "garden");
+
+  assert.equal(normalizeAccentKey("bg-indigo-600"), "indigo");
+  assert.ok(DESIGN_PRESETS.length >= 5);
+});
+
+test("buildPreviewHtml unwraps full HTML index.html and renders headless CMS section items", () => {
+  const page = createBlueprintPage("pricing", []);
+  const serialized = serializeMicroPagesFile(
+    {
+      siteTitle: "Headless Aura",
+      subtitle: "Server-first preview",
+      accentClass: "emerald",
+      surface: "dark",
+      font: "mono",
+      radius: "sharp",
+      layout: "docs",
+      density: "compact",
+    },
+    [page],
+  );
+  const html = buildPreviewHtml([
+    {
+      path: "index.html",
+      language: "html",
+      content: "<!doctype html><html><head><title>x</title></head><body><main><h1>Headless</h1></main></body></html>",
+    },
+    { path: "src/micro/pages.ts", language: "tsx", content: serialized },
+  ]);
+  assert.equal((html.match(/<!doctype html>/gi) ?? []).length, 1);
+  assert.ok(html.includes("Starter Tier"), "Should render cards items in headless fallback");
+  assert.ok(html.includes("Do visual edits touch HEAV3NS-PRESS core?"), "Should render faq items in headless fallback");
+});
+
+test("mergeRemoteCmsApps updates stale local apps when backend updated_at advances without losing chat messages", () => {
+  const remoteBase = {
+    app_id: "cms_sync_1",
+    tenant_id: "tenant_A",
+    name: "Synced Site v1",
+    description: "Initial",
+    model: "gpt-4o",
+    pool_id: null,
+    files: [{ path: "index.html", language: "html" as const, content: "<h1>v1</h1>" }],
+    pages: [{ slug: "home", title: "Home", badge: "v1", summary: "s1", body: ["b1"] }],
+    micro_revision: 1,
+    published: null,
+    created_at: "2026-11-15T00:00:00Z",
+    updated_at: "2026-11-15T00:00:00Z",
+  };
+  const localApp = {
+    ...cmsRecordToBuilderApp(remoteBase),
+    messages: [
+      {
+        id: "m1",
+        role: "user" as const,
+        mode: "build" as const,
+        content: "Keep my chat history",
+        created_at: "2026-11-15T00:01:00Z",
+      },
+    ],
+  };
+  const newerRemote = {
+    ...remoteBase,
+    name: "Synced Site v2",
+    updated_at: "2026-11-15T01:00:00Z",
+    pages: [{ slug: "home", title: "Updated Home", badge: "v2", summary: "s2", body: ["b2"] }],
+  };
+  const merged = mergeRemoteCmsApps([localApp], [newerRemote]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].name, "Synced Site v2");
+  assert.equal(merged[0].messages.length, 1);
+  assert.equal(merged[0].messages[0].content, "Keep my chat history");
+});
+
+test("buildPreviewHtml embeds self-contained offline utility CSS with zero Tailwind CDN script dependency", () => {
+  const bundle = buildBrandCmsApp("Offline resilient preview check");
+  const html = buildPreviewHtml(bundle.files, "app_offline_css");
+  assert.equal(
+    html.includes("cdn.tailwindcss.com"),
+    false,
+    "Preview HTML must not require external Tailwind CDN script",
+  );
+  assert.ok(html.includes("@layer base"), "Includes offline Preflight reset layer");
+  assert.ok(html.includes("@layer utilities"), "Includes offline utility classes layer");
+  assert.ok(html.includes(".sm\\:grid-cols-3"), "Includes responsive sm:grid-cols-3 rule");
+  assert.ok(html.includes(".lg\\:grid-cols-3"), "Includes responsive lg:grid-cols-3 rule");
+  assert.ok(html.includes(".text-\\[11px\\]"), "Includes escaped arbitrary font-size rule");
+  assert.ok(html.includes(".p-3\\.5"), "Includes escaped decimal padding rule");
+  assert.ok(html.includes("--cms-bg:"), "Retains HEAV3NS-MICRO theme CSS variables");
+});
+
+test("resolveSiteNavigation scales cleanly past 5 pages and respects header/footer/hidden placement", () => {
+  const sample = (slug: string, placement?: "auto" | "header" | "footer" | "hidden", group?: string) => ({
+    slug,
+    title: slug.toUpperCase(),
+    badge: "v1",
+    summary: slug,
+    body: [slug],
+    ...(placement ? { nav_placement: placement } : {}),
+    ...(group ? { nav_group: group } : {}),
+  });
+
+  const smallPlan = resolveSiteNavigation([sample("home"), sample("docs"), sample("pricing")]);
+  assert.equal(smallPlan.primaryPages.length, 3);
+  assert.equal(smallPlan.overflowPages.length, 0);
+
+  const largePages = [
+    sample("home", "auto", "Product"),
+    sample("features", "auto", "Product"),
+    sample("pricing", "header", "Product"),
+    sample("docs", "auto", "Resources"),
+    sample("changelog", "auto", "Resources"),
+    sample("security", "auto", "Resources"),
+    sample("careers", "footer", "Company"),
+    sample("draft-internal", "hidden"),
+  ];
+  const largePlan = resolveSiteNavigation(largePages);
+  assert.equal(largePlan.primaryPages.length, 4);
+  assert.equal(largePlan.primaryPages[0]?.slug, "pricing");
+  assert.equal(largePlan.overflowPages.length, 2);
+  assert.equal(largePlan.routablePages.some((p) => p.slug === "draft-internal"), false);
+  assert.ok(largePlan.footerColumns.some((c) => c.label === "Company"));
+  assert.equal(
+    describePageNavLocation(largePages[7], largePlan),
+    "Unlisted (direct #/slug route only)",
+  );
+  assert.equal(
+    describePageNavLocation(largePages[6], largePlan),
+    "Footer directory & mobile menu",
+  );
+});
+
+test("buildPreviewHtml headless fallback renders header More dropdown and structured multi-column footer for growing sites", () => {
+  const pages = Array.from({ length: 7 }, (_, i) => ({
+    slug: `page-${i + 1}`,
+    title: `Page ${i + 1}`,
+    badge: "v1",
+    summary: "Summary",
+    body: ["Content"],
+    nav_placement: i === 6 ? ("footer" as const) : ("auto" as const),
+    nav_group: i < 3 ? "Core" : "More",
+  }));
+  const serialized = serializeMicroPagesFile(
+    {
+      siteTitle: "Large Fallback",
+      subtitle: "Testing headless scaling",
+      accentClass: "indigo",
+      surface: "light",
+      font: "sans",
+      radius: "rounded",
+    },
+    pages,
+  );
+  const html = buildPreviewHtml([
+    { path: "index.html", language: "html", content: '<div id="root"></div>' },
+    { path: "src/micro/pages.ts", language: "tsx", content: serialized },
+  ]);
+  assert.ok(html.includes("More ("), "Headless fallback should include More overflow summary");
+  assert.ok(html.includes("<footer"), "Headless fallback should render multi-column footer");
+  assert.ok(html.includes("useEffect("), "Preview runtime includes useEffect for hash routing");
+  assert.ok(
+    transpileTsxToJs("export const x = <span>Discovery &amp; Feeds &ldquo;Live&rdquo;</span>;").includes(
+      'Discovery & Feeds “Live”',
+    ),
+    "JSX entity decoder translates &amp; and smart quotes into clean text nodes",
+  );
+});
+
+test("every CMS template includes About, Privacy Policy, Cookie Policy, and Terms cleanly without header bloat", () => {
+  const bundles = [
+    buildEditorialCmsApp("Journal"),
+    buildDocsCmsApp("API Docs"),
+    buildBrandCmsApp("Product Site"),
+    buildKnowledgeCmsApp("Research Vault"),
+    generateAppFromPrompt("Create a SaaS CMS", "build"),
+  ];
+  for (const bundle of bundles) {
+    const pages = extractMicroPagesFromFiles(bundle.files);
+    assert.deepEqual(
+      findMissingStandardBlueprints(pages),
+      [],
+      `${bundle.appName} must include all standard About/Privacy/Cookies/Terms pages`,
+    );
+    const navPlan = resolveSiteNavigation(pages);
+    assert.ok(
+      navPlan.primaryPages.length <= 5,
+      `${bundle.appName} header stays uncluttered (<= 5 links), got ${navPlan.primaryPages.length}`,
+    );
+    const privacy = pages.find((p) => p.slug === "privacy");
+    const cookies = pages.find((p) => p.slug === "cookies");
+    const terms = pages.find((p) => p.slug === "terms");
+    assert.equal(privacy?.nav_placement, "footer");
+    assert.equal(cookies?.nav_placement, "footer");
+    assert.equal(terms?.nav_placement, "footer");
+    assert.equal(privacy?.nav_group, "Legal");
+  }
+
+  // Idempotency when custom slug prefixes like privacy-policy already exist
+  const customPages = [
+    createBlueprintPage("blank", []),
+    { slug: "about-team", title: "Team", badge: "Co", summary: "s", body: ["b"] },
+    { slug: "privacy-policy", title: "Privacy", badge: "L", summary: "s", body: ["b"] },
+    { slug: "cookie-notice", title: "Cookies", badge: "L", summary: "s", body: ["b"] },
+    { slug: "terms-of-use", title: "Terms", badge: "L", summary: "s", body: ["b"] },
+  ];
+  assert.deepEqual(findMissingStandardBlueprints(customPages), []);
+  assert.equal(ensureStandardSitePages(customPages).length, customPages.length);
+
+  // Preview HTML embeds SEO meta + OpenGraph tags cleanly
+  const previewHtml = buildPreviewHtml(bundles[0].files, "app_seo_check");
+  assert.ok(previewHtml.includes('<meta name="description"'));
+  assert.ok(previewHtml.includes('<meta property="og:title"'));
+  assert.ok(previewHtml.includes('<meta property="og:description"'));
+  assert.ok(previewHtml.includes('<meta name="twitter:card" content="summary"'));
+});
+
+test("Link in Bio template and dynamic chat updates for accounts and handle", () => {
+  const bioBundle = generateAppFromPrompt(
+    "Create a link in bio page with instagram @aurora and github aurora-ai",
+    "build",
+  );
+  let pages = extractMicroPagesFromFiles(bioBundle.files);
+  const bioPage = pages.find((p) => p.slug === "bio");
+  assert.ok(bioPage, "bio page should be created");
+  const linkSec = bioPage?.sections?.find((s) => s.type === "links");
+  assert.ok(linkSec && linkSec.type === "links");
+  assert.equal(linkSec.items.length, 2);
+  assert.equal(linkSec.items[0].href, "https://instagram.com/aurora");
+  assert.equal(linkSec.items[1].href, "https://github.com/aurora-ai");
+
+  // Dynamically add YouTube, remove GitHub, and update handle via builder chat
+  const added = generateAppFromPrompt(
+    "add youtube @aurora_tv and set bio handle @aurora_studio",
+    "build",
+    bioBundle.files,
+  );
+  pages = extractMicroPagesFromFiles(added.files);
+  const updatedSec = pages
+    .find((p) => p.slug === "bio")
+    ?.sections?.find((s) => s.type === "links");
+  assert.ok(updatedSec && updatedSec.type === "links");
+  assert.equal(updatedSec.handle, "@aurora_studio");
+  assert.ok(
+    updatedSec.items.some((i) => i.href === "https://youtube.com/@aurora_tv"),
+    "youtube link should be added via chat",
+  );
+
+  const removed = generateAppFromPrompt(
+    "remove github from bio",
+    "build",
+    added.files,
+  );
+  const afterRemove = extractMicroPagesFromFiles(removed.files)
+    .find((p) => p.slug === "bio")
+    ?.sections?.find((s) => s.type === "links");
+  assert.ok(afterRemove && afterRemove.type === "links");
+  assert.ok(
+    !afterRemove.items.some((i) => i.platform === "github"),
+    "github link should be removed via chat",
+  );
+});
+
+import { encodeQrMatrix, renderQrSvgDataUri } from "../src/lib/qr-svg.ts";
+
+test("Zero-dependency QR SVG encoder generates valid scannable matrices for external links", () => {
+  const mat = encodeQrMatrix("https://instagram.com/aurora");
+  assert.ok(mat);
+  assert.equal(mat.size, 29);
+  assert.equal(mat.modules[0], true);
+  assert.equal(mat.modules[3 * mat.size + 3], true);
+
+  const uri = renderQrSvgDataUri("https://github.com/aurora-ai", 220);
+  assert.ok(uri.startsWith("data:image/svg+xml;charset=utf-8,"));
+
+  // Version 11 ECC-M handles >213-byte tracked URLs
+  const longMat = encodeQrMatrix(`https://example.com/${"a".repeat(220)}`);
+  assert.ok(longMat);
+  assert.equal(longMat.size, 61);
 });

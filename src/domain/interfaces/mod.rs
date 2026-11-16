@@ -162,4 +162,33 @@ pub trait ICmsBridge: Send + Sync {
         slug: &str,
         viewer_tenant_id: Option<&str>,
     ) -> Result<CmsSyndicationFeed, FabricError>;
+
+    fn record_site_visit(
+        &self,
+        slug: &str,
+        page_slug: &str,
+        visitor_fingerprint: &str,
+        referrer: Option<&str>,
+        channel: Option<&str>,
+    ) -> Result<(), FabricError>;
+
+    fn record_bio_link_click(
+        &self,
+        slug: &str,
+        link_id: &str,
+        visitor_fingerprint: &str,
+        channel: Option<&str>,
+    ) -> Result<String, FabricError>;
+
+    fn get_site_analytics(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+    ) -> Result<crate::domain::types::CmsSiteAnalytics, FabricError>;
+
+    fn get_site_analytics_by_slug(
+        &self,
+        slug: &str,
+        viewer_tenant_id: Option<&str>,
+    ) -> Result<crate::domain::types::CmsSiteAnalytics, FabricError>;
 }

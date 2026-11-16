@@ -159,7 +159,7 @@ async fn test_cms_bridge_multitenant_create_micro_update_and_publish_to_press() 
     assert_eq!(site_val["name"], "Alpha Editorial");
 
     let (status, feed_val) = send_json(
-        app,
+        app.clone(),
         "GET",
         "/v1/cms/sites/alpha-editorial/feed.json",
         None,
@@ -170,6 +170,55 @@ async fn test_cms_bridge_multitenant_create_micro_update_and_publish_to_press() 
     let feed: CmsSyndicationFeed = serde_json::from_value(feed_val).unwrap();
     assert_eq!(feed.runtime, "HEAV3NS-PRESS");
     assert_eq!(feed.items.len(), 2);
+
+    for (path, expected_substr) in [
+        ("/v1/cms/sites/alpha-editorial/sitemap.xml", "<urlset"),
+        ("/v1/cms/sites/alpha-editorial/robots.txt", "Sitemap:"),
+        (
+            "/v1/cms/sites/alpha-editorial/atom.xml",
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\">",
+        ),
+        (
+            "/v1/cms/sites/alpha-editorial/rss.xml",
+            "<rss version=\"2.0\">",
+        ),
+        (
+            "/v1/cms/sites/alpha-editorial/llms.txt",
+            "# Alpha Editorial",
+        ),
+        (
+            "/v1/cms/sites/alpha-editorial/preview",
+            "application/ld+json",
+        ),
+        (
+            "/v1/cms/sites/alpha-editorial/pages/hello-world",
+            "class=\"breadcrumbs\"",
+        ),
+    ] {
+        let (st, raw_val) = send_json(app.clone(), "GET", path, None, None).await;
+        assert_eq!(st, StatusCode::OK, "Expected 200 for {path}");
+        assert!(
+            raw_val["raw"]
+                .as_str()
+                .unwrap_or("")
+                .contains(expected_substr),
+            "Missing {expected_substr} in {path}"
+        );
+    }
+
+    let (missing_st, missing_val) = send_json(
+        app,
+        "GET",
+        "/v1/cms/sites/alpha-editorial/pages/does-not-exist",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(missing_st, StatusCode::NOT_FOUND);
+    assert!(missing_val["raw"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Route Not Found"));
 }
 
 #[tokio::test]
@@ -514,6 +563,303 @@ async fn test_cms_bridge_cold_restart_persistence_and_deletion_tombstones() {
         let (st, _) = send_json(router3, "GET", "/v1/cms/sites/durable-press", None, None).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_cms_link_in_bio_and_zero_maintenance_analytics() {
+    let dir = std::env::temp_dir().join(format!("galxai_cms_bio_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let fabric = build_production_fabric("secret", Some(&dir), true).unwrap();
+    fabric.ledger.register_tenant_token("tenant_bio", "tok_bio");
+    let router = build_router(fabric);
+
+    let (st, created) = send_json(
+        router.clone(),
+        "POST",
+        "/v1/cms/apps",
+        Some("tok_bio"),
+        Some(json!({
+            "name": "Creator Studio",
+            "description": "Zero-maintenance creator hub",
+            "model": "gpt-4o",
+            "pages": [{
+                "slug": "bio",
+                "title": "Link in Bio",
+                "badge": "Link in Bio",
+                "summary": "Official accounts and links.",
+                "body": ["Welcome to my bio."],
+                "sections": [{
+                    "id": "sec-links-1",
+                    "type": "links",
+                    "heading": "Creator Studio",
+                    "handle": "@creatorstudio",
+                    "bio": "Building open tools.",
+                    "items": [
+                        {
+                            "id": "instagram",
+                            "platform": "instagram",
+                            "label": "Instagram · @creatorstudio",
+                            "handle": "@creatorstudio",
+                            "href": "https://instagram.com/creatorstudio"
+                        },
+                        {
+                            "id": "bad-xss",
+                            "platform": "website",
+                            "label": "Blocked",
+                            "href": "javascript:alert(1)"
+                        }
+                    ]
+                }]
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let app_id = created["app_id"].as_str().unwrap().to_string();
+
+    let (pub_st, _) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/v1/cms/apps/{app_id}/publish"),
+        Some("tok_bio"),
+        Some(json!({ "slug": "creator-bio", "visibility": "public" })),
+    )
+    .await;
+    assert_eq!(pub_st, StatusCode::OK);
+
+    // 1. Visit Link-in-Bio page via QR scan (?via=qr)
+    let bio_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/bio?via=qr")
+                .header("user-agent", "TestBrowser/1.0")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bio_res.status(), StatusCode::OK);
+    let bio_bytes = axum::body::to_bytes(bio_res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let bio_html = String::from_utf8(bio_bytes.to_vec()).unwrap();
+    assert!(bio_html.contains("Creator Studio"));
+    assert!(bio_html.contains("@creatorstudio"));
+    assert!(bio_html.contains("/v1/cms/sites/creator-bio/go/instagram"));
+    assert!(!bio_html.contains("javascript:alert(1)"));
+
+    // 2. Visit site preview overview with another visitor UA
+    let prev_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/preview")
+                .header("user-agent", "SecondVisitor/2.0")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prev_res.status(), StatusCode::OK);
+
+    // 3. Valid outbound click redirect via NFC tap (?via=nfc) records click and issues 302
+    let go_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/go/instagram?via=nfc")
+                .header("user-agent", "TestBrowser/1.0")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(go_res.status(), StatusCode::FOUND);
+    assert_eq!(
+        go_res
+            .headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "no-store"
+    );
+    assert_eq!(
+        go_res.headers().get("location").unwrap().to_str().unwrap(),
+        "https://instagram.com/creatorstudio"
+    );
+
+    // Unknown or blocked link_id must 404 (no open redirect)
+    let bad_go_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/go/bad-xss")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_go_res.status(), StatusCode::NOT_FOUND);
+
+    // 4. Separate JSON Analytics endpoint & SSR Admin Dashboard
+    let (an_st, analytics_json) = send_json(
+        router.clone(),
+        "GET",
+        &format!("/v1/cms/apps/{app_id}/analytics"),
+        Some("tok_bio"),
+        None,
+    )
+    .await;
+    assert_eq!(an_st, StatusCode::OK);
+    assert_eq!(analytics_json["total_visits"].as_u64().unwrap(), 2);
+    assert_eq!(analytics_json["unique_visitors"].as_u64().unwrap(), 2);
+    assert_eq!(analytics_json["bio_visits"].as_u64().unwrap(), 1);
+    assert_eq!(analytics_json["total_link_clicks"].as_u64().unwrap(), 1);
+    assert_eq!(
+        analytics_json["link_clicks"]["instagram"].as_u64().unwrap(),
+        1
+    );
+    assert_eq!(analytics_json["channel_counts"]["qr"].as_u64().unwrap(), 1);
+    assert_eq!(analytics_json["channel_counts"]["nfc"].as_u64().unwrap(), 1);
+    assert_eq!(analytics_json["channel_counts"]["web"].as_u64().unwrap(), 1);
+
+    let admin_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/admin")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_res.status(), StatusCode::OK);
+    let admin_bytes = axum::body::to_bytes(admin_res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let admin_html = String::from_utf8(admin_bytes.to_vec()).unwrap();
+    assert!(admin_html.contains("Admin Analytics"));
+    assert!(admin_html.contains("Total Visits"));
+    assert!(admin_html.contains("Instagram"));
+
+    // 5. Dynamic QR SVG generation for Bio page and per-link external sharing
+    let qr_bio_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/qr.svg")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(qr_bio_res.status(), StatusCode::OK);
+    assert_eq!(
+        qr_bio_res
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "image/svg+xml; charset=utf-8"
+    );
+
+    let qr_link_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/qr.svg?link=instagram&mode=tracked")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(qr_link_res.status(), StatusCode::OK);
+    let qr_etag = qr_link_res
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let qr_svg_bytes = axum::body::to_bytes(qr_link_res.into_body(), 256 * 1024)
+        .await
+        .unwrap();
+    let qr_svg = String::from_utf8(qr_svg_bytes.to_vec()).unwrap();
+    assert!(qr_svg.starts_with("<svg "));
+    assert!(qr_svg.contains("shape-rendering=\"crispEdges\""));
+    assert!(qr_svg.contains("<path d=\"M"));
+
+    // Conditional ETag returns 304 Not Modified
+    let qr_304_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/qr.svg?link=instagram&mode=tracked")
+                .header("if-none-match", &qr_etag)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(qr_304_res.status(), StatusCode::NOT_MODIFIED);
+
+    let qr_bad_res = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/qr.svg?link=nonexistent")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(qr_bad_res.status(), StatusCode::NOT_FOUND);
+
+    // 6. vCard (.vcf) endpoint ignores spoofed X-Forwarded-Host header
+    let vcf_res = router
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/cms/sites/creator-bio/contact.vcf")
+                .header("x-forwarded-host", "evil.com/phish")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(vcf_res.status(), StatusCode::OK);
+    assert_eq!(
+        vcf_res
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "text/vcard; charset=utf-8"
+    );
+    let vcf_bytes = axum::body::to_bytes(vcf_res.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let vcf_text = String::from_utf8(vcf_bytes.to_vec()).unwrap();
+    assert!(vcf_text.contains("BEGIN:VCARD"));
+    assert!(vcf_text.contains("FN:Creator Studio"));
+    assert!(vcf_text.contains("URL;TYPE=instagram:https://instagram.com/creatorstudio"));
+    assert!(!vcf_text.contains("evil.com"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

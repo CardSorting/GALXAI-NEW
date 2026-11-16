@@ -1,0 +1,182 @@
+// [LAYER: INFRASTRUCTURE]
+//! Zero-maintenance R2-backed visit & Link-in-Bio click analytics store.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+
+use crate::domain::types::{
+    normalize_share_channel, CmsSiteAnalytics, DailyVisitBucket, FabricError,
+};
+use crate::plumbing::crypto::sha256_hex;
+use crate::plumbing::sync::SharedState;
+use crate::storage::R2ObjectStore;
+
+const MAX_TRACKED_VISITOR_HASHES: usize = 10_000;
+const MAX_DAILY_BUCKETS: usize = 30;
+const MAX_REFERRER_KEYS: usize = 100;
+
+#[derive(Clone)]
+pub(crate) struct CmsAnalyticsStore {
+    r2: R2ObjectStore,
+    cache: SharedState<HashMap<String, CmsSiteAnalytics>>,
+    write_lock: Arc<Mutex<()>>,
+}
+
+impl CmsAnalyticsStore {
+    pub(crate) fn new(r2: R2ObjectStore) -> Self {
+        Self {
+            r2,
+            cache: SharedState::default(),
+            write_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn r2_key(slug: &str) -> String {
+        format!("cms/analytics/{slug}.json")
+    }
+
+    pub(crate) fn load(&self, app_id: &str, slug: &str) -> CmsSiteAnalytics {
+        if let Some(existing) = self.cache.read().get(slug).cloned() {
+            return existing;
+        }
+        if let Ok(bytes) = self.r2.get_bytes(&Self::r2_key(slug)) {
+            if let Ok(parsed) = serde_json::from_slice::<CmsSiteAnalytics>(&bytes) {
+                self.cache.write().insert(slug.to_string(), parsed.clone());
+                return parsed;
+            }
+        }
+        CmsSiteAnalytics::empty(app_id, slug)
+    }
+
+    fn persist(&self, record: &CmsSiteAnalytics) -> Result<(), FabricError> {
+        let json_bytes = serde_json::to_vec(record)
+            .map_err(|e| FabricError::BadRequest(format!("analytics serialization failed: {e}")))?;
+        self.r2.put_bytes(&Self::r2_key(&record.slug), json_bytes);
+        self.cache
+            .write()
+            .insert(record.slug.clone(), record.clone());
+        Ok(())
+    }
+
+    fn touch_daily_bucket(record: &mut CmsSiteAnalytics, date: &str, visits: u64, clicks: u64) {
+        if let Some(bucket) = record.daily_visits.iter_mut().find(|b| b.date == date) {
+            bucket.visits += visits;
+            bucket.clicks += clicks;
+        } else {
+            record.daily_visits.push(DailyVisitBucket {
+                date: date.to_string(),
+                visits,
+                clicks,
+            });
+            if record.daily_visits.len() > MAX_DAILY_BUCKETS {
+                let excess = record.daily_visits.len() - MAX_DAILY_BUCKETS;
+                record.daily_visits.drain(0..excess);
+            }
+        }
+    }
+
+    fn track_unique_visitor(record: &mut CmsSiteAnalytics, slug: &str, fingerprint: &str) {
+        let clean = fingerprint.trim();
+        let seed = if clean.is_empty() { "anonymous" } else { clean };
+        let hash = sha256_hex(format!("{slug}:{seed}").as_bytes());
+        if !record.visitor_hashes.iter().any(|h| h == &hash) {
+            record.unique_visitors += 1;
+            record.visitor_hashes.push(hash);
+            if record.visitor_hashes.len() > MAX_TRACKED_VISITOR_HASHES {
+                let excess = record.visitor_hashes.len() - MAX_TRACKED_VISITOR_HASHES;
+                record.visitor_hashes.drain(0..excess);
+            }
+        }
+    }
+
+    pub(crate) fn record_visit(
+        &self,
+        app_id: &str,
+        slug: &str,
+        page_slug: &str,
+        visitor_fingerprint: &str,
+        referrer: Option<&str>,
+        channel: Option<&str>,
+    ) -> Result<(), FabricError> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut record = self.load(app_id, slug);
+        record.app_id = app_id.to_string();
+        record.total_visits += 1;
+        if page_slug == "bio" {
+            record.bio_visits += 1;
+        }
+        *record.page_views.entry(page_slug.to_string()).or_insert(0) += 1;
+
+        let ref_key = normalize_referrer_host(referrer);
+        if record.referrer_counts.contains_key(&ref_key)
+            || record.referrer_counts.len() < MAX_REFERRER_KEYS
+        {
+            *record.referrer_counts.entry(ref_key).or_insert(0) += 1;
+        } else {
+            *record
+                .referrer_counts
+                .entry("other".to_string())
+                .or_insert(0) += 1;
+        }
+        let chan_key = normalize_share_channel(channel).to_string();
+        *record.channel_counts.entry(chan_key).or_insert(0) += 1;
+
+        Self::track_unique_visitor(&mut record, slug, visitor_fingerprint);
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        Self::touch_daily_bucket(&mut record, &today, 1, 0);
+        record.updated_at = Utc::now();
+        self.persist(&record)
+    }
+
+    pub(crate) fn record_click(
+        &self,
+        app_id: &str,
+        slug: &str,
+        link_id: &str,
+        visitor_fingerprint: &str,
+        channel: Option<&str>,
+    ) -> Result<(), FabricError> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut record = self.load(app_id, slug);
+        record.app_id = app_id.to_string();
+        record.total_link_clicks += 1;
+        *record.link_clicks.entry(link_id.to_string()).or_insert(0) += 1;
+        let chan_key = normalize_share_channel(channel).to_string();
+        *record.channel_counts.entry(chan_key).or_insert(0) += 1;
+
+        Self::track_unique_visitor(&mut record, slug, visitor_fingerprint);
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        Self::touch_daily_bucket(&mut record, &today, 0, 1);
+        record.updated_at = Utc::now();
+        self.persist(&record)
+    }
+}
+
+fn normalize_referrer_host(raw: Option<&str>) -> String {
+    let Some(r) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "direct".to_string();
+    };
+    let without_scheme = r
+        .strip_prefix("https://")
+        .or_else(|| r.strip_prefix("http://"))
+        .unwrap_or(r);
+    let host = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        "direct".to_string()
+    } else {
+        host
+    }
+}

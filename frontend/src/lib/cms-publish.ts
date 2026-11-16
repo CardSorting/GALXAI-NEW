@@ -1,7 +1,7 @@
 // [LAYER: UI]
-import { extractMicroPagesFromFiles } from "@/lib/app-builder";
-import { buildAppDomain, buildAppUrl } from "@/lib/domain-utils";
-import type { GalxaiClient } from "@/lib/galxai-client";
+import { extractMicroPagesFromFiles } from "./app-builder.ts";
+import { buildAppDomain, buildAppUrl } from "./domain-utils.ts";
+import type { GalxaiClient } from "./galxai-client.ts";
 import type { BuilderApp, CmsAppRecord, PublishedState } from "@/types/galxai";
 
 export function toPublishedState(record: CmsAppRecord): PublishedState | undefined {

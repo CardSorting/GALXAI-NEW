@@ -39,3 +39,30 @@ npx wrangler secret put GALXAI_MASTER_SECRET
 npx wrangler deploy
 ```
 
+## Local Internal Testing Mode (Non-Production)
+
+To run an isolated local stack for internal testing without modifying or deploying to Cloudflare production:
+
+1. **Direct Local Rust Server + Frontend**:
+   ```bash
+   npm run dev:local
+   # or directly: cargo run -- serve --local
+   ```
+   `galxai serve --local` (or `GALXAI_LOCAL=1`) persists state under `.galxai-local/data`, enables loopback HTTP endpoints for local mock/LLM servers, and bootstraps `tenant_A` (`tok_tenant_a_secret`).
+
+2. **Full Local Cloudflare Worker Emulation + Local Rust Container**:
+   ```bash
+   npm run dev:local:worker
+   ```
+   Uses [cloudflare/wrangler.local.toml](../cloudflare/wrangler.local.toml) and [cloudflare/local-seed.sql](../cloudflare/local-seed.sql) with `wrangler dev --local`, routing `GalxaiContainer` via `LOCAL_CONTAINER_URL` (`http://127.0.0.1:8080`) while keeping [cloudflare/wrangler.toml](../cloudflare/wrangler.toml) untouched for production.
+
+3. **Automated Local E2E Smoke Test**:
+   ```bash
+   npm run test:local
+   # full local Cloudflare Worker (wrangler dev --local) + local Rust server E2E:
+   npm run test:local:worker
+   # or against an already-running local worker/server:
+   node bin/local-test.mjs --url http://127.0.0.1:8787
+   ```
+
+

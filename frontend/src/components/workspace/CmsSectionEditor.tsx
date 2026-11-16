@@ -1,16 +1,41 @@
 // [LAYER: UI]
-import { useState } from "react";
-import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
+import { useState, type DragEvent } from "react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, GripVertical, Plus, QrCode, Trash2 } from "lucide-react";
+import { SUPPORTED_BIO_PLATFORMS, normalizeSocialAccount } from "@/lib/cms-bio";
+import type { BioQrTarget } from "@/components/workspace/BioQrModal";
+import { cn } from "@/lib/utils";
 import type { CmsSectionBlock } from "@/types/galxai";
 
 interface CmsSectionEditorProps {
   section: CmsSectionBlock;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  draggable?: boolean;
+  isDragOver?: boolean;
+  onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
+  onDragOver?: (e: DragEvent<HTMLDivElement>) => void;
+  onDrop?: (e: DragEvent<HTMLDivElement>) => void;
+  onDragEnd?: () => void;
+  onMove?: (delta: -1 | 1) => void;
+  onDuplicate?: () => void;
+  onOpenQr?: (target: BioQrTarget) => void;
   onChange: (updated: CmsSectionBlock) => void;
   onRemove: () => void;
 }
 
 export function CmsSectionEditor({
   section,
+  canMoveUp = false,
+  canMoveDown = false,
+  draggable = false,
+  isDragOver = false,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+  onMove,
+  onDuplicate,
+  onOpenQr,
   onChange,
   onRemove,
 }: CmsSectionEditorProps) {
@@ -38,13 +63,35 @@ export function CmsSectionEditor({
           { question: "New Question?", answer: "Provide a clear answer." },
         ],
       });
+    } else if (section.type === "links") {
+      const next = normalizeSocialAccount("website", "https://heav3ns.dev", `Link ${section.items.length + 1}`);
+      onChange({
+        ...section,
+        items: [...section.items, { ...next, id: `${next.id}-${Date.now().toString(36)}` }],
+      });
     }
     setExpanded(true);
   };
 
   return (
-    <div className="rounded-lg border border-border bg-background-lighter/40 overflow-hidden">
+    <div
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+      className={cn(
+        "rounded-lg border border-border bg-background-lighter/40 overflow-hidden transition-shadow",
+        isDragOver && "ring-2 ring-primary/50 border-primary/60",
+      )}
+    >
       <div className="flex items-center gap-2 px-2.5 py-2">
+        {draggable && (
+          <GripVertical
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground/60"
+          />
+        )}
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
@@ -63,9 +110,43 @@ export function CmsSectionEditor({
         <input
           type="text"
           value={section.heading}
+          aria-label={`${section.type} section heading`}
           onChange={(e) => onChange({ ...section, heading: e.target.value })}
           className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-foreground focus:border-border focus:bg-card focus:outline-none"
         />
+        {onMove && (
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              disabled={!canMoveUp}
+              onClick={() => onMove(-1)}
+              aria-label={`Move ${section.type} section up`}
+              className="p-1 text-muted-foreground hover:text-foreground disabled:opacity-25 cursor-pointer"
+            >
+              <ArrowUp className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={!canMoveDown}
+              onClick={() => onMove(1)}
+              aria-label={`Move ${section.type} section down`}
+              className="p-1 text-muted-foreground hover:text-foreground disabled:opacity-25 cursor-pointer"
+            >
+              <ArrowDown className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+        {onDuplicate && (
+          <button
+            type="button"
+            onClick={onDuplicate}
+            title={`Duplicate ${section.type} section`}
+            aria-label={`Duplicate ${section.type} section`}
+            className="p-1 text-muted-foreground hover:text-foreground cursor-pointer"
+          >
+            <Copy className="h-3 w-3" />
+          </button>
+        )}
         <button
           type="button"
           onClick={onRemove}
@@ -235,6 +316,127 @@ export function CmsSectionEditor({
                 />
               </div>
             ))}
+
+          {section.type === "links" && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  value={section.handle ?? ""}
+                  aria-label="Bio handle"
+                  onChange={(e) => onChange({ ...section, handle: e.target.value })}
+                  placeholder="@handle"
+                  className="rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={section.bio ?? ""}
+                  aria-label="Bio description"
+                  onChange={(e) => onChange({ ...section, bio: e.target.value })}
+                  placeholder="Short bio line"
+                  className="rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                />
+              </div>
+              {section.items.map((item, idx) => (
+                <div
+                  key={item.id || idx}
+                  className="rounded-md border border-border/70 bg-card p-2 space-y-1.5"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label={`Platform ${idx + 1}`}
+                      value={item.platform}
+                      onChange={(e) => {
+                        const updated = normalizeSocialAccount(
+                          e.target.value,
+                          item.handle || item.href,
+                          item.label,
+                        );
+                        onChange({
+                          ...section,
+                          items: section.items.map((it, i) =>
+                            i === idx ? { ...updated, id: item.id } : it,
+                          ),
+                        });
+                      }}
+                      className="rounded border border-border bg-background px-1.5 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                    >
+                      {SUPPORTED_BIO_PLATFORMS.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={item.label}
+                      aria-label={`Link label ${idx + 1}`}
+                      onChange={(e) =>
+                        onChange({
+                          ...section,
+                          items: section.items.map((it, i) =>
+                            i === idx ? { ...it, label: e.target.value } : it,
+                          ),
+                        })
+                      }
+                      placeholder="Display label"
+                      className="flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Show QR code for ${item.label || `link ${idx + 1}`}`}
+                      title="Show QR code for in-person sharing"
+                      onClick={() =>
+                        onOpenQr?.({
+                          label: item.label || item.platform,
+                          url: item.href,
+                          linkId: item.id,
+                        })
+                      }
+                      className="p-1 text-muted-foreground hover:text-primary cursor-pointer"
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove link ${idx + 1}`}
+                      onClick={() =>
+                        onChange({
+                          ...section,
+                          items: section.items.filter((_, i) => i !== idx),
+                        })
+                      }
+                      className="p-1 text-muted-foreground hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={item.href}
+                    aria-label={`Account URL or handle ${idx + 1}`}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const normalized =
+                        val.startsWith("http://") ||
+                        val.startsWith("https://") ||
+                        val.startsWith("mailto:")
+                          ? { ...item, href: val }
+                          : normalizeSocialAccount(item.platform, val, item.label);
+                      onChange({
+                        ...section,
+                        items: section.items.map((it, i) =>
+                          i === idx ? { ...normalized, id: item.id } : it,
+                        ),
+                      });
+                    }}
+                    placeholder="@handle or https://..."
+                    className="w-full rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
 
           {section.type === "cta" && (
             <div className="space-y-1.5">

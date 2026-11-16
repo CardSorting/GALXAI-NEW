@@ -11,9 +11,11 @@ import {
   buildDocsCmsApp,
   buildEditorialCmsApp,
   buildKnowledgeCmsApp,
+  buildLinkInBioCmsApp,
   deriveAppName,
   type GeneratedAppBundle,
 } from "./cms-templates.ts";
+import { parseBioChatIntent } from "./cms-bio.ts";
 import {
   buildMicroStylesCss,
   createBlueprintPage,
@@ -23,7 +25,9 @@ import {
   serializeMicroPagesFile,
   slugifyPageTitle,
   type MicroAccent,
+  type MicroDensity,
   type MicroFont,
+  type MicroLayout,
   type MicroRadius,
   type MicroSurface,
 } from "./micro-cms-sync.ts";
@@ -56,6 +60,8 @@ export function generateAppFromPrompt(
 
   if (existingFiles && existingFiles.length > 0 && mode === "build") {
     bundle = mutateExistingApp(prompt, existingFiles, targetElement, knowledge);
+  } else if (lower.includes("link in bio") || lower.includes("linktree") || lower.includes("bio page")) {
+    bundle = buildLinkInBioCmsApp(prompt);
   } else if (lower.includes("editorial") || lower.includes("journal") || lower.includes("essay") || lower.includes("blog")) {
     bundle = buildEditorialCmsApp(prompt);
   } else if (lower.includes("docs") || lower.includes("changelog") || lower.includes("documentation") || lower.includes("api")) {
@@ -174,6 +180,33 @@ function mutateExistingApp(
         break;
       }
     }
+
+    const layoutMatch: [string[], MicroLayout][] = [
+      [["editorial layout", "single column", "editorial ink"], "editorial"],
+      [["docs layout", "documentation layout", "technical docs"], "docs"],
+      [["garden layout", "knowledge garden", "card matrix"], "garden"],
+      [["showcase layout", "modern studio", "noir launch"], "showcase"],
+    ];
+    for (const [kws, val] of layoutMatch) {
+      if (kws.some((kw) => lower.includes(kw))) {
+        theme.layout = val;
+        themeChanged = true;
+        break;
+      }
+    }
+
+    const densityMatch: [string[], MicroDensity][] = [
+      [["compact density", "compact spacing", "dense"], "compact"],
+      [["airy density", "airy spacing", "spacious"], "airy"],
+      [["comfortable density", "comfortable spacing"], "comfortable"],
+    ];
+    for (const [kws, val] of densityMatch) {
+      if (kws.some((kw) => lower.includes(kw))) {
+        theme.density = val;
+        themeChanged = true;
+        break;
+      }
+    }
   }
 
   if (themeChanged && pagesFile && cssFile) {
@@ -193,10 +226,18 @@ function mutateExistingApp(
       summary: "HEAV3NS-MICRO synced CSS variables without touching HEAV3NS-PRESS core",
     });
   } else if (!targetElement && pagesFile) {
+    const bioIntent = parseBioChatIntent(prompt, pages, theme.siteTitle);
     const wantsSection =
       (lower.includes("section") || lower.includes("strip") || lower.includes("banner")) &&
       !lower.includes("page");
-    if (wantsSection && pages.length > 0) {
+    if (bioIntent.matched) {
+      pagesFile.content = serializeMicroPagesFile(theme, bioIntent.pages);
+      actions.push({
+        path: "src/micro/pages.ts",
+        action: "updated",
+        summary: bioIntent.summary,
+      });
+    } else if (wantsSection && pages.length > 0) {
       const sectionType = lower.includes("faq")
         ? "faq"
         : lower.includes("stat") || lower.includes("metric")

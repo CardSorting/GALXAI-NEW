@@ -35,6 +35,7 @@ This map describes the repository as organized today. The authoritative path-to-
 ### Domain
 
 - `src/domain/interfaces/`: adapter and orchestration contracts.
+- `src/domain/cms/`: multi-tenant `HEAV3NS-PRESS` / `HEAV3NS-MICRO` CMS models, policies, runtime manifests, and zero-maintenance analytics/Link-in-Bio domain logic.
 - `src/domain/commission12/`: provider execution profiles, price assumptions, and replay records.
 - `src/domain/composition/`: workload composition policy and decision models.
 - `src/domain/mechanism_attribution/`: contribution and interaction attribution types.
@@ -45,6 +46,11 @@ This map describes the repository as organized today. The authoritative path-to-
 - `src/core/joyride/`: identity, cache, compression, summaries, statistics, and single-flight coordination.
 - `src/core/simulation/`: workloads, schedulers, fault injection, comparative studies, reporting, economics, and saturation/capacity studies.
 - `src/execution.rs` and `src/federation.rs`: durable run orchestration and tenant/pool/shard coordination.
+
+### Plumbing & UI HTTP
+
+- `src/plumbing/`: `crypto`, `html`, `prng`, `qr` (ISO/IEC 18004 V1–V14 ECC-M SVG encoder), `sync`, and `joy_zoning`.
+- `src/ui/`: `cas_api`, `cms_api`, `cms_renderer`, `cms_bio_renderer`, `cms_nav`, and `cms_feeds`.
 
 ### Documentation collections
 

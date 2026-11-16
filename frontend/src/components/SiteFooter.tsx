@@ -31,8 +31,8 @@ const FOOTER_COLUMNS: { title: string; links: FooterLinkItem[] }[] = [
     title: "Product",
     links: [
       { label: "Landing Home", to: APP_ROUTES.landing },
-      { label: "App Studio", to: APP_ROUTES.studio },
-      { label: "App Builder", to: APP_ROUTES.workspace },
+      { label: "New CMS App", to: APP_ROUTES.studio },
+      { label: "CMS Studio", to: APP_ROUTES.workspace },
     ],
   },
   {
@@ -125,8 +125,8 @@ export function SiteFooter({
                 />
                 <span>
                   {connectionStatus === "live"
-                    ? "Live Fabric Operational"
-                    : "Simulation Mode Active"}
+                    ? "Live API Operational"
+                    : "Local Simulation Active"}
                 </span>
                 <span className="font-mono text-xs text-foreground/75">
                   ({healthyShards}/{totalShards} shards)

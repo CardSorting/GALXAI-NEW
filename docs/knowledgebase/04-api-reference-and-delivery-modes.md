@@ -232,3 +232,11 @@ Returns `200 OK` with a JSON array of [`AttributionRecord`](../../src/domain/run
 | `ProviderError { rate_limited: false, .. }` | `502 Bad Gateway` | `provider_error` | Upstream provider timeout (`UNKNOWN`) or 5xx error (`FAILED`) |
 | `NoAvailableCapacity` | `503 Service Unavailable` | `no_available_capacity` | Capability matched, but all eligible shards are in cooldown, revoked, or at `max_concurrency` |
 
+---
+
+## 5. Multi-Tenant CMS, Link-in-Bio, QR, NFC & Analytics (`src/ui/cms_api.rs`)
+
+- **App Lifecycle & Publishing**: `POST`/`GET /v1/cms/apps`, `GET`/`DELETE /v1/cms/apps/:app_id`, `POST /v1/cms/apps/:app_id/micro`, `POST`/`DELETE /v1/cms/apps/:app_id/publish`, and `GET /v1/cms/apps/:app_id/analytics` (`Cache-Control: no-store`).
+- **Site & Discovery Routes**: `GET /v1/cms/sites/:slug`, `/preview`, `/pages/:page_slug`, `/feed.json`, `/sitemap.xml`, `/robots.txt`, `/atom.xml`, `/rss.xml`, `/llms.txt`, and `/v1/cms/resolve/:host`.
+- **In-Person Sharing & Visitor Analytics**: `GET /v1/cms/sites/:slug/bio`, `GET /v1/cms/sites/:slug/go/:link_id` (`302 Found`, `no-store`), `GET /v1/cms/sites/:slug/qr.svg` (`ETag` + `Vary`), `GET /v1/cms/sites/:slug/contact.vcf` (`vCard 3.0`), and `GET /v1/cms/sites/:slug/admin` (`no-store`). See [**KB-07**](07-cms-link-in-bio-qr-nfc-and-analytics.md) for full details.
+

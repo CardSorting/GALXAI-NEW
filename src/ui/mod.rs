@@ -1,6 +1,10 @@
 // [LAYER: UI]
 pub mod cas_api;
 pub mod cms_api;
+pub mod cms_bio_renderer;
+pub mod cms_feeds;
+pub mod cms_nav;
+pub mod cms_renderer;
 
 pub use cas_api::cas_router;
 pub use cms_api::{cms_router, serve_published_host_handler};

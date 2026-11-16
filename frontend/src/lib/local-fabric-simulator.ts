@@ -1,4 +1,13 @@
 // [LAYER: UI]
+import {
+  allocateUniqueSubdomain,
+  buildAppDomain,
+  buildAppUrl,
+  normalizeCustomDomain,
+  slugifyDomainLabel,
+  validateCustomDomain,
+} from "./domain-utils.ts";
+import { sha256Hex } from "./utils.ts";
 import type {
   CacheStatsResponse,
   CasBlob,
@@ -193,5 +202,69 @@ Routed through **\`${poolId}\`** onto **\`${shard.shard_id}\`** (${shard.provide
 - **Efficiency**: JoyRide cache checked prior to dispatch; token usage attributed to \`${shard.shard_id}\`.
 
 You can inspect the raw **SSE Events**, **R2 Manifest**, and **Federation Trace** in the inspector panel on the right.`;
+  }
+
+  /** Simulates multi-tenant `HEAV3NS-PRESS` publishing with domain & custom-domain conflict checks. */
+  async simulatePublishCmsApp(
+    tenantId: string,
+    appId: string,
+    req: { slug: string; visibility: "public" | "workspace" | "private"; custom_domain?: string },
+  ): Promise<CmsAppRecord> {
+    const key = `${tenantId}:${appId}`;
+    const existing = this.cmsApps.get(key);
+    if (!existing) throw new Error(`CMS app '${appId}' not found`);
+
+    const takenSlugs = Array.from(this.cmsApps.values())
+      .filter((a) => a.app_id !== appId && a.published?.is_published)
+      .map((a) => a.published!.slug.toLowerCase());
+
+    const requested = req.slug.trim().toLowerCase();
+    let finalSlug: string;
+    if (!requested) {
+      finalSlug = allocateUniqueSubdomain(existing.name, appId, takenSlugs);
+    } else {
+      finalSlug = slugifyDomainLabel(requested, appId);
+      if (takenSlugs.includes(finalSlug)) {
+        throw new Error(`CMS slug '${finalSlug}' is already claimed by another deployment`);
+      }
+    }
+
+    const normalizedCustomDomain = normalizeCustomDomain(req.custom_domain);
+    if (normalizedCustomDomain) {
+      const domainError = validateCustomDomain(normalizedCustomDomain);
+      if (domainError) throw new Error(domainError);
+      const domainTaken = Array.from(this.cmsApps.values()).some(
+        (a) =>
+          a.app_id !== appId &&
+          a.published?.is_published &&
+          a.published.custom_domain?.toLowerCase() === normalizedCustomDomain,
+      );
+      if (domainTaken) {
+        throw new Error(
+          `custom_domain '${normalizedCustomDomain}' is already claimed by another deployment`,
+        );
+      }
+    }
+
+    const casHash = await sha256Hex(JSON.stringify(existing.files));
+    const next: CmsAppRecord = {
+      ...existing,
+      published: {
+        is_published: true,
+        publish_target: "heav3ns-press",
+        micro_engine: "HEAV3NS-MICRO",
+        micro_revision: existing.micro_revision,
+        slug: finalSlug,
+        domain: buildAppDomain(finalSlug),
+        published_url: buildAppUrl(finalSlug, normalizedCustomDomain),
+        visibility: req.visibility,
+        custom_domain: normalizedCustomDomain ?? null,
+        bundle_cas_hash: casHash,
+        published_at: new Date().toISOString(),
+      },
+      updated_at: new Date().toISOString(),
+    };
+    this.cmsApps.set(key, next);
+    return next;
   }
 }

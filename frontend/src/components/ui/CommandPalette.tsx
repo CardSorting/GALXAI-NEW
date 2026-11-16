@@ -3,8 +3,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AppWindow,
   Database,
+  ExternalLink,
+  Globe,
   Home,
+  LayoutTemplate,
   Moon,
+  Palette,
   Plus,
   RefreshCw,
   Search,
@@ -24,13 +28,20 @@ interface CommandItem {
   onSelect: () => void;
 }
 
+export type PaletteWorkspaceAction =
+  | "open-cms-pages"
+  | "open-cms-design"
+  | "open-publish";
+
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   apps: BuilderApp[];
+  activeAppId?: string | null;
   theme: "light" | "dark" | "system";
   onNavigate: (section: NavSection) => void;
   onSelectApp: (appId: string) => void;
+  onOpenWorkspaceAction?: (action: PaletteWorkspaceAction) => void;
   onToggleTheme: () => void;
   onRefreshFabric: () => void;
 }
@@ -39,9 +50,11 @@ export function CommandPalette({
   open,
   onClose,
   apps,
+  activeAppId,
   theme,
   onNavigate,
   onSelectApp,
+  onOpenWorkspaceAction,
   onToggleTheme,
   onRefreshFabric,
 }: CommandPaletteProps) {
@@ -70,7 +83,7 @@ export function CommandPalette({
       {
         id: "nav-home",
         group: "Navigation",
-        label: "New App",
+        label: "New CMS App",
         hint: "Prompt composer",
         icon: Plus,
         onSelect: () => onNavigate("home"),
@@ -78,8 +91,8 @@ export function CommandPalette({
       {
         id: "nav-workspace",
         group: "Navigation",
-        label: "App Builder",
-        hint: "Split chat & live preview",
+        label: "CMS Studio",
+        hint: "Split chat, CMS overlay & live preview",
         icon: AppWindow,
         onSelect: () => onNavigate("workspace"),
       },
@@ -113,12 +126,63 @@ export function CommandPalette({
       id: `app-${app.id}`,
       group: "Apps",
       label: app.name,
-      hint: `v${app.versions.length || 1} · ${app.model}`,
+      hint: app.published?.isPublished
+        ? `${app.published.domain ?? "Live"} · v${app.versions.length || 1}`
+        : `v${app.versions.length || 1} · ${app.model}`,
       icon: AppWindow,
       onSelect: () => onSelectApp(app.id),
     }));
 
+    const previewItems: CommandItem[] = apps
+      .filter((app) => app.published?.isPublished && app.published.slug)
+      .map((app) => ({
+        id: `preview-${app.id}`,
+        group: "Actions",
+        label: `Open Live Preview: ${app.name}`,
+        hint: app.published?.domain ?? app.published?.slug,
+        icon: ExternalLink,
+        onSelect: () => {
+          window.open(
+            `/v1/cms/sites/${encodeURIComponent(app.published!.slug)}/preview`,
+            "_blank",
+            "noopener,noreferrer",
+          );
+        },
+      }));
+
+    const workspaceActions: CommandItem[] =
+      activeAppId && onOpenWorkspaceAction
+        ? [
+            {
+              id: "ws-cms-pages",
+              group: "Actions",
+              label: "Edit CMS Pages & Sections",
+              hint: "CMS Studio",
+              icon: LayoutTemplate,
+              onSelect: () => onOpenWorkspaceAction("open-cms-pages"),
+            },
+            {
+              id: "ws-cms-design",
+              group: "Actions",
+              label: "Customize CMS Design Presets & Theme",
+              hint: "CMS Design",
+              icon: Palette,
+              onSelect: () => onOpenWorkspaceAction("open-cms-design"),
+            },
+            {
+              id: "ws-publish",
+              group: "Actions",
+              label: "Publish Site to HEAV3NS-PRESS",
+              hint: "Deployment",
+              icon: Globe,
+              onSelect: () => onOpenWorkspaceAction("open-publish"),
+            },
+          ]
+        : [];
+
     const actionItems: CommandItem[] = [
+      ...workspaceActions,
+      ...previewItems,
       {
         id: "act-theme",
         group: "Actions",
@@ -146,7 +210,7 @@ export function CommandPalette({
         (item.hint && item.hint.toLowerCase().includes(q)) ||
         item.group.toLowerCase().includes(q),
     );
-  }, [apps, theme, query, onNavigate, onSelectApp, onToggleTheme, onRefreshFabric]);
+  }, [apps, activeAppId, theme, query, onNavigate, onSelectApp, onOpenWorkspaceAction, onToggleTheme, onRefreshFabric]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -178,6 +242,8 @@ export function CommandPalette({
 
   if (!open) return null;
 
+  const activeOptionId = items[activeIndex] ? `cmd-opt-${items[activeIndex].id}` : undefined;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[14vh] backdrop-blur-[2px]"
@@ -195,9 +261,14 @@ export function CommandPalette({
           <Search className="h-4 w-4 text-muted-foreground shrink-0" />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="command-palette-list"
+            aria-activedescendant={activeOptionId}
+            aria-label="Command search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to app, view, or action…"
+            placeholder="Jump to app, CMS studio, view, or action…"
             className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
           />
           <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
@@ -205,7 +276,12 @@ export function CommandPalette({
           </kbd>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-2">
+        <div
+          id="command-palette-list"
+          role="listbox"
+          aria-label="Available commands"
+          className="max-h-80 overflow-y-auto p-2"
+        >
           {items.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted-foreground">
               No matching commands or apps for “{query}”.
@@ -218,14 +294,17 @@ export function CommandPalette({
                 return (
                   <button
                     key={item.id}
+                    id={`cmd-opt-${item.id}`}
                     type="button"
+                    role="option"
+                    aria-selected={active}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => {
                       item.onSelect();
                       onClose();
                     }}
                     className={cn(
-                      "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors",
+                      "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors cursor-pointer",
                       active
                         ? "bg-primary/12 text-foreground"
                         : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",

@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Copy,
   Cpu,
+  ExternalLink,
   Globe,
   Hammer,
   Map,
@@ -542,12 +543,27 @@ export function HomeView({
                           )}
                         </div>
                         <div className="mt-0.5 text-[11px] text-muted-foreground truncate">
+                          {app.published?.isPublished && app.published.domain
+                            ? `${app.published.domain} · `
+                            : ""}
                           v{app.versions.length || 1} · {app.model} ·{" "}
                           {formatRelativeTime(app.updated_at)}
                         </div>
                       </div>
                     </button>
                     <div className="absolute right-2 top-2 flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
+                      {app.published?.isPublished && app.published.slug && (
+                        <a
+                          href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Open live preview for ${app.name}`}
+                          aria-label={`Open live preview for ${app.name}`}
+                          className="rounded p-1 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15 transition-colors"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => onDuplicateApp(app.id)}

@@ -223,6 +223,25 @@ async function run() {
     assert.match(page.url(), /\/workspace\/app_/);
     const iframe = page.frameLocator('iframe[title*="Live Preview"]');
     await iframe.getByRole("heading", { name: "HEAV3NS Editorial" }).waitFor({ timeout: 10000 });
+    assert.equal(
+      await page.locator('iframe[title*="Live Preview"]').count(),
+      1,
+      "Desktop must mount exactly one preview iframe in the DOM",
+    );
+    const offlinePreviewAudit = {
+      cdnScripts: await iframe.locator('script[src*="tailwindcss"]').count(),
+      headerPosition: await iframe
+        .locator("header")
+        .evaluate((el) => window.getComputedStyle(el).position),
+      navDisplay: await iframe
+        .locator("header nav")
+        .evaluate((el) => window.getComputedStyle(el).display),
+    };
+    assert.deepEqual(offlinePreviewAudit, {
+      cdnScripts: 0,
+      headerPosition: "sticky",
+      navDisplay: "flex",
+    });
 
     // 3. Visual Edit Select mode: click element inside iframe -> target chip appears in chat
     const iframeEl = page.locator('iframe[title*="Live Preview"]');
@@ -235,17 +254,48 @@ async function run() {
     await page.getByRole("button", { name: "Clear selected element" }).waitFor();
     await page.getByRole("button", { name: "Clear selected element" }).click();
 
-    // 3b. CMS Studio tab: add pricing blueprint + CTA section, edit CTA button, & Framer-style design tokens
-    await page.getByRole("button", { name: /^CMS$/i }).click();
+    // 3b. CMS Studio tab: add pricing blueprint + drag-and-drop reorder + CTA section, filter pages, edit CTA button, & Framer-style design tokens
+    await page.getByRole("tab", { name: /^CMS$/i }).click();
     await page.getByText("Site Pages").waitFor();
     await page.getByRole("button", { name: "+ pricing" }).click();
+    const pageRows = page.locator("aside [draggable='true']");
+    const countBefore = await pageRows.count();
+    if (countBefore >= 2) {
+      const lastSlugBefore = await pageRows.nth(countBefore - 1).innerText();
+      await pageRows.nth(countBefore - 1).dragTo(pageRows.nth(0));
+      const firstSlugAfter = await pageRows.nth(0).innerText();
+      assert.equal(firstSlugAfter, lastSlugBefore, "Dragged page should reorder to first position");
+    }
+    await page.getByLabel("Filter site pages").fill("pricing");
+    await page.getByLabel("Filter site pages").fill("");
     await page.getByRole("button", { name: "+ cta" }).click();
     await page.getByRole("button", { name: "Toggle cta items" }).click();
     await page.getByLabel("CTA button label").fill("Launch Now");
-    await page.getByRole("button", { name: "Design" }).click();
-    await page.getByText("HEAV3NS-PRESS Core Runtime").waitFor();
-    await page.getByRole("button", { name: "Midnight" }).click();
-    await page.getByRole("button", { name: /^Preview$/i }).click();
+    await page.getByRole("button", { name: "Duplicate cta section" }).click();
+    await page.getByText("Page Sections (4)").waitFor();
+    await page.locator("aside").getByRole("button", { name: "+ faq" }).click();
+    await page.getByRole("button", { name: "+ changelog" }).click();
+    await page.getByRole("tab", { name: "Design" }).click();
+    await page.getByText("Curated CMS Design Presets").waitFor();
+    assert.equal(
+      await page.getByText("Curated CMS Design Presets").count(),
+      1,
+      "Desktop must mount exactly one CmsStudioPane Design panel",
+    );
+    await page.getByRole("button", { name: /Technical Docs/i }).click();
+    await page.getByRole("button", { name: /Technical Docs/i, pressed: true }).waitFor();
+    await page.getByRole("button", { name: "Midnight", exact: true }).click();
+    await page.getByRole("button", { name: "Midnight", exact: true, pressed: true }).waitFor();
+    await page.getByRole("button", { name: "Open Canvas" }).click();
+    await page.getByRole("tab", { name: /^Preview$/i, selected: true }).waitFor();
+    // Verify scalable header overflow ("More"), legal compliance pages in Footer, & structured footer
+    await iframe.locator("footer").getByRole("button", { name: "Privacy Policy" }).waitFor();
+    await iframe.locator("footer").getByRole("button", { name: "Cookie Policy" }).waitFor();
+    await iframe.getByRole("button", { name: /More \(3\)/i }).click();
+    await iframe.getByRole("menu", { name: "More pages" }).waitFor();
+    await iframe.getByRole("menu", { name: "More pages" }).getByRole("menuitem").first().click();
+    await iframe.getByRole("navigation", { name: "Breadcrumb" }).waitFor();
+    await iframe.locator("footer").getByText("Discovery & Feeds").waitFor();
 
     // 4. Open History, Knowledge, Publish dialogs and close with Escape / button
     await page.getByRole("button", { name: "History" }).click();
@@ -260,32 +310,38 @@ async function run() {
     await page.getByRole("dialog").waitFor();
     await page.getByText(".galx.ai").first().waitFor();
     await page.getByRole("button", { name: "Publish to HEAV3NS-PRESS" }).click();
+    await page.getByRole("link", { name: "Open Local Preview" }).waitFor();
     await page.getByRole("button", { name: "Close", exact: true }).click();
 
     // 5. Code tab & Word Wrap toggle
-    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await page.getByRole("tab", { name: "Code", exact: true }).click();
     await page.getByRole("button", { name: /Wrap/i }).click();
 
-    // 6. Mobile < md viewport (375x812) preview toolbar + code tabs
+    // 6. Mobile < md viewport (375x812) preview toolbar + single DOM mount + code tabs
     await page.setViewportSize({ width: 375, height: 812 });
-    await page.getByRole("button", { name: "Preview", exact: true }).click();
+    await page.getByRole("tab", { name: "Preview", exact: true }).click();
+    assert.equal(
+      await page.locator('iframe[title*="Live Preview"]').count(),
+      1,
+      "Mobile must mount exactly one preview iframe in the DOM",
+    );
     await page.getByRole("button", { name: "Refresh preview" }).waitFor();
     await page.getByRole("button", { name: "Select", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await page.getByRole("tab", { name: "Code", exact: true }).click();
     await page.getByRole("button", { name: "src/App.tsx" }).waitFor();
 
     // 7. Live Axum-protocol SSE streaming in browser
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByLabel("Connection Mode").selectOption("live");
-    await page.getByPlaceholder("http://127.0.0.1:3000").fill(`http://127.0.0.1:${ssePort}`);
+    await page.getByPlaceholder("http://127.0.0.1:8080").fill(`http://127.0.0.1:${ssePort}`);
     await page.getByRole("button", { name: "Test Connection" }).click();
     await page.getByText("Connected to live GALXAI HTTP API.").first().waitFor();
 
     await page.getByRole("button", { name: "New CMS App", exact: true }).click();
     await page.getByLabel("App prompt").fill("Test live SSE stream");
     await page.getByRole("button", { name: "Submit prompt" }).click();
-    await page.getByRole("button", { name: "Trace" }).click();
+    await page.getByRole("tab", { name: "Trace" }).click();
     await page.getByText("shard_axum_live", { exact: true }).waitFor({ timeout: 10000 });
     await page.getByText("run.settled").first().waitFor();
 

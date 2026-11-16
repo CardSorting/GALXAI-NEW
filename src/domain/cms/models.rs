@@ -30,6 +30,10 @@ pub struct CmsPageOverlay {
     pub body: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_group: Option<String>,
     #[serde(default = "default_page_version")]
     pub version: u64,
     #[serde(default)]

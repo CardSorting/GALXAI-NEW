@@ -1,5 +1,6 @@
 // [LAYER: INFRASTRUCTURE]
 // Cloudflare Workers + Durable Objects (SQLite + WebSocket Hibernation) + D1 + R2 + Queues + KV + Containers
+import { safeJsonParse } from "./shared";
 
 export interface Env {
   DB: D1Database;
@@ -13,6 +14,8 @@ export interface Env {
   GALXAI_INTERNAL_SECRET?: string;
   CF_AI_GATEWAY_ID: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
+  LOCAL_CONTAINER_URL?: string;
+  GALXAI_CORS_ORIGINS?: string;
 }
 
 interface DispatchMessage {
@@ -27,18 +30,6 @@ function constantTimeEqual(a: string, b: string): boolean {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return diff === 0;
-}
-
-function isTerminalRunEvent(event: string): boolean {
-  return event === "run.completed" || event === "run.failed" || event === "run.unknown";
-}
-
-function safeJsonParse(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return { raw };
-  }
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -144,7 +135,7 @@ async function authenticatePrincipal(request: Request, env: Env): Promise<AuthPr
     .bind(tokenHash)
     .first<{ tenant_id: string }>();
   if (!legacy?.tenant_id) {
-    await env.TOKEN_CACHE.put(`principal:${tokenHash}`, "__invalid__", { expirationTtl: 30 });
+    await env.TOKEN_CACHE.put(`principal:${tokenHash}`, "__invalid__", { expirationTtl: 60 });
     return null;
   }
 
@@ -210,8 +201,53 @@ async function recordAuthAudit(
     .run();
 }
 
+function resolveAllowedCorsOrigin(origin: string | null, env: Env): string | null {
+  if (!origin) return null;
+  const configured =
+    env.GALXAI_CORS_ORIGINS ??
+    (env.LOCAL_CONTAINER_URL ? "http://localhost:5173,http://127.0.0.1:5173" : "");
+  const entries = configured
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (entries.includes("*")) return "*";
+  if (entries.includes(origin)) return origin;
+  return null;
+}
+
+function applyCorsHeaders(resp: Response, allowOrigin: string | null): Response {
+  if (!allowOrigin) return resp;
+  const headers = new Headers(resp.headers);
+  headers.set("access-control-allow-origin", allowOrigin);
+  headers.set("vary", "Origin");
+  return new Response(resp.body, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers,
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const origin = request.headers.get("origin");
+    const allowOrigin = resolveAllowedCorsOrigin(origin, env);
+    if (request.method === "OPTIONS" && origin) {
+      const headers: Record<string, string> = {};
+      if (allowOrigin) {
+        headers["access-control-allow-origin"] = allowOrigin;
+        headers["access-control-allow-methods"] = "GET, POST, PUT, DELETE, OPTIONS";
+        headers["access-control-allow-headers"] =
+          "Authorization, Content-Type, Idempotency-Key, X-GALXAI-Internal-Secret, X-GALXAI-Bypass, X-GALXAI-Single-Flight";
+        headers["access-control-max-age"] = "86400";
+        headers["vary"] = "Origin";
+      }
+      return new Response(null, { status: 204, headers });
+    }
+    const resp = await this.handleFetch(request, env);
+    return applyCorsHeaders(resp, allowOrigin);
+  },
+
+  async handleFetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === "/healthz") {
@@ -349,8 +385,10 @@ export default {
       return Response.json({ status: "revoked", token_id: body.token_id });
     }
 
-    // Native D1 read endpoints at the edge
-    if (url.pathname === "/v1/shards" && request.method === "GET" && tenantId) {
+    const useEdgeControlPlane = !env.LOCAL_CONTAINER_URL;
+
+    // Native D1 read endpoints at the edge (skipped in local-container proxy mode so local Rust state is authoritative)
+    if (useEdgeControlPlane && url.pathname === "/v1/shards" && request.method === "GET" && tenantId) {
       const rows = await env.DB.prepare(
         `SELECT shard_id, tenant_id, provider, max_concurrency, enabled, cooldown_until, updated_at
          FROM shards WHERE tenant_id = ?1 ORDER BY shard_id ASC`
@@ -360,7 +398,7 @@ export default {
       return Response.json(rows.results ?? []);
     }
 
-    if (url.pathname === "/v1/pools" && request.method === "GET" && tenantId) {
+    if (useEdgeControlPlane && url.pathname === "/v1/pools" && request.method === "GET" && tenantId) {
       const rows = await env.DB.prepare(
         `SELECT pool_id, tenant_id, name, selection_policy, max_pool_concurrency, shard_ids_json, updated_at
          FROM workload_pools WHERE tenant_id = ?1 ORDER BY pool_id ASC`
@@ -370,7 +408,7 @@ export default {
       return Response.json(rows.results ?? []);
     }
 
-    if (url.pathname === "/v1/usage" && request.method === "GET" && tenantId) {
+    if (useEdgeControlPlane && url.pathname === "/v1/usage" && request.method === "GET" && tenantId) {
       const rows = await env.DB.prepare(
         `SELECT attribution_id, tenant_id, run_id, pool_id, shard_id, provider, model, usage_json, recorded_at
          FROM attributions WHERE tenant_id = ?1 ORDER BY recorded_at DESC LIMIT 200`
@@ -380,7 +418,7 @@ export default {
       return Response.json(rows.results ?? []);
     }
 
-    if (url.pathname === "/v1/quotas" && request.method === "GET" && tenantId) {
+    if (useEdgeControlPlane && url.pathname === "/v1/quotas" && request.method === "GET" && tenantId) {
       const windowDate = new Date().toISOString().slice(0, 10);
       const assignment = await env.DB.prepare(
         `SELECT a.tenant_id, a.tier_id, a.custom_max_shards, a.custom_daily_run_limit, a.custom_daily_token_limit,
@@ -416,7 +454,7 @@ export default {
       });
     }
 
-    if (url.pathname === "/v1/quotas/tier" && request.method === "PUT" && tenantId) {
+    if (useEdgeControlPlane && url.pathname === "/v1/quotas/tier" && request.method === "PUT" && tenantId) {
       const bodyText = await request.text();
       const parsed = JSON.parse(bodyText || "{}") as {
         tier?: string;
@@ -459,7 +497,7 @@ export default {
     }
 
     const shardQuotaMatch = url.pathname.match(/^\/v1\/shards\/([^/]+)\/quota$/);
-    if (shardQuotaMatch && request.method === "PUT" && tenantId) {
+    if (useEdgeControlPlane && shardQuotaMatch && request.method === "PUT" && tenantId) {
       const shardId = decodeURIComponent(shardQuotaMatch[1]);
       const bodyText = await request.text();
       const parsed = JSON.parse(bodyText || "{}") as {
@@ -492,7 +530,7 @@ export default {
       });
     }
 
-    if (url.pathname === "/v1/runs" && request.method === "GET" && tenantId) {
+    if (useEdgeControlPlane && url.pathname === "/v1/runs" && request.method === "GET" && tenantId) {
       const rows = await env.DB.prepare(
         `SELECT run_id, tenant_id, model, provider, status, created_at, completed_at
          FROM execution_runs WHERE tenant_id = ?1 ORDER BY created_at DESC LIMIT 100`
@@ -503,7 +541,7 @@ export default {
     }
 
     const runMatch = url.pathname.match(/^\/v1\/runs\/([^/]+)$/);
-    if (runMatch && request.method === "GET" && tenantId) {
+    if (useEdgeControlPlane && runMatch && request.method === "GET" && tenantId) {
       const row = await env.DB.prepare(
         `SELECT * FROM execution_runs WHERE run_id = ?1 AND tenant_id = ?2`
       )
@@ -514,7 +552,7 @@ export default {
 
     // Native R2 artifact read endpoints at the edge (immutable ETag + Cache-Control)
     const resultMatch = url.pathname.match(/^\/v1\/runs\/([^/]+)\/result$/);
-    if (resultMatch && request.method === "GET" && tenantId) {
+    if (useEdgeControlPlane && resultMatch && request.method === "GET" && tenantId) {
       const obj = await env.ARTIFACTS.get(`tenants/${tenantId}/runs/${resultMatch[1]}/result.json`);
       if (!obj) return Response.json({ error: "artifact_not_found" }, { status: 404 });
       const headers: Record<string, string> = {
@@ -526,7 +564,7 @@ export default {
     }
 
     const manifestMatch = url.pathname.match(/^\/v1\/runs\/([^/]+)\/manifest$/);
-    if (manifestMatch && request.method === "GET" && tenantId) {
+    if (useEdgeControlPlane && manifestMatch && request.method === "GET" && tenantId) {
       const obj = await env.ARTIFACTS.get(`tenants/${tenantId}/runs/${manifestMatch[1]}/manifest.json`);
       if (!obj) return Response.json({ error: "artifact_not_found" }, { status: 404 });
       const headers: Record<string, string> = {
@@ -539,7 +577,7 @@ export default {
 
     // Live SSE / WebSocket Hibernation stream via per-run StreamHubDO Durable Object
     const eventsMatch = url.pathname.match(/^\/v1\/runs\/([^/]+)\/events$/);
-    if (eventsMatch && request.method === "GET" && tenantId) {
+    if (useEdgeControlPlane && eventsMatch && request.method === "GET" && tenantId) {
       const runId = eventsMatch[1];
       const hubId = env.STREAM_HUB.idFromName(`${tenantId}:${runId}`);
       return env.STREAM_HUB.get(hubId).fetch(request);

@@ -1,0 +1,4 @@
+# [LAYER: INFRASTRUCTURE]
+# Copy to `cloudflare/.dev.vars` for local `wrangler dev --local` testing.
+GALXAI_MASTER_SECRET=galxai-local-dev-master-secret-00000000000000000000000000000000
+GALXAI_INTERNAL_SECRET=galxai-local-dev-internal-secret-0000000000000000000000000000

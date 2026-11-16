@@ -1,8 +1,22 @@
 // [LAYER: UI]
-import { useEffect, useState } from "react";
-import { Check, Copy, ExternalLink, Globe, Lock, ShieldCheck, Sparkles, Users } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  ExternalLink,
+  Globe,
+  Lock,
+  ShieldCheck,
+  Sparkles,
+  Users,
+} from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
+import {
+  extractMicroPagesFromFiles,
+  extractMicroThemeFromFiles,
+} from "@/lib/micro-cms-sync";
 import { cn, formatRelativeTime } from "@/lib/utils";
 import {
   allocateUniqueSubdomain,
@@ -21,7 +35,7 @@ interface PublishDialogProps {
   onClose: () => void;
   app: BuilderApp;
   takenSlugs?: string[];
-  onPublish: (next: PublishedState) => void;
+  onPublish: (next: PublishedState) => Promise<void> | void;
   onUnpublish: () => void;
   onOpenSnapshot: () => void;
 }
@@ -56,12 +70,18 @@ export function PublishDialog({
   );
   const [customDomain, setCustomDomain] = useState(app.published?.customDomain ?? "");
   const [copied, setCopied] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+
+  const cmsPages = useMemo(() => extractMicroPagesFromFiles(app.files), [app.files]);
+  const cmsTheme = useMemo(() => extractMicroThemeFromFiles(app.files), [app.files]);
 
   useEffect(() => {
     if (open) {
       setSlug(defaultSlug);
       setVisibility(app.published?.visibility ?? "public");
       setCustomDomain(app.published?.customDomain ?? "");
+      setPublishError(null);
     }
   }, [open, defaultSlug, app.published?.visibility, app.published?.customDomain]);
 
@@ -74,22 +94,32 @@ export function PublishDialog({
   const normalizedCustom = normalizeCustomDomain(customDomain);
   const assignedDomain = buildAppDomain(normalizedSlug);
   const liveUrl = buildAppUrl(normalizedSlug, normalizedCustom);
-  const canPublish = isSlugValid && !customDomainError;
+  const canPublish = isSlugValid && !customDomainError && !publishing;
 
-  const handlePublish = () => {
+  const handlePublish = async () => {
     if (!canPublish) return;
-    onPublish({
-      isPublished: true,
-      publishTarget: "heav3ns-press",
-      microEngine: "heav3ns-micro",
-      microRevision: (app.published?.microRevision ?? 0) + 1,
-      slug: normalizedSlug,
-      domain: assignedDomain,
-      publishedUrl: liveUrl,
-      visibility,
-      customDomain: normalizedCustom,
-      publishedAt: new Date().toISOString(),
-    });
+    setPublishing(true);
+    setPublishError(null);
+    try {
+      await onPublish({
+        isPublished: true,
+        publishTarget: "heav3ns-press",
+        microEngine: "heav3ns-micro",
+        microRevision: (app.published?.microRevision ?? 0) + 1,
+        slug: normalizedSlug,
+        domain: assignedDomain,
+        publishedUrl: liveUrl,
+        visibility,
+        customDomain: normalizedCustom,
+        publishedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      setPublishError(
+        err instanceof Error ? err.message : "Failed to publish CMS update.",
+      );
+    } finally {
+      setPublishing(false);
+    }
   };
 
   return (
@@ -101,7 +131,7 @@ export function PublishDialog({
           ? "Published on HEAV3NS-PRESS"
           : "Publish to HEAV3NS-PRESS"
       }
-      description="HEAV3NS-PRESS is the sole publishable CMS container. HEAV3NS-MICRO publishes page edits and React + TypeScript customizations without altering the core runtime."
+      description="HEAV3NS-PRESS is the sole publishable CMS container. HEAV3NS-MICRO publishes page edits and design tokens without altering the core runtime."
     >
       <div className="space-y-4">
         <div className="rounded-xl border border-primary/25 bg-primary/[0.06] p-3 text-xs space-y-1.5">
@@ -111,17 +141,26 @@ export function PublishDialog({
               Publish Target: HEAV3NS-PRESS
             </span>
             <span className="rounded-full bg-primary/15 px-2 py-0.5 font-mono text-[10px] font-medium text-primary">
-              Only Publishable Runtime
+              {cmsPages.length} page{cmsPages.length === 1 ? "" : "s"} · {cmsTheme.layout ?? "showcase"}
             </span>
           </div>
           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <Sparkles className="h-3 w-3 text-emerald-500 shrink-0" />
             <span>
-              <strong>HEAV3NS-MICRO</strong> publishes page updates &amp; React/TS customizations
+              <strong>HEAV3NS-MICRO</strong> publishes {cmsTheme.surface}/{cmsTheme.font} theme &amp; page overlays
               {app.published?.microRevision ? ` (rev ${app.published.microRevision})` : ""} with core runtime locked.
             </span>
           </div>
         </div>
+        {publishError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{publishError}</span>
+          </div>
+        )}
         {app.published?.isPublished && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">
             <div className="min-w-0">
@@ -133,6 +172,70 @@ export function PublishDialog({
                   Published {formatRelativeTime(app.published.publishedAt)}
                 </div>
               )}
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                <a
+                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
+                >
+                  Open Local Preview
+                </a>
+                <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
+                <a
+                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/bio`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
+                >
+                  Link in Bio
+                </a>
+                <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
+                <a
+                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/admin`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
+                >
+                  Visitor Analytics
+                </a>
+                <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
+                <a
+                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/feed.json`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
+                >
+                  JSON Feed
+                </a>
+                <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
+                <a
+                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/sitemap.xml`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
+                >
+                  Sitemap
+                </a>
+                <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
+                <a
+                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/llms.txt`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
+                >
+                  llms.txt
+                </a>
+                <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
+                <a
+                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/rss.xml`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
+                >
+                  RSS
+                </a>
+              </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
@@ -193,9 +296,10 @@ export function PublishDialog({
                 <button
                   key={opt.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setVisibility(opt.id)}
                   className={cn(
-                    "flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors",
+                    "flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     active
                       ? "border-primary bg-primary/10 text-foreground"
                       : "border-border bg-background text-muted-foreground hover:text-foreground",
@@ -254,7 +358,13 @@ export function PublishDialog({
             <Button variant="secondary" size="sm" onClick={onClose}>
               Close
             </Button>
-            <Button variant="primary" size="sm" disabled={!canPublish} onClick={handlePublish}>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={publishing}
+              disabled={!canPublish}
+              onClick={() => void handlePublish()}
+            >
               {app.published?.isPublished
                 ? "Publish HEAV3NS-MICRO Update"
                 : "Publish to HEAV3NS-PRESS"}

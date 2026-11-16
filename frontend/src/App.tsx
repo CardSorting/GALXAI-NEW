@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/Button";
 import { CommandPalette } from "@/components/ui/CommandPalette";
 import { Dialog } from "@/components/ui/Dialog";
 import { ToastProvider, useToast } from "@/components/ui/Toast";
+import { CmsAnalyticsPage } from "@/components/workspace/CmsAnalyticsPage";
 import { WorkspaceView } from "@/components/WorkspaceView";
 import {
   DEFAULT_SETTINGS,
@@ -77,6 +78,7 @@ function WorkspaceRoute({
       onDeleteApp={(id) => ws.setPendingDeleteAppId(id)}
       onSelectApp={onSelectApp}
       onGoHome={() => ws.setActiveSection("home")}
+      microSyncStatus={ws.microSyncStatus}
     />
   );
 }
@@ -139,6 +141,7 @@ function AppShell() {
           onToggleTheme={ws.toggleResolvedTheme}
           onOpenCommandPalette={() => ws.setCommandOpen(true)}
           onOpenApp={openAppInWorkspace}
+          onDeleteApp={(id) => ws.setPendingDeleteAppId(id)}
           onCreateApp={ws.handleCreateApp}
         />
       ) : (
@@ -172,7 +175,7 @@ function AppShell() {
                 <Menu className="h-4 w-4" />
               </button>
               <span className="text-xs font-semibold tracking-tight">
-                GALXAI App Studio
+                GALXAI CMS Studio
               </span>
               <button
                 type="button"
@@ -253,6 +256,10 @@ function AppShell() {
                   }
                 />
                 <Route
+                  path={`${APP_ROUTES.analytics}/:appId`}
+                  element={<CmsAnalyticsPage apps={ws.apps} settings={ws.settings} />}
+                />
+                <Route
                   path={APP_ROUTES.settings}
                   element={
                     <SettingsView
@@ -278,9 +285,22 @@ function AppShell() {
         open={ws.commandOpen}
         onClose={() => ws.setCommandOpen(false)}
         apps={ws.apps}
+        activeAppId={ws.activeAppId ?? ws.apps[0]?.id ?? null}
         theme={ws.resolvedTheme}
         onNavigate={ws.setActiveSection}
         onSelectApp={openAppInWorkspace}
+        onOpenWorkspaceAction={(action) => {
+          const targetId = ws.activeAppId ?? ws.apps[0]?.id;
+          if (!targetId) return;
+          openAppInWorkspace(targetId);
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent("galxai:workspace-action", {
+                detail: { action },
+              }),
+            );
+          }, 40);
+        }}
         onToggleTheme={ws.toggleResolvedTheme}
         onRefreshFabric={() => {
           void ws.refreshAll();

@@ -18,11 +18,13 @@ use uuid::Uuid;
 use crate::domain::interfaces::ICmsBridge;
 use crate::domain::types::{
     allocate_unique_slug, build_app_domain, build_app_url, build_immutable_press_manifest_file,
-    extract_subdomain_from_host, validate_cms_slug, validate_custom_domain, validate_micro_files,
-    validate_tenant_ownership, CmsAppFile, CmsAppRecord, CmsFileLayer, CmsPageOverlay,
-    CmsPublishRecord, CmsPublishTarget, CmsSyndicationFeed, CmsVisibility, CreateCmsAppRequest,
-    FabricError, MicroUpdateRequest, PressRuntimeManifest, PublishCmsRequest, PRESS_RUNTIME_PATH,
+    extract_bio_links_from_pages, extract_subdomain_from_host, validate_cms_slug,
+    validate_custom_domain, validate_micro_files, validate_tenant_ownership, CmsAppFile,
+    CmsAppRecord, CmsFileLayer, CmsPageOverlay, CmsPublishRecord, CmsPublishTarget,
+    CmsSiteAnalytics, CmsSyndicationFeed, CmsVisibility, CreateCmsAppRequest, FabricError,
+    MicroUpdateRequest, PressRuntimeManifest, PublishCmsRequest, PRESS_RUNTIME_PATH,
 };
+use crate::infrastructure::cms_analytics::CmsAnalyticsStore;
 use crate::plumbing::sync::SharedState;
 use crate::storage::R2ObjectStore;
 
@@ -94,6 +96,7 @@ type SlugOwner = (String, String);
 #[derive(Clone)]
 pub struct Heav3nsPressBridge {
     r2: R2ObjectStore,
+    analytics: CmsAnalyticsStore,
     apps: SharedState<HashMap<AppKey, CmsAppRecord>>,
     slugs: SharedState<HashMap<String, SlugOwner>>,
     custom_domains: SharedState<HashMap<String, SlugOwner>>,
@@ -102,8 +105,10 @@ pub struct Heav3nsPressBridge {
 
 impl Heav3nsPressBridge {
     pub fn new(r2: R2ObjectStore) -> Self {
+        let analytics = CmsAnalyticsStore::new(r2.clone());
         Self {
             r2,
+            analytics,
             apps: SharedState::default(),
             slugs: SharedState::default(),
             custom_domains: SharedState::default(),
@@ -282,6 +287,8 @@ impl Heav3nsPressBridge {
                 summary: page.summary.clone(),
                 body: page.body.clone(),
                 sections: page.sections.clone(),
+                nav_placement: page.nav_placement.clone(),
+                nav_group: page.nav_group.clone(),
                 version: page.version.max(published.version),
                 sha256_hash: published.sha256_hash,
                 updated_at: Some(published.updated_at),
@@ -725,5 +732,64 @@ impl ICmsBridge for Heav3nsPressBridge {
             items: app.pages.clone(),
             generated_at: Utc::now(),
         })
+    }
+
+    fn record_site_visit(
+        &self,
+        slug: &str,
+        page_slug: &str,
+        visitor_fingerprint: &str,
+        referrer: Option<&str>,
+        channel: Option<&str>,
+    ) -> Result<(), FabricError> {
+        let app = self.get_published_by_slug(slug, None)?;
+        self.analytics.record_visit(
+            &app.app_id,
+            slug,
+            page_slug,
+            visitor_fingerprint,
+            referrer,
+            channel,
+        )
+    }
+
+    fn record_bio_link_click(
+        &self,
+        slug: &str,
+        link_id: &str,
+        visitor_fingerprint: &str,
+        channel: Option<&str>,
+    ) -> Result<String, FabricError> {
+        let app = self.get_published_by_slug(slug, None)?;
+        let links = extract_bio_links_from_pages(&app.pages);
+        let target = links
+            .into_iter()
+            .find(|l| l.id == link_id)
+            .ok_or_else(|| FabricError::ArtifactNotFound(format!("bio link '{link_id}'")))?;
+        self.analytics
+            .record_click(&app.app_id, slug, link_id, visitor_fingerprint, channel)?;
+        Ok(target.url)
+    }
+
+    fn get_site_analytics(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+    ) -> Result<CmsSiteAnalytics, FabricError> {
+        let app = self.get_app(tenant_id, app_id)?;
+        let slug = app
+            .published
+            .as_ref()
+            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
+        Ok(self.analytics.load(&app.app_id, &slug))
+    }
+
+    fn get_site_analytics_by_slug(
+        &self,
+        slug: &str,
+        viewer_tenant_id: Option<&str>,
+    ) -> Result<CmsSiteAnalytics, FabricError> {
+        let app = self.get_published_by_slug(slug, viewer_tenant_id)?;
+        Ok(self.analytics.load(&app.app_id, slug))
     }
 }

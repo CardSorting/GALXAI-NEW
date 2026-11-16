@@ -4,52 +4,97 @@ import {
   ArrowDown,
   ArrowUp,
   Copy,
+  ExternalLink,
+  Eye,
   FilePlus2,
+  GripVertical,
   LayoutTemplate,
   Lock,
   Palette,
+  QrCode,
+  RotateCcw,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
+import { BioQrModal, type BioQrTarget } from "@/components/workspace/BioQrModal";
+import { CmsDesignPanel } from "@/components/workspace/CmsDesignPanel";
+import { CmsPageNavControls } from "@/components/workspace/CmsPageNavControls";
 import { CmsSectionEditor } from "@/components/workspace/CmsSectionEditor";
+import { resolveSiteNavigation } from "@/lib/cms-nav";
 import {
-  ACCENT_HEX_MAP,
   buildMicroStylesCss,
   createBlueprintPage,
   createDefaultSection,
+  ensureStandardSitePages,
   extractMicroPagesFromFiles,
   extractMicroThemeFromFiles,
+  findMissingStandardBlueprints,
   serializeMicroPagesFile,
   slugifyPageTitle,
-  type MicroAccent,
-  type MicroFont,
-  type MicroRadius,
-  type MicroSurface,
   type MicroThemeConfig,
   type PageBlueprintKind,
 } from "@/lib/micro-cms-sync";
 import { cn } from "@/lib/utils";
 import type { AppFile, CmsPageOverlay, CmsSectionBlock } from "@/types/galxai";
 
+export type StudioSection = "pages" | "design";
+
 interface CmsStudioPaneProps {
   files: AppFile[];
   isStreaming?: boolean;
+  publishedSlug?: string;
+  syncStatus?: "idle" | "saving" | "saved" | "local";
+  activeSection?: StudioSection;
+  onSelectSection?: (section: StudioSection) => void;
+  onOpenPreview?: () => void;
   onUpdateFile: (path: string, content: string) => void;
   onAskAgent: (prompt: string) => void;
 }
 
-type StudioSection = "pages" | "design";
-
 export function CmsStudioPane({
   files,
   isStreaming = false,
+  publishedSlug,
+  syncStatus = "idle",
+  activeSection,
+  onSelectSection,
+  onOpenPreview,
   onUpdateFile,
   onAskAgent,
 }: CmsStudioPaneProps) {
-  const [section, setSection] = useState<StudioSection>("pages");
+  const [internalSection, setInternalSection] = useState<StudioSection>("pages");
+  const section = activeSection ?? internalSection;
+  const setSection = (next: StudioSection) => {
+    setInternalSection(next);
+    onSelectSection?.(next);
+  };
+  const [pageQuery, setPageQuery] = useState("");
+  const [lastDeletedPage, setLastDeletedPage] = useState<CmsPageOverlay | null>(null);
+  const [draggedPageIdx, setDraggedPageIdx] = useState<number | null>(null);
+  const [dragOverPageIdx, setDragOverPageIdx] = useState<number | null>(null);
+  const [draggedSecIdx, setDraggedSecIdx] = useState<number | null>(null);
+  const [dragOverSecIdx, setDragOverSecIdx] = useState<number | null>(null);
+  const [qrTarget, setQrTarget] = useState<BioQrTarget | null>(null);
   const pages = useMemo(() => extractMicroPagesFromFiles(files), [files]);
   const theme = useMemo(() => extractMicroThemeFromFiles(files), [files]);
+  const navPlan = useMemo(() => resolveSiteNavigation(pages), [pages]);
+  const missingStandardPages = useMemo(
+    () => findMissingStandardBlueprints(pages),
+    [pages],
+  );
   const [selectedSlug, setSelectedSlug] = useState<string>(pages[0]?.slug ?? "");
+
+  const filteredPages = useMemo(() => {
+    const q = pageQuery.trim().toLowerCase();
+    if (!q) return pages;
+    return pages.filter(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        p.slug.toLowerCase().includes(q) ||
+        p.badge.toLowerCase().includes(q),
+    );
+  }, [pages, pageQuery]);
 
   useEffect(() => {
     if (pages.length > 0 && !pages.some((p) => p.slug === selectedSlug)) {
@@ -57,8 +102,17 @@ export function CmsStudioPane({
     }
   }, [pages, selectedSlug]);
 
-  const activePage =
-    pages.find((p) => p.slug === selectedSlug) ?? pages[0] ?? null;
+  const activePageIdx = Math.max(
+    0,
+    pages.findIndex((p) => p.slug === selectedSlug),
+  );
+  const activePage = pages[activePageIdx] ?? null;
+  const isDuplicateSlug = Boolean(
+    activePage &&
+      pages.some(
+        (p, i) => i !== activePageIdx && p.slug.trim() === activePage.slug.trim(),
+      ),
+  );
 
   const commitOverlay = (
     nextTheme: MicroThemeConfig,
@@ -78,9 +132,16 @@ export function CmsStudioPane({
     const newPage = createBlueprintPage(
       blueprint,
       pages.map((p) => p.slug),
+      theme.siteTitle,
     );
     commitOverlay(theme, [...pages, newPage]);
     setSelectedSlug(newPage.slug);
+  };
+
+  const handleAddMissingStandardPages = () => {
+    const nextPages = ensureStandardSitePages(pages, theme.siteTitle);
+    if (nextPages.length === pages.length) return;
+    commitOverlay(theme, nextPages);
   };
 
   const handleAddSection = (type: CmsSectionBlock["type"]) => {
@@ -105,6 +166,41 @@ export function CmsStudioPane({
     });
   };
 
+  const handleMoveSection = (index: number, delta: -1 | 1) => {
+    handleReorderSection(index, index + delta);
+  };
+
+  const handleReorderSection = (fromIndex: number, toIndex: number) => {
+    if (!activePage) return;
+    const list = [...(activePage.sections ?? [])];
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= list.length ||
+      toIndex >= list.length
+    ) {
+      return;
+    }
+    const [moved] = list.splice(fromIndex, 1);
+    list.splice(toIndex, 0, moved);
+    updateActivePage({ sections: list });
+  };
+
+  const handleDuplicateSection = (index: number) => {
+    if (!activePage) return;
+    const list = [...(activePage.sections ?? [])];
+    const source = list[index];
+    if (!source) return;
+    const clone: CmsSectionBlock = {
+      ...JSON.parse(JSON.stringify(source)),
+      id: `sec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      heading: source.heading ? `${source.heading} (Copy)` : "Section (Copy)",
+    };
+    list.splice(index + 1, 0, clone);
+    updateActivePage({ sections: list });
+  };
+
   const handleDuplicatePage = (page: CmsPageOverlay) => {
     const copySlug = `${page.slug}-copy-${Date.now().toString(36).slice(-3)}`;
     const copy: CmsPageOverlay = {
@@ -119,29 +215,53 @@ export function CmsStudioPane({
 
   const handleDeletePage = (slug: string) => {
     if (pages.length <= 1) return;
+    const deleted = pages.find((p) => p.slug === slug) ?? null;
     const next = pages.filter((p) => p.slug !== slug);
+    setLastDeletedPage(deleted);
     commitOverlay(theme, next);
     if (selectedSlug === slug && next[0]) {
       setSelectedSlug(next[0].slug);
     }
   };
 
+  const handleRestoreDeletedPage = () => {
+    if (!lastDeletedPage) return;
+    const slug = pages.some((p) => p.slug === lastDeletedPage.slug)
+      ? `${lastDeletedPage.slug}-restored`
+      : lastDeletedPage.slug;
+    const restored = { ...lastDeletedPage, slug };
+    commitOverlay(theme, [...pages, restored]);
+    setSelectedSlug(restored.slug);
+    setLastDeletedPage(null);
+  };
+
   const handleMovePage = (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= pages.length) return;
+    handleReorderPage(index, index + delta);
+  };
+
+  const handleReorderPage = (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= pages.length ||
+      toIndex >= pages.length
+    ) {
+      return;
+    }
     const next = [...pages];
-    const [moved] = next.splice(index, 1);
-    next.splice(target, 0, moved);
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
     commitOverlay(theme, next);
   };
 
   const updateActivePage = (patch: Partial<CmsPageOverlay>) => {
     if (!activePage) return;
-    const next = pages.map((p) =>
-      p.slug === activePage.slug ? { ...p, ...patch } : p,
+    const next = pages.map((p, i) =>
+      i === activePageIdx ? { ...p, ...patch } : p,
     );
     commitOverlay(theme, next);
-    if (patch.slug) setSelectedSlug(patch.slug);
+    if (patch.slug !== undefined) setSelectedSlug(patch.slug);
   };
 
   const updateTheme = (patch: Partial<MicroThemeConfig>) => {
@@ -158,10 +278,18 @@ export function CmsStudioPane({
             No HEAV3NS-MICRO page overlay found
           </p>
           <p className="text-[11px] text-muted-foreground">
-            Generate or open a CMS app with <code>src/micro/pages.ts</code> to
-            edit pages and design tokens visually.
+            Initialize <code>src/micro/pages.ts</code> to edit pages, sections,
+            and design tokens visually.
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => handleAddPage("blank")}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/15 transition-colors cursor-pointer"
+        >
+          <FilePlus2 className="h-3.5 w-3.5" />
+          <span>Initialize HEAV3NS-MICRO Overlay</span>
+        </button>
       </div>
     );
   }
@@ -170,9 +298,15 @@ export function CmsStudioPane({
     <div className="flex flex-1 min-h-0 flex-col overflow-hidden bg-background">
       {/* Studio Sub-header */}
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2 bg-background-lighter/60 shrink-0">
-        <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5">
+        <div
+          role="tablist"
+          aria-label="CMS Studio sections"
+          className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={section === "pages"}
             onClick={() => setSection("pages")}
             className={cn(
               "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
@@ -186,6 +320,8 @@ export function CmsStudioPane({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={section === "design"}
             onClick={() => setSection("design")}
             className={cn(
               "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
@@ -199,11 +335,113 @@ export function CmsStudioPane({
           </button>
         </div>
 
-        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-          <Lock className="h-3 w-3" />
-          <span>Core Immutable · Live Overlay</span>
-        </span>
+        <div className="flex items-center gap-2 flex-wrap">
+          {syncStatus !== "idle" && (
+            <span
+              aria-live="polite"
+              className={cn(
+                "rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                syncStatus === "saving" &&
+                  "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+                syncStatus === "saved" &&
+                  "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                syncStatus === "local" &&
+                  "border-border bg-muted/60 text-muted-foreground",
+              )}
+            >
+              {syncStatus === "saving"
+                ? "Syncing…"
+                : syncStatus === "saved"
+                  ? "Synced"
+                  : "Local draft"}
+            </span>
+          )}
+          {onOpenPreview && (
+            <button
+              type="button"
+              onClick={onOpenPreview}
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors cursor-pointer"
+            >
+              <Eye className="h-2.5 w-2.5 text-primary" />
+              <span>Open Canvas</span>
+            </button>
+          )}
+          {publishedSlug && (
+            <>
+              <a
+                href={`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/preview`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/15 transition-colors"
+              >
+                <span>Preview Site</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </a>
+              <a
+                href={`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/bio`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors"
+              >
+                <span>Link in Bio</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </a>
+              <button
+                type="button"
+                onClick={() =>
+                  setQrTarget({
+                    label: `${theme.siteTitle} · Link in Bio`,
+                    url: `${window.location.origin}/v1/cms/sites/${encodeURIComponent(publishedSlug)}/bio`,
+                    publishedSlug,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors cursor-pointer"
+              >
+                <QrCode className="h-2.5 w-2.5 text-primary" />
+                <span>Bio QR</span>
+              </button>
+              <a
+                href={`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/admin`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors"
+              >
+                <span>Analytics</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </a>
+            </>
+          )}
+          <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+            <Lock className="h-3 w-3" />
+            <span>Core Immutable</span>
+          </span>
+        </div>
       </div>
+
+      {lastDeletedPage && (
+        <div className="flex items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+          <span>
+            Removed page <strong>{lastDeletedPage.title}</strong>.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRestoreDeletedPage}
+              className="inline-flex items-center gap-1 font-medium underline underline-offset-2 hover:opacity-80 cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Restore</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastDeletedPage(null)}
+              className="text-[11px] opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {section === "pages" ? (
         <div className="flex flex-1 min-h-0 overflow-hidden flex-col sm:flex-row">
@@ -224,7 +462,7 @@ export function CmsStudioPane({
                 </button>
               </div>
               <div className="flex flex-wrap gap-1">
-                {(["pricing", "faq", "changelog"] as const).map((bp) => (
+                {(["bio", "pricing", "faq", "changelog", "about", "privacy", "cookies", "terms"] as const).map((bp) => (
                   <button
                     key={bp}
                     type="button"
@@ -235,20 +473,84 @@ export function CmsStudioPane({
                   </button>
                 ))}
               </div>
+              {missingStandardPages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleAddMissingStandardPages}
+                  className="w-full rounded-md border border-primary/30 bg-primary/8 px-2 py-1 text-[10px] font-medium text-primary hover:bg-primary/14 transition-colors cursor-pointer text-left"
+                >
+                  + Add missing standard ({missingStandardPages.join(", ")})
+                </button>
+              )}
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  value={pageQuery}
+                  onChange={(e) => setPageQuery(e.target.value)}
+                  placeholder="Filter pages..."
+                  aria-label="Filter site pages"
+                  className="w-full rounded-md border border-border bg-background pl-6 pr-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-ring"
+                />
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto p-2 space-y-1">
-              {pages.map((p, idx) => {
-                const selected = activePage?.slug === p.slug;
-                return (
-                  <div
-                    key={p.slug}
+              {filteredPages.length === 0 ? (
+                <div className="px-2 py-4 text-center text-[11px] text-muted-foreground space-y-1">
+                  <p>No pages match "{pageQuery}".</p>
+                  <button
+                    type="button"
+                    onClick={() => setPageQuery("")}
+                    className="text-primary underline underline-offset-2 cursor-pointer"
+                  >
+                    Clear filter
+                  </button>
+                </div>
+              ) : (
+                filteredPages.map((p) => {
+                  const idx = pages.indexOf(p);
+                  const selected = idx === activePageIdx;
+                  return (
+                    <div
+                      key={`${p.slug}-${idx}`}
+                    draggable={pages.length > 1}
+                    onDragStart={(e) => {
+                      setDraggedPageIdx(idx);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", p.slug);
+                    }}
+                    onDragOver={(e) => {
+                      if (draggedPageIdx === null) return;
+                      e.preventDefault();
+                      setDragOverPageIdx(idx);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedPageIdx !== null) {
+                        handleReorderPage(draggedPageIdx, idx);
+                      }
+                      setDraggedPageIdx(null);
+                      setDragOverPageIdx(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedPageIdx(null);
+                      setDragOverPageIdx(null);
+                    }}
                     className={cn(
-                      "group flex items-center justify-between gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                      "group flex items-center justify-between gap-1 rounded-lg border px-2 py-2 text-left transition-colors",
                       selected
                         ? "border-primary/40 bg-primary/8 text-foreground"
                         : "border-transparent hover:bg-muted/50 text-muted-foreground",
+                      dragOverPageIdx === idx &&
+                        draggedPageIdx !== idx &&
+                        "ring-2 ring-primary/50 border-primary/60",
                     )}
                   >
+                    {pages.length > 1 && (
+                      <GripVertical
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground/50 group-hover:text-muted-foreground"
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => setSelectedSlug(p.slug)}
@@ -283,7 +585,7 @@ export function CmsStudioPane({
                     </div>
                   </div>
                 );
-              })}
+              }))}
             </div>
           </aside>
 
@@ -348,16 +650,38 @@ export function CmsStudioPane({
                   />
                 </label>
                 <label className="space-y-1 block">
-                  <span className="text-[11px] font-medium text-muted-foreground">
-                    URL Slug
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      URL Slug
+                    </span>
+                    {isDuplicateSlug && (
+                      <span role="alert" className="text-[10px] font-medium text-destructive">
+                        Duplicate slug
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="text"
                     value={activePage.slug}
+                    aria-invalid={isDuplicateSlug}
                     onChange={(e) =>
-                      updateActivePage({ slug: slugifyPageTitle(e.target.value) })
+                      updateActivePage({
+                        slug: e.target.value
+                          .toLowerCase()
+                          .replace(/[^a-z0-9-]+/g, "-"),
+                      })
                     }
-                    className="w-full rounded-lg border border-border bg-card px-3 py-1.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                    onBlur={() =>
+                      updateActivePage({
+                        slug: slugifyPageTitle(activePage.slug),
+                      })
+                    }
+                    className={cn(
+                      "w-full rounded-lg border bg-card px-3 py-1.5 font-mono text-xs text-foreground focus:outline-none",
+                      isDuplicateSlug
+                        ? "border-destructive focus:border-destructive"
+                        : "border-border focus:border-primary",
+                    )}
                   />
                 </label>
               </div>
@@ -373,6 +697,12 @@ export function CmsStudioPane({
                   className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
                 />
               </label>
+
+              <CmsPageNavControls
+                page={activePage}
+                navPlan={navPlan}
+                onUpdate={updateActivePage}
+              />
 
               <label className="space-y-1 block">
                 <span className="text-[11px] font-medium text-muted-foreground">
@@ -412,7 +742,7 @@ export function CmsStudioPane({
                     Page Sections ({activePage.sections?.length ?? 0})
                   </span>
                   <div className="flex flex-wrap gap-1">
-                    {(["stats", "cards", "faq", "cta"] as const).map((kind) => (
+                    {(["stats", "cards", "faq", "cta", "links"] as const).map((kind) => (
                       <button
                         key={kind}
                         type="button"
@@ -424,10 +754,39 @@ export function CmsStudioPane({
                     ))}
                   </div>
                 </div>
-                {(activePage.sections ?? []).map((sec) => (
+                {(activePage.sections ?? []).map((sec, sIdx, allSecs) => (
                   <CmsSectionEditor
                     key={sec.id}
                     section={sec}
+                    onOpenQr={(t) => setQrTarget({ ...t, publishedSlug })}
+                    canMoveUp={sIdx > 0}
+                    canMoveDown={sIdx < allSecs.length - 1}
+                    draggable={allSecs.length > 1}
+                    isDragOver={dragOverSecIdx === sIdx && draggedSecIdx !== sIdx}
+                    onDragStart={(e) => {
+                      setDraggedSecIdx(sIdx);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", sec.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (draggedSecIdx === null) return;
+                      e.preventDefault();
+                      setDragOverSecIdx(sIdx);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedSecIdx !== null) {
+                        handleReorderSection(draggedSecIdx, sIdx);
+                      }
+                      setDraggedSecIdx(null);
+                      setDragOverSecIdx(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedSecIdx(null);
+                      setDragOverSecIdx(null);
+                    }}
+                    onMove={(delta) => handleMoveSection(sIdx, delta)}
+                    onDuplicate={() => handleDuplicateSection(sIdx)}
                     onChange={handleUpdateSection}
                     onRemove={() => handleRemoveSection(sec.id)}
                   />
@@ -437,153 +796,13 @@ export function CmsStudioPane({
           )}
         </div>
       ) : (
-        /* Framer-style Design & Theme Inspector */
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="space-y-1 block">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                Site Title
-              </span>
-              <input
-                type="text"
-                value={theme.siteTitle}
-                onChange={(e) => updateTheme({ siteTitle: e.target.value })}
-                className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                Tagline / Subtitle
-              </span>
-              <input
-                type="text"
-                value={theme.subtitle}
-                onChange={(e) => updateTheme({ subtitle: e.target.value })}
-                className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
-              />
-            </label>
-          </div>
-
-          <div className="space-y-2">
-            <span className="text-[11px] font-medium text-muted-foreground block">
-              Accent Palette
-            </span>
-            <div className="flex flex-wrap gap-2">
-              {(Object.keys(ACCENT_HEX_MAP) as MicroAccent[]).map((key) => {
-                const active = theme.accentClass === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => updateTheme({ accentClass: key })}
-                    className={cn(
-                      "flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium capitalize transition-colors cursor-pointer",
-                      active
-                        ? "border-primary bg-primary/10 text-foreground"
-                        : "border-border bg-card text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <span
-                      className="h-3 w-3 rounded-full"
-                      style={{ backgroundColor: ACCENT_HEX_MAP[key].primary }}
-                    />
-                    <span>{key}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <span className="text-[11px] font-medium text-muted-foreground block">
-              Surface Theme
-            </span>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: "light", label: "Crisp Light" },
-                  { id: "paper", label: "Warm Paper" },
-                  { id: "dark", label: "Midnight" },
-                ] as { id: MicroSurface; label: string }[]
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => updateTheme({ surface: opt.id })}
-                  className={cn(
-                    "rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
-                    theme.surface === opt.id
-                      ? "border-primary bg-primary/10 text-foreground"
-                      : "border-border bg-card text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <span className="text-[11px] font-medium text-muted-foreground block">
-                Typography
-              </span>
-              <div className="flex gap-1.5">
-                {(["sans", "serif", "mono"] as MicroFont[]).map((font) => (
-                  <button
-                    key={font}
-                    type="button"
-                    onClick={() => updateTheme({ font })}
-                    className={cn(
-                      "flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium capitalize transition-colors cursor-pointer",
-                      theme.font === font
-                        ? "border-primary bg-primary/10 text-foreground"
-                        : "border-border bg-card text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {font}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <span className="text-[11px] font-medium text-muted-foreground block">
-                Corner Radius
-              </span>
-              <div className="flex gap-1.5">
-                {(["sharp", "rounded", "pill"] as MicroRadius[]).map((radius) => (
-                  <button
-                    key={radius}
-                    type="button"
-                    onClick={() => updateTheme({ radius })}
-                    className={cn(
-                      "flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium capitalize transition-colors cursor-pointer",
-                      theme.radius === radius
-                        ? "border-primary bg-primary/10 text-foreground"
-                        : "border-border bg-card text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {radius}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-background-lighter/60 p-3.5 text-xs space-y-1">
-            <div className="flex items-center gap-1.5 font-semibold text-foreground">
-              <Lock className="h-3.5 w-3.5 text-emerald-600" />
-              <span>HEAV3NS-PRESS Core Runtime</span>
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              <code>press.runtime.json</code> (CAS-SHA256, WAL-AppendOnly, Atom/RSS/Sitemap/llms.txt)
-              is locked. All Framer-style theme & page edits stay isolated in{" "}
-              <code>HEAV3NS-MICRO</code>.
-            </p>
-          </div>
-        </div>
+        <CmsDesignPanel
+          theme={theme}
+          pageCount={pages.length}
+          onUpdateTheme={updateTheme}
+        />
       )}
+      <BioQrModal target={qrTarget} onClose={() => setQrTarget(null)} />
     </div>
   );
 }

@@ -1,0 +1,53 @@
+# [LAYER: INFRASTRUCTURE]
+# Local Wrangler configuration for internal testing (`wrangler dev --local --config wrangler.local.toml`).
+# Production deployments continue to use `cloudflare/wrangler.toml`.
+name = "galxai-edge-fabric-local"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+GALXAI_RUNTIME = "heav3ns-micro"
+CF_AI_GATEWAY_ID = "galxai-gateway-local"
+LOCAL_CONTAINER_URL = "http://127.0.0.1:8080"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "galxai-ledger-local"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "ARTIFACTS"
+bucket_name = "galxai-r2-local"
+
+[[kv_namespaces]]
+binding = "TOKEN_CACHE"
+id = "00000000000000000000000000000000"
+
+[[queues.producers]]
+binding = "DISPATCH_QUEUE"
+queue = "galxai-dispatch-queue-local"
+
+[[queues.consumers]]
+queue = "galxai-dispatch-queue-local"
+max_batch_size = 10
+max_batch_timeout = 1
+max_retries = 3
+dead_letter_queue = "galxai-dispatch-dlq-local"
+
+[[durable_objects.bindings]]
+name = "STREAM_HUB"
+class_name = "StreamHubDO"
+
+[[durable_objects.bindings]]
+name = "SINGLE_FLIGHT"
+class_name = "SingleFlightDO"
+
+[[durable_objects.bindings]]
+name = "GALXAI_CONTAINER"
+class_name = "GalxaiContainer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["StreamHubDO", "SingleFlightDO", "GalxaiContainer"]

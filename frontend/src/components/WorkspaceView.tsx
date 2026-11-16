@@ -17,7 +17,10 @@ import {
 import { EmptyState } from "@/components/ui/EmptyState";
 import { useToast } from "@/components/ui/Toast";
 import { BuilderChatPane } from "@/components/workspace/BuilderChatPane";
-import { CmsStudioPane } from "@/components/workspace/CmsStudioPane";
+import {
+  CmsStudioPane,
+  type StudioSection,
+} from "@/components/workspace/CmsStudioPane";
 import { CodeEditorPane } from "@/components/workspace/CodeEditorPane";
 import {
   PreviewConsole,
@@ -65,13 +68,14 @@ interface WorkspaceViewProps {
   onToggleBookmarkVersion: (appId: string, version: number) => void;
   onUpdateFile: (appId: string, path: string, content: string) => void;
   onUpdateKnowledge: (appId: string, knowledge: string) => void;
-  onPublishApp: (appId: string, published: PublishedState) => void;
+  onPublishApp: (appId: string, published: PublishedState) => Promise<PublishedState> | void;
   onUnpublishApp: (appId: string) => void;
   onRenameApp: (appId: string, name: string) => void;
   onDuplicateApp: (appId: string) => void;
   onDeleteApp: (appId: string) => void;
   onSelectApp: (appId: string) => void;
   onGoHome: () => void;
+  microSyncStatus?: "idle" | "saving" | "saved" | "local";
 }
 
 type MobilePane = "chat" | WorkbenchTab;
@@ -93,16 +97,50 @@ export function WorkspaceView({
   onDeleteApp,
   onSelectApp,
   onGoHome,
+  microSyncStatus = "idle",
 }: WorkspaceViewProps) {
   const { toast } = useToast();
   const [splitPct, setSplitPct] = useState(44);
   const [isWorkbenchOpen, setIsWorkbenchOpen] = useState(true);
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkbenchTab>("preview");
+  const [cmsSection, setCmsSection] = useState<StudioSection>("pages");
   const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window === "undefined" || typeof window.matchMedia !== "function"
+      ? true
+      : window.matchMedia("(min-width: 768px)").matches,
+  );
   const [viewport, setViewport] = useState<ViewportSize>("desktop");
   const [previewKey, setPreviewKey] = useState(0);
   const [selectedFilePath, setSelectedFilePath] = useState<string>("index.html");
+
+  const openCmsTab = (sec: StudioSection = "pages") => {
+    setCmsSection(sec);
+    setActiveTab("cms");
+    setMobilePane("cms");
+    setIsWorkbenchOpen(true);
+  };
+
+  useEffect(() => {
+    const onWorkspaceAction = (ev: Event) => {
+      const action = (ev as CustomEvent<{ action?: string }>).detail?.action;
+      if (action === "open-cms-pages") openCmsTab("pages");
+      else if (action === "open-cms-design") openCmsTab("design");
+      else if (action === "open-publish") setPublishOpen(true);
+    };
+    window.addEventListener("galxai:workspace-action", onWorkspaceAction);
+    return () => window.removeEventListener("galxai:workspace-action", onWorkspaceAction);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setIsDesktop(mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, []);
 
   const [visualEditMode, setVisualEditMode] = useState(false);
   const [selectedTarget, setSelectedTarget] =
@@ -276,6 +314,19 @@ export function WorkspaceView({
   );
 
   const openInNewTab = () => {
+    if (
+      app.published?.isPublished &&
+      app.published.slug &&
+      typeof window !== "undefined" &&
+      window.location.protocol.startsWith("http")
+    ) {
+      window.open(
+        `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`,
+        "_blank",
+        "noopener,noreferrer",
+      );
+      return;
+    }
     const blob = new Blob([rawPreviewHtml], { type: "text/html" });
     const url = URL.createObjectURL(blob);
     window.open(url, "_blank", "noopener,noreferrer");
@@ -306,69 +357,67 @@ export function WorkspaceView({
       {currentTab === "preview" && (
         <>
           {/* Mobile Preview Controls (< md) */}
-          <div className="flex md:hidden items-center justify-between gap-2 border-b border-border bg-background-lighter/80 px-3 py-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setVisualEditMode((v) => !v)}
-              aria-pressed={visualEditMode}
-              className={cn(
-                "flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                visualEditMode
-                  ? "border-primary bg-primary/12 text-primary"
-                  : "border-border bg-background text-muted-foreground",
-              )}
-            >
-              <MousePointerClick className="h-3.5 w-3.5" />
-              <span>Select</span>
-            </button>
-            <div className="flex items-center gap-1.5">
-              {app.versions.length > 0 && (
-                <div className="flex items-center rounded-lg border border-border bg-background">
-                  <button
-                    type="button"
-                    disabled={!canStepPrev}
-                    onClick={() =>
-                      onSelectVersion(app.id, app.activeVersion - 1)
-                    }
-                    aria-label="Previous version"
-                    className="p-1 text-muted-foreground disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="px-1 font-mono text-[11px] text-foreground">
-                    v{app.activeVersion}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={!canStepNext}
-                    onClick={() =>
-                      onSelectVersion(app.id, app.activeVersion + 1)
-                    }
-                    aria-label="Next version"
-                    className="p-1 text-muted-foreground disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
+          {!isDesktop && (
+            <div className="flex items-center justify-between gap-2 border-b border-border bg-background-lighter/80 px-3 py-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setPreviewKey((k) => k + 1)}
-                aria-label="Refresh preview"
-                className="rounded-lg border border-border bg-background p-1 text-muted-foreground cursor-pointer"
+                onClick={() => setVisualEditMode((v) => !v)}
+                aria-pressed={visualEditMode}
+                className={cn(
+                  "flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                  visualEditMode
+                    ? "border-primary bg-primary/12 text-primary"
+                    : "border-border bg-background text-muted-foreground",
+                )}
               >
-                <RefreshCw className="h-3.5 w-3.5" />
+                <MousePointerClick className="h-3.5 w-3.5" />
+                <span>Select</span>
               </button>
-              <button
-                type="button"
-                onClick={openInNewTab}
-                aria-label="Open preview in new tab"
-                className="rounded-lg border border-border bg-background p-1 text-muted-foreground cursor-pointer"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {app.versions.length > 0 && (
+                  <div className="flex items-center rounded-lg border border-border bg-background">
+                    <button
+                      type="button"
+                      disabled={!canStepPrev}
+                      onClick={() => onSelectVersion(app.id, app.activeVersion - 1)}
+                      aria-label="Previous version"
+                      className="p-1 text-muted-foreground disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="px-1 font-mono text-[11px] text-foreground">
+                      v{app.activeVersion}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!canStepNext}
+                      onClick={() => onSelectVersion(app.id, app.activeVersion + 1)}
+                      aria-label="Next version"
+                      className="p-1 text-muted-foreground disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewKey((k) => k + 1)}
+                  aria-label="Refresh preview"
+                  className="rounded-lg border border-border bg-background p-1 text-muted-foreground cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={openInNewTab}
+                  aria-label="Open preview in new tab"
+                  className="rounded-lg border border-border bg-background p-1 text-muted-foreground cursor-pointer"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="relative flex-1 min-h-0 flex items-center justify-center bg-background-darker/50 p-3 overflow-auto">
             {app.files.length > 0 &&
@@ -379,8 +428,8 @@ export function WorkspaceView({
                 </div>
               )}
             {visualEditMode && app.files.length > 0 && (
-              <div className="absolute top-5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full border border-primary/40 bg-card/95 px-3 py-1 text-[11px] font-medium text-foreground shadow-md backdrop-blur-xs">
-                <MousePointerClick className="h-3.5 w-3.5 text-primary" />
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 whitespace-nowrap rounded-full border border-primary/40 bg-card/95 px-3 py-1 text-[11px] font-medium text-foreground shadow-md backdrop-blur-xs">
+                <MousePointerClick className="h-3.5 w-3.5 text-primary shrink-0" />
                 <span>Click any element in preview to target it</span>
                 <button
                   type="button"
@@ -394,7 +443,7 @@ export function WorkspaceView({
             )}
 
             {selectedTarget && !visualEditMode && app.files.length > 0 && (
-              <div className="absolute top-5 left-1/2 -translate-x-1/2 z-10 flex flex-wrap items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1 text-[11px] font-medium text-foreground shadow-md backdrop-blur-xs">
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex flex-wrap items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1 text-[11px] font-medium text-foreground shadow-md backdrop-blur-xs">
                 <span className="font-mono text-primary">&lt;{selectedTarget.tag}&gt;</span>
                 {(
                   [
@@ -420,7 +469,7 @@ export function WorkspaceView({
                 ))}
                 <button
                   type="button"
-                  onClick={() => setActiveTab("cms")}
+                  onClick={() => openCmsTab("pages")}
                   className="rounded-full border border-border bg-background px-2 py-0.5 text-[10px] hover:border-primary/50 hover:text-primary cursor-pointer"
                 >
                   Edit in CMS
@@ -498,6 +547,14 @@ export function WorkspaceView({
         <CmsStudioPane
           files={app.files}
           isStreaming={app.status === "Streaming" || app.status === "Queued"}
+          publishedSlug={app.published?.isPublished ? app.published.slug : undefined}
+          syncStatus={microSyncStatus}
+          activeSection={cmsSection}
+          onSelectSection={setCmsSection}
+          onOpenPreview={() => {
+            setActiveTab("preview");
+            setMobilePane("preview");
+          }}
           onUpdateFile={(path, content) => onUpdateFile(app.id, path, content)}
           onAskAgent={(promptText) => {
             onIterate(app.id, promptText, "build");
@@ -517,6 +574,26 @@ export function WorkspaceView({
 
       {currentTab === "trace" && <TracePanel message={latestAssistantMsg} />}
     </div>
+  );
+
+  const renderChatPane = () => (
+    <BuilderChatPane
+      app={app}
+      pools={pools}
+      selectedTarget={selectedTarget}
+      onClearTarget={() => setSelectedTarget(null)}
+      onOpenKnowledge={() => setKnowledgeOpen(true)}
+      onOpenCmsTab={openCmsTab}
+      onUpdateRouting={onUpdateRouting}
+      onIterate={onIterate}
+      onSelectVersion={onSelectVersion}
+      onOpenFileInCode={(path) => {
+        setSelectedFilePath(path);
+        setActiveTab("code");
+        setMobilePane("code");
+        setIsWorkbenchOpen(true);
+      }}
+    />
   );
 
   return (
@@ -557,90 +634,60 @@ export function WorkspaceView({
       )}
 
       {/* Mobile Pane Switcher (< md) */}
-      <div className="flex md:hidden items-center gap-1 border-b border-border bg-background-lighter/60 px-3 py-1.5">
-        {(
-          [
-            { id: "chat", label: "Chat", icon: MessageSquare },
-            { id: "preview", label: "Preview", icon: Eye },
-            { id: "cms", label: "CMS", icon: LayoutTemplate },
-            { id: "code", label: "Code", icon: Code2 },
-            { id: "trace", label: "Trace", icon: GitBranch },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = mobilePane === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setMobilePane(tab.id)}
-              className={cn(
-                "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors",
-                active
-                  ? "bg-card text-foreground shadow-2xs border border-border"
-                  : "text-muted-foreground",
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {!isDesktop && (
+        <div
+          role="tablist"
+          aria-label="Mobile workspace panes"
+          className="flex items-center gap-1 border-b border-border bg-background-lighter/60 px-3 py-1.5"
+        >
+          {(
+            [
+              { id: "chat", label: "Chat", icon: MessageSquare },
+              { id: "preview", label: "Preview", icon: Eye },
+              { id: "cms", label: "CMS", icon: LayoutTemplate },
+              { id: "code", label: "Code", icon: Code2 },
+              { id: "trace", label: "Trace", icon: GitBranch },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = mobilePane === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setMobilePane(tab.id);
+                  if (tab.id !== "chat") setActiveTab(tab.id);
+                }}
+                className={cn(
+                  "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors",
+                  active
+                    ? "bg-card text-foreground shadow-2xs border border-border"
+                    : "text-muted-foreground",
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      {/* Mobile Body (< md) */}
-      <div className="flex-1 min-h-0 md:hidden overflow-hidden flex flex-col">
-        {mobilePane === "chat" ? (
-          <BuilderChatPane
-            app={app}
-            pools={pools}
-            selectedTarget={selectedTarget}
-            onClearTarget={() => setSelectedTarget(null)}
-            onOpenKnowledge={() => setKnowledgeOpen(true)}
-            onUpdateRouting={onUpdateRouting}
-            onIterate={onIterate}
-            onSelectVersion={onSelectVersion}
-            onOpenFileInCode={(path) => {
-              setSelectedFilePath(path);
-              setActiveTab("code");
-              setMobilePane("code");
-              setIsWorkbenchOpen(true);
-            }}
-          />
-        ) : (
-          renderWorkbenchBody(mobilePane)
-        )}
-      </div>
-
-      {/* Desktop Resizable Split Body (>= md) */}
-      <div
-        ref={containerRef}
-        className="hidden md:flex flex-1 min-h-0 overflow-hidden"
-      >
-        {!isPreviewExpanded && (
+      {/* Single-Tree Responsive Workbench (only one Chat + Workbench + iframe mounted) */}
+      <div ref={containerRef} className="flex flex-1 min-h-0 overflow-hidden">
+        {((isDesktop && !isPreviewExpanded) || (!isDesktop && mobilePane === "chat")) && (
           <div
-            style={{ width: isWorkbenchOpen ? `${splitPct}%` : "100%" }}
-            className="h-full min-w-0"
+            style={isDesktop ? { width: isWorkbenchOpen ? `${splitPct}%` : "100%" } : undefined}
+            className={isDesktop ? "h-full min-w-0" : "flex flex-1 min-w-0 h-full flex-col"}
           >
-            <BuilderChatPane
-              app={app}
-              pools={pools}
-              selectedTarget={selectedTarget}
-              onClearTarget={() => setSelectedTarget(null)}
-              onOpenKnowledge={() => setKnowledgeOpen(true)}
-              onUpdateRouting={onUpdateRouting}
-              onIterate={onIterate}
-              onSelectVersion={onSelectVersion}
-              onOpenFileInCode={(path) => {
-                setSelectedFilePath(path);
-                setActiveTab("code");
-                setIsWorkbenchOpen(true);
-              }}
-            />
+            {renderChatPane()}
           </div>
         )}
 
-        {isWorkbenchOpen && !isPreviewExpanded && (
+        {isDesktop && isWorkbenchOpen && !isPreviewExpanded && (
           <div
             role="separator"
             tabIndex={0}
@@ -655,16 +702,9 @@ export function WorkspaceView({
               document.body.style.userSelect = "none";
             }}
             onKeyDown={(e) => {
-              if (e.key === "ArrowLeft") {
-                e.preventDefault();
-                setSplitPct((p) => Math.max(28, p - 2));
-              } else if (e.key === "ArrowRight") {
-                e.preventDefault();
-                setSplitPct((p) => Math.min(70, p + 2));
-              } else if (e.key === "Enter" || e.key === "Home") {
-                e.preventDefault();
-                setSplitPct(44);
-              }
+              if (e.key === "ArrowLeft") { e.preventDefault(); setSplitPct((p) => Math.max(28, p - 2)); }
+              else if (e.key === "ArrowRight") { e.preventDefault(); setSplitPct((p) => Math.min(70, p + 2)); }
+              else if (e.key === "Enter" || e.key === "Home") { e.preventDefault(); setSplitPct(44); }
             }}
             onDoubleClick={() => setSplitPct(44)}
             title="Drag or use Left/Right arrows to resize · Double-click to reset"
@@ -672,30 +712,32 @@ export function WorkspaceView({
           />
         )}
 
-        {isWorkbenchOpen && (
+        {((isDesktop && isWorkbenchOpen) || (!isDesktop && mobilePane !== "chat")) && (
           <div
-            style={{ width: isPreviewExpanded ? "100%" : `${100 - splitPct}%` }}
-            className="flex flex-col min-w-0 h-full bg-background-lighter/40"
+            style={isDesktop ? { width: isPreviewExpanded ? "100%" : `${100 - splitPct}%` } : undefined}
+            className={cn("flex flex-col min-w-0 h-full bg-background-lighter/40", !isDesktop && "flex-1")}
           >
-            <PreviewToolbar
-              activeTab={activeTab}
-              onSelectTab={setActiveTab}
-              visualEditMode={visualEditMode}
-              onToggleVisualEdit={() => setVisualEditMode((v) => !v)}
-              viewport={viewport}
-              onSelectViewport={setViewport}
-              versions={app.versions}
-              activeVersion={app.activeVersion}
-              canStepPrev={canStepPrev}
-              canStepNext={canStepNext}
-              onSelectVersion={(v) => onSelectVersion(app.id, v)}
-              onRefreshPreview={() => setPreviewKey((k) => k + 1)}
-              onOpenNewTab={openInNewTab}
-              isPreviewExpanded={isPreviewExpanded}
-              onToggleExpand={() => setIsPreviewExpanded((v) => !v)}
-            />
+            {isDesktop && (
+              <PreviewToolbar
+                activeTab={activeTab}
+                onSelectTab={(tab) => { setActiveTab(tab); setMobilePane(tab); }}
+                visualEditMode={visualEditMode}
+                onToggleVisualEdit={() => setVisualEditMode((v) => !v)}
+                viewport={viewport}
+                onSelectViewport={setViewport}
+                versions={app.versions}
+                activeVersion={app.activeVersion}
+                canStepPrev={canStepPrev}
+                canStepNext={canStepNext}
+                onSelectVersion={(v) => onSelectVersion(app.id, v)}
+                onRefreshPreview={() => setPreviewKey((k) => k + 1)}
+                onOpenNewTab={openInNewTab}
+                isPreviewExpanded={isPreviewExpanded}
+                onToggleExpand={() => setIsPreviewExpanded((v) => !v)}
+              />
+            )}
 
-            {renderWorkbenchBody(activeTab)}
+            {renderWorkbenchBody(isDesktop ? activeTab : mobilePane === "chat" ? activeTab : mobilePane)}
           </div>
         )}
       </div>
@@ -732,11 +774,12 @@ export function WorkspaceView({
         takenSlugs={apps
           .filter((other) => other.id !== app.id && other.published?.isPublished)
           .map((other) => other.published!.slug)}
-        onPublish={(pub) => {
-          onPublishApp(app.id, pub);
+        onPublish={async (pub) => {
+          const synced = await onPublishApp(app.id, pub);
+          const resolved = synced ?? pub;
           toast({
             title: "App published",
-            description: `Live at ${pub.publishedUrl || buildAppUrl(pub.slug, pub.customDomain)}`,
+            description: `Live at ${resolved.publishedUrl || buildAppUrl(resolved.slug, resolved.customDomain)}`,
             tone: "success",
           });
         }}

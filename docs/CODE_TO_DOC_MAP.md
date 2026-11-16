@@ -6,6 +6,7 @@ Use this map when changing implementation, configuration, behavior, or operation
 | Change surface | Primary documentation to review |
 |---|---|
 | `src/domain/**` aggregates, value objects, specifications, events | [Domain model](knowledgebase/02-domain-model-and-state-machine.md), [Constitution](CONSTITUTION.md), [domain ADRs](adr/README.md), [Project Map](PROJECT_MAP.md) |
+| `src/domain/cms/**`, `src/plumbing/qr.rs`, `src/infrastructure/cms_analytics.rs`, `src/ui/cms_*.rs` | [CMS Link-in-Bio, QR, NFC & Analytics](knowledgebase/07-cms-link-in-bio-qr-nfc-and-analytics.md), [API reference](knowledgebase/04-api-reference-and-delivery-modes.md), [Project Map](PROJECT_MAP.md) |
 | `src/domain/interfaces/**` contracts | [Domain model](knowledgebase/02-domain-model-and-state-machine.md), [System architecture](knowledgebase/01-system-architecture.md), [Codebase Standards](CODEBASE_STANDARDS.md) |
 | `src/core/**` orchestration, routing, JoyRide, simulation | [System architecture](knowledgebase/01-system-architecture.md), [JoyRide reference](knowledgebase/05-joyride-cache-and-joy-zoning.md), [execution strategy reference](knowledgebase/06-execution-strategies-and-candidate-study.md), [research findings](README.md), relevant commission report |
 | `src/core/simulation/**` study logic or metrics | [Execution strategy reference](knowledgebase/06-execution-strategies-and-candidate-study.md), relevant `docs/COMMISSION-*` method/results, [Project Map](PROJECT_MAP.md), [research reporting rules](DOCS_GUIDE.md) |

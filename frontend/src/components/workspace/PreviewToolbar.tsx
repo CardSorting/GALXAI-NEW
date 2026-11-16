@@ -58,7 +58,11 @@ export function PreviewToolbar({
 }: PreviewToolbarProps) {
   return (
     <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3 bg-background-lighter/80">
-      <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5">
+      <div
+        role="tablist"
+        aria-label="Workbench tabs"
+        className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5"
+      >
         {(
           [
             { id: "preview", label: "Preview", icon: Eye },
@@ -73,6 +77,8 @@ export function PreviewToolbar({
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => onSelectTab(tab.id)}
               className={cn(
                 "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
@@ -118,12 +124,13 @@ export function PreviewToolbar({
             ).map((vp) => {
               const Icon = vp.icon;
               return (
-                <button
-                  key={vp.id}
-                  type="button"
-                  title={vp.title}
-                  aria-label={`${vp.title} viewport`}
-                  onClick={() => onSelectViewport(vp.id)}
+                  <button
+                    key={vp.id}
+                    type="button"
+                    title={vp.title}
+                    aria-label={`${vp.title} viewport`}
+                    aria-pressed={viewport === vp.id}
+                    onClick={() => onSelectViewport(vp.id)}
                   className={cn(
                     "rounded-md p-1 transition-colors cursor-pointer",
                     viewport === vp.id

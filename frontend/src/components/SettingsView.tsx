@@ -169,10 +169,44 @@ export function SettingsView({
                 onChange={(e) =>
                   onUpdateSettings({ ...settings, apiBaseUrl: e.target.value })
                 }
-                placeholder="http://127.0.0.1:3000"
+                placeholder="http://127.0.0.1:8080"
                 className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground"
               />
             </label>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-muted-foreground mr-1">
+                Presets:
+              </span>
+              {[
+                { label: "Vite Proxy (/v1)", url: "" },
+                { label: "Local Rust (:8080)", url: "http://127.0.0.1:8080" },
+                { label: "Local Worker (:8787)", url: "http://127.0.0.1:8787" },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      apiBaseUrl: preset.url,
+                      connectionMode:
+                        preset.url && settings.connectionMode === "simulation"
+                          ? "auto"
+                          : settings.connectionMode,
+                    })
+                  }
+                  className={cn(
+                    "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                    settings.apiBaseUrl === preset.url
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border bg-background text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block space-y-1 text-xs">

@@ -1,11 +1,12 @@
 # [LAYER: INFRASTRUCTURE]
-FROM rust:1.83-bookworm AS builder
+FROM rust:1.88-bookworm AS builder
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY tests ./tests
 COPY HEAV3NS-MICRO ./HEAV3NS-MICRO
+COPY HEAV3NS-PRESS ./HEAV3NS-PRESS
 
 RUN cargo build --release --bin galxai
 
