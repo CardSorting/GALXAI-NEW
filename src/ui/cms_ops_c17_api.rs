@@ -80,7 +80,7 @@ pub fn cms_ops_c17_router() -> Router<HeavensFabric> {
         )
 }
 
-fn guest_cart_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn guest_cart_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get("x-cart-token")
         .and_then(|v| v.to_str().ok())

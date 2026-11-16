@@ -282,17 +282,28 @@ export class GalxaiClient {
       result_url?: string;
     } | null = null;
     try {
-      liveSubmitted = await this.tryLive<{
-        run_id: string;
-        events_url?: string;
-        result_url?: string;
-      }>("/v1/runs", {
-        method: "POST",
-        body: JSON.stringify({
-          ...req,
-          required_capabilities: toWireCapabilities(req.required_capabilities),
-        }),
-      });
+      // In auto mode, skip /v1/runs when backend reports 0 registered shards so prompt
+      // prototyping doesn't emit spurious 422 unsupported_capability console errors.
+      let skipUnprovisionedLiveRun = false;
+      if (this.settings.connectionMode === "auto") {
+        const shards = await this.tryLive<ShardRecord[]>("/v1/shards");
+        if (Array.isArray(shards) && shards.length === 0) {
+          skipUnprovisionedLiveRun = true;
+        }
+      }
+      liveSubmitted = skipUnprovisionedLiveRun
+        ? null
+        : await this.tryLive<{
+            run_id: string;
+            events_url?: string;
+            result_url?: string;
+          }>("/v1/runs", {
+            method: "POST",
+            body: JSON.stringify({
+              ...req,
+              required_capabilities: toWireCapabilities(req.required_capabilities),
+            }),
+          });
 
       if (liveSubmitted) {
         session.run_id = liveSubmitted.run_id;

@@ -25,7 +25,7 @@ const MAX_SESSIONS_PER_USER: usize = 16;
 const MAX_SITE_SESSIONS: usize = 1_024;
 
 impl CmsOpsStore {
-    fn issue_session(state: &mut OpsSiteState, user: &PortalUser) -> AuthSessionView {
+    pub(crate) fn issue_session(state: &mut OpsSiteState, user: &PortalUser) -> AuthSessionView {
         let now = Utc::now();
         let prefix = if user.role.is_staff() {
             "cadm_"
@@ -54,15 +54,39 @@ impl CmsOpsStore {
                 }
             }
         }
-        // Under site-wide session saturation, evict oldest customer sessions before staff sessions.
-        while state.sessions.len() >= MAX_SITE_SESSIONS {
-            if let Some(victim) = state
-                .sessions
-                .iter()
-                .position(|s| s.account_kind == AccountKind::Customer)
-                .or(Some(0))
-            {
-                state.sessions.remove(victim);
+        // Reserve 128 staff slots inside MAX_SITE_SESSIONS so public customer floods cannot evict staff admins.
+        const RESERVED_STAFF_SLOTS: usize = 128;
+        if user.account_kind == AccountKind::Customer {
+            let customer_cap = MAX_SITE_SESSIONS.saturating_sub(RESERVED_STAFF_SLOTS);
+            loop {
+                let customer_count = state
+                    .sessions
+                    .iter()
+                    .filter(|s| s.account_kind == AccountKind::Customer)
+                    .count();
+                if customer_count < customer_cap {
+                    break;
+                }
+                if let Some(victim) = state
+                    .sessions
+                    .iter()
+                    .position(|s| s.account_kind == AccountKind::Customer)
+                {
+                    state.sessions.remove(victim);
+                } else {
+                    break;
+                }
+            }
+        } else {
+            while state.sessions.len() >= MAX_SITE_SESSIONS {
+                if let Some(victim) = state
+                    .sessions
+                    .iter()
+                    .position(|s| s.account_kind == AccountKind::Customer)
+                    .or(Some(0))
+                {
+                    state.sessions.remove(victim);
+                }
             }
         }
         state.sessions.push(PortalSession {
@@ -87,21 +111,27 @@ impl CmsOpsStore {
         }
     }
 
-    fn record_login_failure(state: &mut OpsSiteState, email: &str) {
+    pub(crate) fn record_login_failure(state: &mut OpsSiteState, email: &str) {
         let now = Utc::now();
+        // Prune expired lockouts so legitimate active locks are preserved.
         state
             .login_failures
-            .retain(|_, v| v.locked_until.is_none_or(|t| t > now) || v.count > 0);
+            .retain(|_, v| v.locked_until.is_none_or(|t| t > now));
         if state.login_failures.len() >= MAX_LOGIN_FAILURE_ENTRIES
             && !state.login_failures.contains_key(email)
         {
+            // Never evict an active locked entry when an unlocked low-count entry exists.
             if let Some(evict_key) = state
                 .login_failures
                 .iter()
-                .min_by_key(|(_, v)| (v.locked_until.is_some(), v.count))
+                .filter(|(_, v)| v.locked_until.is_none())
+                .min_by_key(|(_, v)| v.count)
                 .map(|(k, _)| k.clone())
             {
                 state.login_failures.remove(&evict_key);
+            } else {
+                // Table is saturated exclusively with active locked accounts; do not evict locks.
+                return;
             }
         }
         let entry = state.login_failures.entry(email.to_string()).or_default();
@@ -130,6 +160,11 @@ impl CmsOpsStore {
         let _dist = self.lock_distributed_peers(slug)?;
         let mut state = self.load_for_write(slug, app_id);
         let email = normalize_email(&req.email)?;
+        if !is_tenant_owner && actor_token.is_none() && email.ends_with("@galxai.local") {
+            return Err(FabricError::Forbidden(
+                "public registration cannot use reserved system domain '@galxai.local'".to_string(),
+            ));
+        }
         let display_name = validate_display_name(&req.display_name)?;
         if state.users.iter().any(|u| u.email == email) {
             return Err(FabricError::Conflict(format!(
@@ -289,7 +324,7 @@ impl CmsOpsStore {
 
         let Some(idx) = state.users.iter().position(|u| u.email == email) else {
             constant_time_dummy_verify(&req.password);
-            Self::record_login_failure(&mut state, &email);
+            // Unknown-email sprays do not consume tracked user lockout slots.
             Self::push_audit(
                 &mut state,
                 None,
@@ -302,6 +337,11 @@ impl CmsOpsStore {
             let _ = self.save_state(slug, state);
             return Err(FabricError::Unauthorized);
         };
+
+        if state.users[idx].status != UserStatus::Active {
+            constant_time_dummy_verify(&req.password);
+            return Err(FabricError::Forbidden("account is suspended".to_string()));
+        }
 
         let uid = state.users[idx].user_id.clone();
         let stored_hash = state.password_hashes.get(&uid).cloned().unwrap_or_default();
@@ -319,10 +359,6 @@ impl CmsOpsStore {
             );
             let _ = self.save_state(slug, state);
             return Err(FabricError::Unauthorized);
-        }
-
-        if state.users[idx].status != UserStatus::Active {
-            return Err(FabricError::Forbidden("account is suspended".to_string()));
         }
 
         if req.required_portal.as_deref() == Some("admin") && !state.users[idx].role.is_staff() {
@@ -388,20 +424,32 @@ impl CmsOpsStore {
         let clean_name =
             validate_display_name(display_name).unwrap_or_else(|_| "Site Owner".to_string());
         let now = Utc::now();
-        let idx = if let Some(i) = state.users.iter().position(|u| u.email == owner_email) {
+        let idx = if let Some(i) = state.users.iter().position(|u| {
+            u.email == owner_email
+                && u.account_kind == AccountKind::Staff
+                && u.role == CmsRole::SiteOwner
+                && u.user_id.starts_with("usr_owner_")
+        }) {
             state.users[i].last_login_at = Some(now);
             state.users[i].status = UserStatus::Active;
-            state.users[i].role = CmsRole::SiteOwner;
-            state.users[i].account_kind = AccountKind::Staff;
             i
         } else {
+            let unique_email = if state.users.iter().any(|u| u.email == owner_email) {
+                format!(
+                    "owner+sso_{}_{}@galxai.local",
+                    clean_tid,
+                    &Uuid::new_v4().simple().to_string()[..8]
+                )
+            } else {
+                owner_email
+            };
             let pwd = random_session_token("sso_");
             let password_hash = hash_password_salted(&pwd).unwrap_or_default();
             let uid = format!("usr_owner_{}", Uuid::new_v4().simple());
             state.password_hashes.insert(uid.clone(), password_hash);
             state.users.push(PortalUser {
                 user_id: uid,
-                email: owner_email,
+                email: unique_email,
                 display_name: clean_name,
                 account_kind: AccountKind::Staff,
                 role: CmsRole::SiteOwner,

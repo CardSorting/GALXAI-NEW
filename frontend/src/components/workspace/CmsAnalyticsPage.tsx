@@ -1,11 +1,11 @@
 // [LAYER: UI]
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, BarChart3, ExternalLink, MousePointerClick, RefreshCw, Users } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { BarChart3, ExternalLink, MousePointerClick, RefreshCw, Users } from "lucide-react";
+import { useParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
+import { WorkspaceSubHeader } from "@/components/workspace/WorkspaceSubHeader";
 import { GalxaiClient } from "@/lib/galxai-client";
 import { extractMicroPagesFromFiles } from "@/lib/micro-cms-sync";
-import { sectionToPath, APP_ROUTES } from "@/lib/routes";
 import type { AppSettings, BuilderApp, CmsSiteAnalytics } from "@/types/galxai";
 
 interface CmsAnalyticsPageProps {
@@ -68,76 +68,50 @@ export function CmsAnalyticsPage({ apps, settings }: CmsAnalyticsPageProps) {
   );
 
   return (
-    <div className="h-full overflow-y-auto">
-    <div className="mx-auto max-w-5xl px-6 py-8 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-3 text-xs font-medium text-muted-foreground">
-            <Link
-              to={sectionToPath("workspace", appId)}
-              className="inline-flex items-center gap-1.5 hover:text-foreground"
+    <div className="flex h-full flex-col overflow-hidden">
+      <WorkspaceSubHeader
+        appId={appId}
+        apps={apps}
+        currentMode="analytics"
+        subtitle="Zero-maintenance visitor telemetry, Link-in-Bio views & QR/NFC channel clicks."
+        actions={
+          <>
+            {slug && (
+              <>
+                <a
+                  href={`/v1/cms/sites/${encodeURIComponent(slug)}/bio`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-primary px-2.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
+                >
+                  <span>Link in Bio</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                <a
+                  href={`/v1/cms/sites/${encodeURIComponent(slug)}/admin`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/60"
+                >
+                  <span>SSR Admin</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void loadAnalytics()}
+              disabled={loading}
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Studio</span>
-            </Link>
-            <span className="text-border">/</span>
-            <Link
-              to={`${APP_ROUTES.admin}/${encodeURIComponent(appId)}`}
-              className="hover:text-foreground"
-            >
-              Admin &amp; Commerce
-            </Link>
-            <span className="text-border">/</span>
-            <Link
-              to={`${APP_ROUTES.inbox}/${encodeURIComponent(appId)}`}
-              className="hover:text-foreground"
-            >
-              Live Inbox
-            </Link>
-          </div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            {app?.name ?? appId} · Visitor Analytics
-          </h1>
-          <p className="text-xs text-muted-foreground">
-            Zero-maintenance visitor counts, Link-in-Bio views, and outbound account clicks.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {slug && (
-            <>
-              <a
-                href={`/v1/cms/sites/${encodeURIComponent(slug)}/bio`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
-              >
-                <span>Open Link in Bio</span>
-                <ExternalLink className="h-3 w-3" />
-              </a>
-              <a
-                href={`/v1/cms/sites/${encodeURIComponent(slug)}/admin`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:border-primary/40"
-              >
-                <span>SSR Admin View</span>
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            </>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void loadAnalytics()}
-            disabled={loading}
-            className="gap-1.5"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>Refresh</span>
-          </Button>
-        </div>
-      </div>
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </Button>
+          </>
+        }
+      />
+      <div className="flex-1 overflow-y-auto">
+      <div className="mx-auto max-w-5xl px-4 sm:px-6 py-6 space-y-6">
 
       {error && (
         <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-500">
@@ -249,6 +223,7 @@ export function CmsAnalyticsPage({ apps, settings }: CmsAnalyticsPageProps) {
             </div>
           )}
         </section>
+      </div>
       </div>
     </div>
     </div>

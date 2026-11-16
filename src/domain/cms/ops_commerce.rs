@@ -1,11 +1,18 @@
 // [LAYER: DOMAIN]
 //! Relationships, Commerce, Catalog, Order Lifecycle, Inventory, and Fulfillment models (0% I/O).
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::cms::ops_commerce_ext::{
-    CmsProductVariant, CmsShipmentEvent, FulfillmentStatus, ProductLifecycleStatus, ShipmentStatus,
+    CmsShipmentEvent, FulfillmentStatus, ProductLifecycleStatus, ShipmentStatus,
+};
+use crate::domain::cms::product_contracts::PriceBookEntry;
+use crate::domain::cms::product_domain::{
+    CmsProductVariant, ProductConfigSchema, ProductContent, ProductPublicationVersion,
+    PublishState, ResolvedConfiguration,
 };
 use crate::domain::FabricError;
 
@@ -60,6 +67,73 @@ pub struct CmsProduct {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier_id: Option<String>,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default = "default_one_u32")]
+    pub version: u32,
+    #[serde(default = "default_one_u32")]
+    pub draft_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_version: Option<u32>,
+    #[serde(default)]
+    pub publish_state: PublishState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_publish_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_content: Option<ProductContent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_snapshot: Option<ProductPublicationVersion>,
+    #[serde(default)]
+    pub publication_history: Vec<ProductPublicationVersion>,
+    #[serde(default)]
+    pub storefront_visibility: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub price_books: Vec<PriceBookEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_schema: Option<ProductConfigSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_into_product_id: Option<String>,
+    #[serde(default)]
+    pub field_owners: BTreeMap<String, String>,
+}
+
+fn default_one_u32() -> u32 {
+    1
+}
+
+impl Default for CmsProduct {
+    fn default() -> Self {
+        Self {
+            product_id: String::new(),
+            sku: String::new(),
+            title: String::new(),
+            category: "General".to_string(),
+            price_cents: 0,
+            currency: "USD".to_string(),
+            active: true,
+            status: ProductLifecycleStatus::Active,
+            variants: Vec::new(),
+            supplier_id: None,
+            created_at: Utc::now(),
+            slug: String::new(),
+            version: 1,
+            draft_version: 1,
+            published_version: Some(1),
+            publish_state: PublishState::Published,
+            scheduled_publish_at: None,
+            published_at: None,
+            draft_content: None,
+            published_snapshot: None,
+            publication_history: Vec::new(),
+            storefront_visibility: BTreeMap::new(),
+            price_books: Vec::new(),
+            config_schema: None,
+            retired_into_product_id: None,
+            field_owners: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,9 +262,13 @@ pub enum PaymentStatus {
 pub struct OrderLineInput {
     pub product_id: String,
     pub quantity: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
+    #[serde(default)]
+    pub selections: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OrderLineItem {
     pub product_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,6 +278,12 @@ pub struct OrderLineItem {
     pub quantity: i64,
     pub unit_price_cents: i64,
     pub line_total_cents: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_snapshot: Option<ResolvedConfiguration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,6 +418,7 @@ mod tests {
             quantity: 2,
             unit_price_cents: 2500,
             line_total_cents: 5000,
+            ..Default::default()
         }];
         let (sub, disc, tax, total) = compute_order_totals(&lines, 500, 1000).unwrap();
         assert_eq!(sub, 5000);

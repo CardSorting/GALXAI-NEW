@@ -1,6 +1,8 @@
 // [LAYER: UI]
 import { useState } from "react";
 import { Shield, UserPlus, Users } from "lucide-react";
+import { ConfirmButton } from "@/components/ui/FormControls";
+import { useToast } from "@/components/ui/Toast";
 import {
   CUSTOMER_ROLE_OPTIONS,
   STAFF_ROLE_OPTIONS,
@@ -31,6 +33,7 @@ export function CmsAdminRbacView({
   onUpdateRole,
   onRevokeSessions,
 }: CmsAdminRbacViewProps) {
+  const { toast } = useToast();
   const canAssign = permissions.includes("roles:assign");
   const canWriteUsers = permissions.includes("users:write");
   const [kindFilter, setKindFilter] = useState<"all" | "staff" | "customer">("all");
@@ -158,36 +161,56 @@ export function CmsAdminRbacView({
                     <td className="py-2 pr-3">{u.status}</td>
                     <td className="py-2 flex flex-wrap gap-1.5">
                       {canAssign && u.user_id !== currentUserId && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void onUpdateRole(
-                              u.user_id,
-                              u.role,
-                              u.status === "active" ? "suspended" : "active",
-                            )
-                          }
-                          className="rounded-md border border-border px-2 py-1 text-[10px] hover:bg-muted cursor-pointer"
-                        >
-                          {u.status === "active" ? "Suspend" : "Activate"}
-                        </button>
+                        u.status === "active" ? (
+                          <ConfirmButton
+                            label="Suspend"
+                            confirmLabel="Confirm Suspend?"
+                            tone="danger"
+                            onConfirm={async () => {
+                              try {
+                                await onUpdateRole(u.user_id, u.role, "suspended");
+                                toast({ title: `Suspended ${u.email}`, tone: "info" });
+                              } catch (e) {
+                                const msg = e instanceof Error ? e.message : String(e);
+                                setErr(msg);
+                                toast({ title: "Role update blocked", description: msg, tone: "error" });
+                              }
+                            }}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onUpdateRole(u.user_id, u.role, "active")
+                                .then(() => toast({ title: `Reactivated ${u.email}`, tone: "success" }))
+                                .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+                            }
+                            className="rounded-md border border-border px-2 py-1 text-[10px] hover:bg-muted cursor-pointer"
+                          >
+                            Activate
+                          </button>
+                        )
                       )}
                       {canWriteUsers && (
-                        <button
-                          type="button"
-                          onClick={() => {
+                        <ConfirmButton
+                          label="Revoke Sessions"
+                          confirmLabel="Confirm Revoke?"
+                          tone="warning"
+                          onConfirm={async () => {
                             setErr(null);
                             setNotice(null);
-                            void onRevokeSessions(u.user_id)
-                              .then((res) =>
-                                setNotice(`Revoked ${res.revoked_count} active session(s) for ${u.email}.`),
-                              )
-                              .catch((e) => setErr(e instanceof Error ? e.message : String(e)));
+                            try {
+                              const res = await onRevokeSessions(u.user_id);
+                              const msg = `Revoked ${res.revoked_count} active session(s) for ${u.email}.`;
+                              setNotice(msg);
+                              toast({ title: msg, tone: "success" });
+                            } catch (e) {
+                              const msg = e instanceof Error ? e.message : String(e);
+                              setErr(msg);
+                              toast({ title: "Session revoke failed", description: msg, tone: "error" });
+                            }
                           }}
-                          className="rounded-md border border-border px-2 py-1 text-[10px] hover:bg-muted cursor-pointer"
-                        >
-                          Revoke Sessions
-                        </button>
+                        />
                       )}
                     </td>
                   </tr>

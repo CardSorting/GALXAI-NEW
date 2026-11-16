@@ -309,6 +309,7 @@ fn test_cms_ops_shared_disk_multi_replica_coherence_and_cross_process_lock() {
                 items: vec![OrderLineInput {
                     product_id: pid,
                     quantity: 1,
+                    ..Default::default()
                 }],
                 discount_cents: None,
                 tax_bps: Some(0),
@@ -328,6 +329,7 @@ fn test_cms_ops_shared_disk_multi_replica_coherence_and_cross_process_lock() {
                 items: vec![OrderLineInput {
                     product_id: pid_b,
                     quantity: 1,
+                    ..Default::default()
                 }],
                 discount_cents: None,
                 tax_bps: Some(0),
@@ -444,6 +446,7 @@ async fn test_cms_ops_redis_distributed_coherence_and_legacy_argon2_upgrade() {
                 items: vec![OrderLineInput {
                     product_id: prod.product_id,
                     quantity: 2,
+                    ..Default::default()
                 }],
                 discount_cents: Some(0),
                 tax_bps: Some(0),

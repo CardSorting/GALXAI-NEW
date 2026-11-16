@@ -50,11 +50,15 @@ struct PersistedLedgerSnapshot<'a> {
     runs: &'a HashMap<String, ExecutionRun>,
     outbox: &'a Vec<OutboxDispatchEntry>,
     attributions: &'a Vec<AttributionRecord>,
+    tier_assignments: &'a HashMap<String, AccountTierQuota>,
+    tenant_daily_usage: &'a HashMap<(String, String), (u64, u64)>,
+    shard_quotas: &'a HashMap<(String, String), ShardQuotaState>,
 }
 
 #[derive(Debug, Deserialize)]
 struct LoadedLedgerSnapshot {
     tenant_tokens: HashMap<String, String>,
+    #[serde(default)]
     shards: HashMap<String, Shard>,
     #[serde(default)]
     shard_credentials: HashMap<String, PersistedCredential>,
@@ -62,6 +66,12 @@ struct LoadedLedgerSnapshot {
     runs: HashMap<String, ExecutionRun>,
     outbox: Vec<OutboxDispatchEntry>,
     attributions: Vec<AttributionRecord>,
+    #[serde(default)]
+    tier_assignments: HashMap<String, AccountTierQuota>,
+    #[serde(default)]
+    tenant_daily_usage: HashMap<(String, String), (u64, u64)>,
+    #[serde(default)]
+    shard_quotas: HashMap<(String, String), ShardQuotaState>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -188,9 +198,9 @@ impl D1Ledger {
                 idempotency_index: HashMap::new(),
                 outbox: snap.outbox,
                 attributions: snap.attributions,
-                tier_assignments: HashMap::new(),
-                tenant_daily_usage: HashMap::new(),
-                shard_quotas: HashMap::new(),
+                tier_assignments: snap.tier_assignments,
+                tenant_daily_usage: snap.tenant_daily_usage,
+                shard_quotas: snap.shard_quotas,
             }
         } else {
             LedgerState::default()
@@ -454,6 +464,9 @@ impl D1Ledger {
             runs: &state.runs,
             outbox: &state.outbox,
             attributions: &state.attributions,
+            tier_assignments: &state.tier_assignments,
+            tenant_daily_usage: &state.tenant_daily_usage,
+            shard_quotas: &state.shard_quotas,
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&snap) else {
             return;
@@ -462,7 +475,10 @@ impl D1Ledger {
             path.with_file_name(format!("d1_ledger.json.tmp.{}", Uuid::new_v4().simple()));
         if fs::write(&tmp_path, bytes).is_ok() && fs::rename(&tmp_path, path).is_ok() {
             if let Some(ref wal_path) = self.wal_path {
-                let _ = fs::write(wal_path, b"");
+                if let Err(err) = fs::write(wal_path, b"") {
+                    eprintln!("WARN: D1 WAL truncation failed during compaction: {err}");
+                    return;
+                }
             }
             self.wal_count.store(0, Ordering::Relaxed);
         } else {
@@ -478,6 +494,7 @@ impl D1Ledger {
         let mut to_requeue = Vec::new();
         let mut dirty = false;
 
+        let mut stale_leases: Vec<String> = Vec::new();
         let run_ids: Vec<String> = guard.runs.keys().cloned().collect();
         for run_id in run_ids {
             if let Some(run) = guard.runs.get_mut(&run_id) {
@@ -487,6 +504,9 @@ impl D1Ledger {
                         "worker restarted while run was in-flight (awaiting reconciliation)"
                             .to_string(),
                     );
+                    if let Some(ref lid) = run.lease_id {
+                        stale_leases.push(lid.clone());
+                    }
                     dirty = true;
                 } else if run.attempt_id.is_none()
                     && matches!(run.status, RunStatus::Reserved | RunStatus::Dispatched)
@@ -494,6 +514,20 @@ impl D1Ledger {
                     run.status = RunStatus::Dispatched;
                     to_requeue.push((run.tenant_id.clone(), run.run_id.clone()));
                     dirty = true;
+                } else if run.status.is_terminal() || run.status == RunStatus::Unknown {
+                    if let Some(ref lid) = run.lease_id {
+                        stale_leases.push(lid.clone());
+                    }
+                }
+            }
+        }
+
+        if !stale_leases.is_empty() {
+            for shard in guard.shards.values_mut() {
+                for lid in &stale_leases {
+                    if shard.active_leases.remove(lid) {
+                        dirty = true;
+                    }
                 }
             }
         }
@@ -506,6 +540,11 @@ impl D1Ledger {
 
     pub fn register_tenant_token(&self, tenant_id: &str, token: &str) {
         let mut guard = self.state.write();
+        if let Some(existing_tid) = guard.tenant_tokens.get(token) {
+            if existing_tid != tenant_id {
+                return;
+            }
+        }
         guard
             .tenant_tokens
             .insert(token.to_string(), tenant_id.to_string());
@@ -666,6 +705,7 @@ impl D1Ledger {
             shard_id: None,
             lease_id: None,
             provider,
+            requested_provider: provider,
             model,
             required_capabilities,
             status: RunStatus::Created,

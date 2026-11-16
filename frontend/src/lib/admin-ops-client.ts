@@ -69,6 +69,9 @@ export interface CmsProductRecord {
   currency: string;
   active: boolean;
   supplier_id?: string;
+  slug?: string;
+  publish_state?: "draft" | "review" | "scheduled" | "published" | "unpublished" | "retired";
+  published_version?: number;
 }
 
 export interface InventoryLevelRecord {
@@ -211,13 +214,96 @@ export interface InventoryMovementRecord {
 export interface CmsPromotionRecord {
   promo_id: string;
   code: string;
-  kind: "percentage" | "fixed_cents" | "free_shipping";
+  kind: "percent_bps" | "fixed_cents";
   value: number;
-  min_subtotal_cents: number;
-  max_redemptions?: number;
-  redemptions: number;
+  min_order_cents: number;
+  max_discount_cents?: number;
+  usage_limit?: number;
+  used_count: number;
   active: boolean;
   expires_at?: string;
+}
+
+export interface ProductMediaRecord {
+  media_id: string;
+  url: string;
+  alt_text: string;
+  sort_order: number;
+  is_private?: boolean;
+}
+
+export interface ProductContentRecord {
+  title: string;
+  description_html: string;
+  seo_title: string;
+  seo_description: string;
+  media?: ProductMediaRecord[];
+}
+
+export interface ProductPublicationVersionRecord {
+  version: number;
+  slug: string;
+  price_cents: number;
+  currency: string;
+  content: ProductContentRecord;
+  published_at: string;
+  published_by_user_id: string;
+}
+
+export interface ProductDetailRecord extends CmsProductRecord {
+  version: number;
+  draft_version: number;
+  published_version?: number;
+  draft_content?: ProductContentRecord;
+  published_snapshot?: ProductPublicationVersionRecord;
+  publication_history?: ProductPublicationVersionRecord[];
+}
+
+export interface ResolvedOfferRecord {
+  offer_key: string;
+  product_id: string;
+  variant_sku: string;
+  storefront_id: string;
+  market: string;
+  currency: string;
+  unit_price_cents: number;
+  price_basis: string;
+  promo_discount_cents: number;
+  available_qty: number;
+  eligible: boolean;
+  ineligible_reason?: string;
+  product_version: number;
+}
+
+export interface ReconcileReportRecord {
+  missing_in_projection: string[];
+  stale_in_projection: string[];
+  unpublished_leaks: string[];
+  repaired_count: number;
+}
+
+export interface CatalogQualityReportRecord {
+  findings: {
+    finding_id: string;
+    product_id: string;
+    severity: string;
+    category: string;
+    message: string;
+  }[];
+  events_count: number;
+  projections: {
+    source_version: number;
+    dirty: boolean;
+    search_index: unknown[];
+  };
+}
+
+export interface UrlResolutionRecord {
+  status: string;
+  product_id?: string;
+  canonical_slug?: string;
+  canonical_url?: string;
+  http_status: number;
 }
 
 export interface OperationalExceptionRecord {
@@ -348,7 +434,13 @@ export function createPromotion(
   baseUrl: string,
   siteRef: string,
   token: string,
-  body: { code: string; kind: "percentage" | "fixed_cents" | "free_shipping"; value: number; min_subtotal_cents?: number; max_redemptions?: number },
+  body: {
+    code: string;
+    kind: "percent_bps" | "fixed_cents";
+    value: number;
+    min_order_cents?: number;
+    usage_limit?: number;
+  },
   tenantBearer?: string,
 ) {
   return portalFetch<CmsPromotionRecord>(baseUrl, siteRef, "/ops/promotions", {
@@ -407,4 +499,248 @@ export function resolveException(
       body: { resolution_note: resolutionNote },
     },
   );
+}
+
+export function publishProduct(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  productId: string,
+  tenantBearer?: string,
+) {
+  return portalFetch<CmsProductRecord>(
+    baseUrl,
+    siteRef,
+    `/ops/products/${encodeURIComponent(productId)}/publish`,
+    {
+      method: "POST",
+      portalToken: token,
+      tenantBearer,
+      body: {},
+    },
+  );
+}
+
+export function unpublishProduct(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  productId: string,
+  tenantBearer?: string,
+) {
+  return portalFetch<CmsProductRecord>(
+    baseUrl,
+    siteRef,
+    `/ops/products/${encodeURIComponent(productId)}/unpublish`,
+    {
+      method: "POST",
+      portalToken: token,
+      tenantBearer,
+      body: {},
+    },
+  );
+}
+
+export function rebuildProductProjections(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  tenantBearer?: string,
+) {
+  return portalFetch<{ source_version: number; search_index: unknown[] }>(
+    baseUrl,
+    siteRef,
+    "/ops/projections/rebuild",
+    {
+      method: "POST",
+      portalToken: token,
+      tenantBearer,
+      body: {},
+    },
+  );
+}
+
+export function reconcileProductProjections(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  tenantBearer?: string,
+) {
+  return portalFetch<ReconcileReportRecord>(
+    baseUrl,
+    siteRef,
+    "/ops/projections/reconcile",
+    {
+      method: "POST",
+      portalToken: token,
+      tenantBearer,
+      body: {},
+    },
+  );
+}
+
+export function getCatalogQuality(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  tenantBearer?: string,
+) {
+  return portalFetch<CatalogQualityReportRecord>(
+    baseUrl,
+    siteRef,
+    "/ops/products/quality",
+    {
+      method: "GET",
+      portalToken: token,
+      tenantBearer,
+    },
+  );
+}
+
+export function getAdminProductDetail(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  productId: string,
+  tenantBearer?: string,
+) {
+  return portalFetch<ProductDetailRecord>(
+    baseUrl,
+    siteRef,
+    `/ops/products/${encodeURIComponent(productId)}`,
+    {
+      method: "GET",
+      portalToken: token,
+      tenantBearer,
+    },
+  );
+}
+
+export function updateProductDraft(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  body: {
+    product_id: string;
+    expected_version: number;
+    price_cents?: number;
+    content?: Partial<ProductContentRecord> & { title: string };
+  },
+  tenantBearer?: string,
+) {
+  return portalFetch<ProductDetailRecord>(
+    baseUrl,
+    siteRef,
+    "/ops/products/draft",
+    {
+      method: "POST",
+      portalToken: token,
+      tenantBearer,
+      body,
+    },
+  );
+}
+
+export function changeProductSlug(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  productId: string,
+  body: { new_slug: string; expected_version: number; storefront_id?: string },
+  tenantBearer?: string,
+) {
+  return portalFetch<ProductDetailRecord>(
+    baseUrl,
+    siteRef,
+    `/ops/products/${encodeURIComponent(productId)}/slug`,
+    {
+      method: "POST",
+      portalToken: token,
+      tenantBearer,
+      body,
+    },
+  );
+}
+
+export function rollbackProduct(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  productId: string,
+  targetVersion: number,
+  tenantBearer?: string,
+) {
+  return portalFetch<ProductDetailRecord>(
+    baseUrl,
+    siteRef,
+    `/ops/products/${encodeURIComponent(productId)}/rollback`,
+    {
+      method: "POST",
+      portalToken: token,
+      tenantBearer,
+      body: { target_version: targetVersion },
+    },
+  );
+}
+
+export function retireProduct(
+  baseUrl: string,
+  siteRef: string,
+  token: string,
+  productId: string,
+  reason: string,
+  tenantBearer?: string,
+) {
+  return portalFetch<ProductDetailRecord>(
+    baseUrl,
+    siteRef,
+    `/ops/products/${encodeURIComponent(productId)}/retire`,
+    {
+      method: "POST",
+      portalToken: token,
+      tenantBearer,
+      body: { reason },
+    },
+  );
+}
+
+export function resolveProductOffer(
+  baseUrl: string,
+  siteRef: string,
+  body: {
+    product_id: string;
+    storefront_id?: string;
+    market?: string;
+    currency?: string;
+    quantity?: number;
+    promo_code?: string;
+  },
+  tenantBearer?: string,
+) {
+  return portalFetch<ResolvedOfferRecord>(
+    baseUrl,
+    siteRef,
+    "/ops/offers/resolve",
+    {
+      method: "POST",
+      tenantBearer,
+      body,
+    },
+  );
+}
+
+export async function resolveProductSlugUrl(
+  baseUrl: string,
+  siteRef: string,
+  targetSlug: string,
+  storefrontId = "default",
+): Promise<UrlResolutionRecord> {
+  const url = `${baseUrl}/v1/cms/sites/${encodeURIComponent(siteRef)}/product-url/resolve?slug=${encodeURIComponent(targetSlug)}&storefront_id=${encodeURIComponent(storefrontId)}`;
+  const res = await fetch(url, { redirect: "manual" });
+  const text = await res.text().catch(() => "");
+  try {
+    return JSON.parse(text) as UrlResolutionRecord;
+  } catch {
+    return { status: res.type === "opaqueredirect" ? "redirect" : `http_${res.status}`, http_status: res.status };
+  }
 }

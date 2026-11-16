@@ -1,19 +1,15 @@
 // [LAYER: UI]
 import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowDown,
-  ArrowUp,
   Copy,
   ExternalLink,
   Eye,
   FilePlus2,
-  GripVertical,
   LayoutTemplate,
   Lock,
   Palette,
   QrCode,
   RotateCcw,
-  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -21,6 +17,7 @@ import { BioQrModal, type BioQrTarget } from "@/components/workspace/BioQrModal"
 import { CmsDesignPanel } from "@/components/workspace/CmsDesignPanel";
 import { CmsPageNavControls } from "@/components/workspace/CmsPageNavControls";
 import { CmsPageTranslationBar } from "@/components/workspace/CmsPageTranslationBar";
+import { CmsPageTreeSidebar } from "@/components/workspace/CmsPageTreeSidebar";
 import { CmsSectionEditor } from "@/components/workspace/CmsSectionEditor";
 import { resolveSiteNavigation } from "@/lib/cms-nav";
 import { getCmsLocaleSpec, normalizeCmsLocale } from "@/lib/cms-i18n";
@@ -452,156 +449,23 @@ export function CmsStudioPane({
 
       {section === "pages" ? (
         <div className="flex flex-1 min-h-0 overflow-hidden flex-col sm:flex-row">
-          {/* Page Tree */}
-          <aside className="w-full sm:w-56 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-background-lighter/30 flex flex-col min-h-0 max-h-48 sm:max-h-none">
-            <div className="px-3 py-2 border-b border-border/60 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Site Pages
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleAddPage("blank")}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-foreground hover:border-primary/40 transition-colors cursor-pointer"
-                >
-                  <FilePlus2 className="h-3 w-3" />
-                  <span>Add</span>
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {(["bio", "contact", "pricing", "faq", "changelog", "about", "privacy", "cookies", "terms"] as const).map((bp) => (
-                  <button
-                    key={bp}
-                    type="button"
-                    onClick={() => handleAddPage(bp)}
-                    className="rounded-md border border-border/80 bg-background px-1.5 py-0.5 text-[10px] font-medium capitalize text-muted-foreground hover:text-foreground hover:border-primary/40 cursor-pointer"
-                  >
-                    + {bp}
-                  </button>
-                ))}
-              </div>
-              {missingStandardPages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleAddMissingStandardPages}
-                  className="w-full rounded-md border border-primary/30 bg-primary/8 px-2 py-1 text-[10px] font-medium text-primary hover:bg-primary/14 transition-colors cursor-pointer text-left"
-                >
-                  + Add missing standard ({missingStandardPages.join(", ")})
-                </button>
-              )}
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  value={pageQuery}
-                  onChange={(e) => setPageQuery(e.target.value)}
-                  placeholder="Filter pages..."
-                  aria-label="Filter site pages"
-                  className="w-full rounded-md border border-border bg-background pl-6 pr-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-ring"
-                />
-              </div>
-            </div>
-            <div className="flex-1 overflow-y-auto p-2 space-y-1">
-              {filteredPages.length === 0 ? (
-                <div className="px-2 py-4 text-center text-[11px] text-muted-foreground space-y-1">
-                  <p>No pages match "{pageQuery}".</p>
-                  <button
-                    type="button"
-                    onClick={() => setPageQuery("")}
-                    className="text-primary underline underline-offset-2 cursor-pointer"
-                  >
-                    Clear filter
-                  </button>
-                </div>
-              ) : (
-                filteredPages.map((p) => {
-                  const idx = pages.indexOf(p);
-                  const selected = idx === activePageIdx;
-                  return (
-                    <div
-                      key={`${p.slug}-${idx}`}
-                    draggable={pages.length > 1}
-                    onDragStart={(e) => {
-                      setDraggedPageIdx(idx);
-                      e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", p.slug);
-                    }}
-                    onDragOver={(e) => {
-                      if (draggedPageIdx === null) return;
-                      e.preventDefault();
-                      setDragOverPageIdx(idx);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (draggedPageIdx !== null) {
-                        handleReorderPage(draggedPageIdx, idx);
-                      }
-                      setDraggedPageIdx(null);
-                      setDragOverPageIdx(null);
-                    }}
-                    onDragEnd={() => {
-                      setDraggedPageIdx(null);
-                      setDragOverPageIdx(null);
-                    }}
-                    className={cn(
-                      "group flex items-center justify-between gap-1 rounded-lg border px-2 py-2 text-left transition-colors",
-                      selected
-                        ? "border-primary/40 bg-primary/8 text-foreground"
-                        : "border-transparent hover:bg-muted/50 text-muted-foreground",
-                      dragOverPageIdx === idx &&
-                        draggedPageIdx !== idx &&
-                        "ring-2 ring-primary/50 border-primary/60",
-                    )}
-                  >
-                    {pages.length > 1 && (
-                      <GripVertical
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground/50 group-hover:text-muted-foreground"
-                      />
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setSelectedSlug(p.slug)}
-                      className="min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-xs font-medium text-foreground">
-                          {p.title}
-                        </span>
-                        {p.translations && Object.keys(p.translations).length > 0 && (
-                          <span className="rounded bg-primary/10 px-1 py-0.5 font-mono text-[9px] font-semibold text-primary shrink-0">
-                            {Object.keys(p.translations).length}L
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate font-mono text-[10px] text-muted-foreground">
-                        /{p.slug}
-                      </div>
-                    </button>
-                    <div className="flex items-center gap-0.5 opacity-70 group-hover:opacity-100">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => handleMovePage(idx, -1)}
-                        aria-label={`Move ${p.title} up`}
-                        className="p-0.5 hover:text-foreground disabled:opacity-25 cursor-pointer"
-                      >
-                        <ArrowUp className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === pages.length - 1}
-                        onClick={() => handleMovePage(idx, 1)}
-                        aria-label={`Move ${p.title} down`}
-                        className="p-0.5 hover:text-foreground disabled:opacity-25 cursor-pointer"
-                      >
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              }))}
-            </div>
-          </aside>
+          <CmsPageTreeSidebar
+            pages={pages}
+            filteredPages={filteredPages}
+            activePageIdx={activePageIdx}
+            pageQuery={pageQuery}
+            missingStandardPages={missingStandardPages}
+            draggedPageIdx={draggedPageIdx}
+            dragOverPageIdx={dragOverPageIdx}
+            onSelectSlug={setSelectedSlug}
+            onPageQueryChange={setPageQuery}
+            onAddPage={handleAddPage}
+            onAddMissingStandardPages={handleAddMissingStandardPages}
+            onMovePage={handleMovePage}
+            onReorderPage={handleReorderPage}
+            onSetDraggedPageIdx={setDraggedPageIdx}
+            onSetDragOverPageIdx={setDragOverPageIdx}
+          />
 
           {/* Active Page Inspector */}
           {activePage && (

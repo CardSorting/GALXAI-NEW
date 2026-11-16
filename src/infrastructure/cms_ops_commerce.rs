@@ -102,22 +102,19 @@ impl CmsOpsStore {
         token: &str,
         req: CreateOrderRequest,
     ) -> Result<CmsOrder, FabricError> {
+        Self::create_order_on_state_with_context(state, token, req, "default", "US")
+    }
+
+    pub(crate) fn create_order_on_state_with_context(
+        state: &mut OpsSiteState,
+        token: &str,
+        req: CreateOrderRequest,
+        storefront_id: &str,
+        market: &str,
+    ) -> Result<CmsOrder, FabricError> {
         let now = Utc::now();
         Self::sweep_expired_reservations_inner(state, now);
 
-        if let Some(ref idem) = req.idempotency_key {
-            let clean_idem = idem.trim();
-            if !clean_idem.is_empty() {
-                if let Some(existing) = state
-                    .orders
-                    .iter()
-                    .find(|o| o.idempotency_key.as_deref() == Some(clean_idem))
-                    .cloned()
-                {
-                    return Ok(existing);
-                }
-            }
-        }
         let actor = Self::resolve_session_user(state, token)?;
 
         let customer_id = if actor.account_kind == AccountKind::Customer {
@@ -153,6 +150,23 @@ impl CmsOpsStore {
             cid
         };
 
+        if let Some(ref idem) = req.idempotency_key {
+            let clean_idem = idem.trim();
+            if !clean_idem.is_empty() {
+                if let Some(existing) = state
+                    .orders
+                    .iter()
+                    .find(|o| {
+                        o.idempotency_key.as_deref() == Some(clean_idem)
+                            && o.customer_id == customer_id
+                    })
+                    .cloned()
+                {
+                    return Ok(existing);
+                }
+            }
+        }
+
         let wh_id = req.warehouse_id.unwrap_or_else(|| "wh_primary".to_string());
         if req.items.is_empty() {
             return Err(FabricError::BadRequest(
@@ -161,29 +175,103 @@ impl CmsOpsStore {
         }
 
         // Coalesce duplicate SKUs in a single order to prevent multi-line overselling.
-        let mut coalesced: BTreeMap<String, i64> = BTreeMap::new();
+        let mut coalesced: BTreeMap<(String, Option<String>), (i64, BTreeMap<String, String>)> =
+            BTreeMap::new();
         for item in &req.items {
             if item.quantity <= 0 {
                 return Err(FabricError::BadRequest("quantity must be > 0".to_string()));
             }
-            let entry = coalesced.entry(item.product_id.clone()).or_insert(0);
-            *entry = entry
+            let key = (item.product_id.clone(), item.variant_id.clone());
+            let entry = coalesced
+                .entry(key)
+                .or_insert_with(|| (0, item.selections.clone()));
+            entry.0 = entry
+                .0
                 .checked_add(item.quantity)
                 .ok_or_else(|| FabricError::BadRequest("order quantity overflows".to_string()))?;
         }
 
         let mut lines = Vec::with_capacity(coalesced.len());
-        for (product_id, quantity) in &coalesced {
+        for ((product_id, variant_id), (quantity, selections)) in &coalesced {
             let prod = state
                 .products
                 .iter()
-                .find(|p| {
-                    p.product_id == *product_id
-                        && p.active
-                        && p.status == crate::domain::types::ProductLifecycleStatus::Active
-                })
+                .find(|p| p.product_id == *product_id && p.active)
                 .ok_or_else(|| FabricError::NotFound(format!("product '{product_id}' not found")))?
                 .clone();
+            if actor.account_kind == AccountKind::Customer {
+                Self::product_storefront_eligible(&prod, storefront_id, market, now)
+                    .map_err(FabricError::Conflict)?;
+            }
+            let customer_segment = state
+                .customers
+                .iter()
+                .find(|c| c.customer_id == customer_id)
+                .map(|c| c.segment.as_str());
+            let pub_title = prod
+                .published_snapshot
+                .as_ref()
+                .map(|s| s.content.title.as_str())
+                .unwrap_or(&prod.title);
+            let (mut base_unit_price, line_sku, line_title, chosen_var_id, var_ver) =
+                if let Some(vid) = variant_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let var = prod
+                        .variants
+                        .iter()
+                        .find(|v| v.variant_id == vid && !v.retired)
+                        .ok_or_else(|| {
+                            FabricError::Conflict(format!("variant '{vid}' unavailable or retired"))
+                        })?;
+                    (
+                        var.price_cents,
+                        var.sku.clone(),
+                        format!("{pub_title} ({})", var.label),
+                        Some(var.variant_id.clone()),
+                        var.version,
+                    )
+                } else {
+                    let pub_price = prod
+                        .published_snapshot
+                        .as_ref()
+                        .map(|s| s.price_cents)
+                        .unwrap_or(prod.price_cents);
+                    (
+                        pub_price,
+                        prod.sku.clone(),
+                        pub_title.to_string(),
+                        None,
+                        prod.version,
+                    )
+                };
+            let mut matching_books: Vec<_> = prod
+                .price_books
+                .iter()
+                .filter(|pb| {
+                    (pb.storefront_id == storefront_id || pb.storefront_id == "*")
+                        && (pb.market.eq_ignore_ascii_case(market) || pb.market == "*")
+                        && (pb.segment.is_none() || pb.segment.as_deref() == customer_segment)
+                })
+                .collect();
+            matching_books.sort_by_key(|pb| {
+                (
+                    std::cmp::Reverse(pb.priority),
+                    std::cmp::Reverse(pb.storefront_id != "*"),
+                    std::cmp::Reverse(pb.market != "*"),
+                )
+            });
+            if let Some(best) = matching_books.first() {
+                base_unit_price = best.unit_price_cents;
+            }
+            let (unit_price, cfg_snap) = if let Some(ref schema) = prod.config_schema {
+                let resolved = crate::domain::types::validate_product_configuration(
+                    schema,
+                    selections,
+                    base_unit_price,
+                )?;
+                (resolved.effective_price_cents, Some(resolved))
+            } else {
+                (base_unit_price, None)
+            };
             let lvl = state
                 .inventory
                 .iter()
@@ -192,23 +280,35 @@ impl CmsOpsStore {
             if lvl.available() < *quantity {
                 return Err(FabricError::Conflict(format!(
                     "insufficient stock for {} (available {}, requested {})",
-                    prod.sku,
+                    line_sku,
                     lvl.available(),
                     quantity
                 )));
             }
-            let line_total_cents = prod
-                .price_cents
+            let line_total_cents = unit_price
                 .checked_mul(*quantity)
                 .ok_or_else(|| FabricError::BadRequest("order line total overflows".to_string()))?;
+            let pub_ver = prod.published_version.unwrap_or(prod.version);
+            let clean_promo_key = req
+                .promo_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_uppercase)
+                .unwrap_or_else(|| "none".to_string());
             lines.push(OrderLineItem {
                 product_id: prod.product_id,
-                variant_id: None,
-                sku: prod.sku,
-                title: prod.title,
+                variant_id: chosen_var_id,
+                sku: line_sku.clone(),
+                title: line_title,
                 quantity: *quantity,
-                unit_price_cents: prod.price_cents,
+                unit_price_cents: unit_price,
                 line_total_cents,
+                offer_key: Some(format!(
+                    "ofr:{product_id}:{line_sku}:{storefront_id}:{market}:{unit_price}:{clean_promo_key}:v{pub_ver}:vv{var_ver}"
+                )),
+                product_version: Some(pub_ver),
+                config_snapshot: cfg_snap,
             });
         }
 
@@ -244,10 +344,21 @@ impl CmsOpsStore {
         } else {
             req.discount_cents.unwrap_or(0).max(0)
         };
+        let tax_bps = req.tax_bps.unwrap_or(825);
+        if !(0..=3000).contains(&tax_bps) {
+            return Err(FabricError::BadRequest(
+                "tax_bps must be between 0 and 3000".to_string(),
+            ));
+        }
+        let shipping_cents = req.shipping_cents.unwrap_or(0);
+        if shipping_cents < 0 {
+            return Err(FabricError::BadRequest(
+                "shipping_cents cannot be negative".to_string(),
+            ));
+        }
         let total_discount = manual_discount.saturating_add(promo_discount);
         let (subtotal, discount, tax, merch_total) =
-            compute_order_totals(&lines, total_discount, req.tax_bps.unwrap_or(825))?;
-        let shipping_cents = req.shipping_cents.unwrap_or(0).max(0);
+            compute_order_totals(&lines, total_discount, tax_bps)?;
         let total = merch_total
             .checked_add(shipping_cents)
             .ok_or_else(|| FabricError::BadRequest("order total overflows".to_string()))?;
@@ -295,6 +406,22 @@ impl CmsOpsStore {
             );
         }
         Self::prune_closed_reservations(state);
+        for line in &lines {
+            let total_avail: i64 = state
+                .inventory
+                .iter()
+                .filter(|l| l.product_id == line.product_id)
+                .map(crate::domain::types::InventoryLevel::available)
+                .sum();
+            if let Some(prod) = state
+                .products
+                .iter()
+                .find(|p| p.product_id == line.product_id)
+                .cloned()
+            {
+                Self::sync_search_projection_doc(state, &prod, total_avail);
+            }
+        }
 
         let (ord_status, pay_status) = if is_timeout {
             (OrderStatus::Pending, PaymentStatus::Ambiguous)

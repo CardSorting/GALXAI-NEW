@@ -1,9 +1,7 @@
 // [LAYER: UI]
 import { useState } from "react";
-import { ArrowLeft, ExternalLink, KeyRound, LogOut, ShieldCheck, UserCheck } from "lucide-react";
-import { Link } from "react-router-dom";
+import { ExternalLink, KeyRound, LogOut, ShieldCheck, UserCheck } from "lucide-react";
 import type { AuthSessionResponse } from "@/lib/admin-ops-client";
-import { APP_ROUTES, sectionToPath } from "@/lib/routes";
 import type { BuilderApp } from "@/types/galxai";
 
 interface CmsAdminAuthBarProps {
@@ -52,40 +50,28 @@ export function CmsAdminAuthBar({
   };
 
   return (
-    <div className="border-b border-border bg-card px-4 py-3 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <Link
-            to={sectionToPath("workspace", app.id)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Studio</span>
-          </Link>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-sm font-semibold text-foreground">
-                {app.name} — Enterprise Admin &amp; RBAC
-              </h1>
-              {session && (
-                <span
-                  className={
-                    isStaff
-                      ? "inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary"
-                      : "inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
-                  }
-                >
-                  {isStaff ? <ShieldCheck className="h-3 w-3" /> : <UserCheck className="h-3 w-3" />}
-                  <span>
-                    {session.user.display_name} ({session.user.account_kind}: {session.user.role})
-                  </span>
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              Customer Portal &amp; Staff RBAC · Unified Commerce &amp; Operations
-            </p>
-          </div>
+    <div className="border-b border-border bg-card/50 px-4 sm:px-6 py-2.5 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            Session Boundary:
+          </span>
+          {session ? (
+            <span
+              className={
+                isStaff
+                  ? "inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-primary"
+                  : "inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+              }
+            >
+              {isStaff ? <ShieldCheck className="h-3 w-3" /> : <UserCheck className="h-3 w-3" />}
+              <span>
+                {session.user.display_name} ({session.user.account_kind}: {session.user.role})
+              </span>
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground">Not signed in</span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -94,19 +80,19 @@ export function CmsAdminAuthBar({
               href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/portal`}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted/60"
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span>Site Portal URL</span>
+              <ExternalLink className="h-3 w-3" />
+              <span>SSR Portal</span>
             </a>
           )}
           <button
             type="button"
             disabled={busy}
             onClick={() => void onOwnerSso()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 cursor-pointer disabled:opacity-50"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-primary px-2.5 text-xs font-semibold text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer disabled:opacity-50"
           >
-            <KeyRound className="h-3.5 w-3.5" />
+            <KeyRound className="h-3 w-3" />
             <span>Owner SSO</span>
           </button>
           <button
@@ -115,9 +101,9 @@ export function CmsAdminAuthBar({
               setErr(null);
               setAuthModalMode(authModalMode === "staff" ? "closed" : "staff");
             }}
-            className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted/60 cursor-pointer"
+            className="h-7 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
           >
-            Switch Staff Account
+            Switch Staff
           </button>
           <button
             type="button"
@@ -125,32 +111,21 @@ export function CmsAdminAuthBar({
               setErr(null);
               setAuthModalMode(authModalMode === "customer_in" ? "closed" : "customer_in");
             }}
-            className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted/60 cursor-pointer"
+            className="h-7 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
           >
-            Test Customer Auth
+            Test Customer
           </button>
           {session && (
             <button
               type="button"
               onClick={() => void onLogout()}
               title={`Sign out from ${siteRef}`}
-              className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+              aria-label={`Sign out from ${siteRef}`}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
             </button>
           )}
-          <Link
-            to={`${APP_ROUTES.analytics}/${encodeURIComponent(app.id)}`}
-            className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            Analytics
-          </Link>
-          <Link
-            to={`${APP_ROUTES.inbox}/${encodeURIComponent(app.id)}`}
-            className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            Inbox
-          </Link>
         </div>
       </div>
 

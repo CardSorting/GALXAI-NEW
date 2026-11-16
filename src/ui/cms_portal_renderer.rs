@@ -60,7 +60,9 @@ pub fn render_cms_portal_html(
 
     let site_title = escape_html(theme.site_title.as_deref().unwrap_or(&app.name));
     let slug_escaped = escape_html(slug);
-    let slug_json = serde_json::to_string(slug).unwrap_or_else(|_| "\"\"".to_string());
+    let slug_json = serde_json::to_string(slug)
+        .unwrap_or_else(|_| "\"\"".to_string())
+        .replace("</", "<\\/");
 
     let html = PORTAL_HTML_TEMPLATE
         .replace("__LANG__", &escape_html(active_code))
@@ -83,6 +85,7 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%234f46e5'/%3E%3C/svg%3E" />
 <title>__SITE_TITLE__ — Portal & Admin RBAC</title>
 <style>
   :root { --bg:__BG__; --card:__CARD__; --text:__TEXT__; --muted:__MUTED__; --border:__BORDER__; --accent:__ACCENT__; }
@@ -114,6 +117,9 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
   .err { margin-top:10px; margin-bottom:10px; padding:9px 12px; border-radius:9px; background:rgba(225,29,72,0.12); color:#e11d48; font-size:12px; }
   .ok { margin-top:10px; margin-bottom:10px; padding:9px 12px; border-radius:9px; background:rgba(16,185,129,0.12); color:#10b981; font-size:12px; }
   .split { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .btn:disabled, button:disabled { opacity:0.45; cursor:not-allowed; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration:0.01ms !important; animation-duration:0.01ms !important; } }
 </style>
 </head>
 <body>
@@ -142,7 +148,7 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
         else if (k === "value") node.value = String(v);
         else if (k === "type") node.type = String(v);
         else if (k === "placeholder") node.placeholder = String(v);
-        else if (k === "onClick") node.addEventListener("click", v);
+        else if (k.indexOf("on") === 0 && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
         else node.setAttribute(k, String(v));
       });
     }
@@ -224,27 +230,29 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
     ].map(function(pair) {
       return el("button", {
         type: "button",
+        role: "tab",
+        "aria-selected": m === pair[0] ? "true" : "false",
         className: "tab" + (m === pair[0] ? " active" : ""),
         text: pair[1],
         onClick: function() { state.authMode = pair[0]; state.err = ""; state.msg = ""; render(); }
       });
     });
 
-    var nameIn = el("input", { placeholder: "Jane Doe" });
-    var emailIn = el("input", { type: "email", placeholder: "user@example.com" });
-    var passIn = el("input", { type: "password", placeholder: "min 8 chars" });
+    var nameIn = el("input", { id: "auth-name", placeholder: "Jane Doe" });
+    var emailIn = el("input", { id: "auth-email", type: "email", placeholder: "user@example.com" });
+    var passIn = el("input", { id: "auth-pass", type: "password", placeholder: "min 8 chars" });
 
     var boxChildren = [
-      el("div", { className: "tabs" }, modeTabs),
+      el("div", { className: "tabs", role: "tablist", "aria-label": "Portal authentication mode" }, modeTabs),
       el("h2", { style: "margin:0 0 6px;font-size:18px;", text: m === "admin_login" ? "Staff Admin Sign In" : (m === "customer_register" ? "Create Customer Account" : "Customer Portal Sign In") }),
       el("p", { className: "muted", text: m === "admin_login" ? "Role-separated authentication for Site Owners, Ops Admins, Support, Commerce, and Warehouse staff. Customer accounts are blocked here." : "Sign in or register as a customer to place orders, track shipments, open support tickets, and request returns." })
     ];
     if (m === "customer_register") {
-      boxChildren.push(el("label", { text: "Full Name" }), nameIn);
+      boxChildren.push(el("label", { "for": "auth-name", text: "Full Name" }), nameIn);
     }
     boxChildren.push(
-      el("label", { text: "Email" }), emailIn,
-      el("label", { text: "Password (min 8 chars)" }), passIn,
+      el("label", { "for": "auth-email", text: "Email" }), emailIn,
+      el("label", { "for": "auth-pass", text: "Password (min 8 chars)" }), passIn,
       el("button", {
         type: "button",
         className: "btn",
@@ -266,8 +274,8 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
         }
       })
     );
-    if (state.err) boxChildren.push(el("div", { className: "err", text: state.err }));
-    if (state.msg) boxChildren.push(el("div", { className: "ok", text: state.msg }));
+    if (state.err) boxChildren.push(el("div", { className: "err", role: "alert", text: state.err }));
+    if (state.msg) boxChildren.push(el("div", { className: "ok", role: "status", "aria-live": "polite", text: state.msg }));
 
     document.getElementById("app-root").replaceChildren(el("div", { className: "auth-box" }, boxChildren));
   }
@@ -316,17 +324,34 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
     if (!tabs.some(function(t) { return t.id === state.tab; })) state.tab = "overview";
 
     var nodes = [
-      el("div", { className: "tabs" }, tabs.map(function(t) {
+      el("div", { className: "tabs", role: "tablist", "aria-label": "Portal sections" }, tabs.map(function(t, idx) {
         return el("button", {
+          id: "portal-tab-" + t.id,
           type: "button",
+          role: "tab",
+          "aria-selected": state.tab === t.id ? "true" : "false",
           className: "tab" + (state.tab === t.id ? " active" : ""),
           text: t.label,
-          onClick: function() { state.tab = t.id; state.err = ""; state.msg = ""; render(); }
+          onClick: function() { state.tab = t.id; state.err = ""; state.msg = ""; render(); },
+          onKeyDown: function(e) {
+            var nextIdx = null;
+            if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+            else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+            else if (e.key === "Home") nextIdx = 0;
+            else if (e.key === "End") nextIdx = tabs.length - 1;
+            if (nextIdx !== null) {
+              e.preventDefault();
+              var nextTab = tabs[nextIdx].id;
+              state.tab = nextTab; state.err = ""; state.msg = ""; render();
+              var focusEl = document.getElementById("portal-tab-" + nextTab);
+              if (focusEl) focusEl.focus();
+            }
+          }
         });
       }))
     ];
-    if (state.err) nodes.push(el("div", { className: "err", text: state.err }));
-    if (state.msg) nodes.push(el("div", { className: "ok", text: state.msg }));
+    if (state.err) nodes.push(el("div", { className: "err", role: "alert", text: state.err }));
+    if (state.msg) nodes.push(el("div", { className: "ok", role: "status", "aria-live": "polite", text: state.msg }));
 
     if (state.tab === "overview") {
       var kpis = [
@@ -340,16 +365,20 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
         el("div", { className: "split" }, s.products.map(function(p) {
           var lvl = s.inventory.find(function(l) { return l.product_id === p.product_id; });
           var avail = lvl ? Math.max(0, lvl.on_hand - lvl.reserved) : 0;
+          var pubState = p.publish_state || "published";
+          var canBuy = avail > 0 && pubState === "published";
           var children = [
             el("div", { className: "row" }, [el("strong", { text: p.title }), el("span", { className: "badge", text: usd(p.price_cents) })]),
-            el("div", { className: "muted", text: "SKU: " + p.sku + " · Available: " + avail })
+            el("div", { className: "muted", text: "SKU: " + p.sku + " · Available: " + avail + (pubState !== "published" ? " · " + pubState : "") })
           ];
           if (!isStaff || hasPerm("orders:write")) {
             children.push(el("button", {
               type: "button",
               className: "btn",
-              text: "Order 1 Unit",
+              disabled: !canBuy ? "disabled" : null,
+              text: canBuy ? "Order 1 Unit" : (pubState !== "published" ? "Unavailable" : "Out of Stock"),
               onClick: async function() {
+                if (!canBuy) return;
                 try {
                   var cid = isStaff ? (s.customers[0] && s.customers[0].customer_id) : u.customer_id;
                   if (!cid) throw new Error("Create a customer record first.");
@@ -469,8 +498,8 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
           ])
         ]));
       })));
-      var ts = el("input", { placeholder: "Subject" });
-      var tb = el("textarea", { placeholder: "Issue details" });
+      var ts = el("input", { placeholder: "Subject", "aria-label": "Ticket subject" });
+      var tb = el("textarea", { placeholder: "Issue details", "aria-label": "Issue details" });
       var newBox = el("div", { className: "card" }, [
         el("h3", { text: "Open New Ticket" }), ts, tb,
         el("button", {
@@ -493,7 +522,15 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
           var act = (isStaff && hasPerm("returns:approve") && r.status === "requested")
             ? el("button", {
                 type: "button", className: "btn ghost", text: "Approve & Refund",
-                onClick: async function() {
+                onClick: async function(ev) {
+                  var b = ev.currentTarget;
+                  if (b.dataset.armed !== "1") {
+                    b.dataset.armed = "1"; b.dataset.orig = b.textContent; b.textContent = "Confirm Refund?";
+                    b.style.borderColor = "#f87171"; b.style.color = "#fecaca";
+                    setTimeout(function() { if (b.isConnected && b.dataset.armed === "1") { delete b.dataset.armed; b.textContent = b.dataset.orig || "Approve & Refund"; b.style.borderColor = ""; b.style.color = ""; } }, 3500);
+                    return;
+                  }
+                  delete b.dataset.armed; b.textContent = b.dataset.orig || "Approve & Refund"; b.style.borderColor = ""; b.style.color = "";
                   try {
                     await api("/ops/returns/" + encodeURIComponent(r.return_id) + "/process", { method: "POST", body: { status: "refunded", approve_refund: true } });
                     state.msg = "Return refunded."; await loadSnapshot();
@@ -506,7 +543,7 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
       ]);
       var retParts = [retTable];
       if (!isStaff && s.orders.length > 0) {
-        var rr = el("input", { value: "Damaged box" });
+        var rr = el("input", { value: "Damaged box", "aria-label": "Return reason" });
         retParts.push(el("div", { className: "card" }, [
           el("h3", { text: "Request Return" }), rr,
           el("button", {
@@ -541,8 +578,8 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
       ]);
       var taskParts = [taskTable];
       if (hasPerm("tasks:write")) {
-        var tkTitle = el("input", { placeholder: "Task title" });
-        var tkTarget = el("input", { placeholder: "Target ID (optional)" });
+        var tkTitle = el("input", { placeholder: "Task title", "aria-label": "Task title" });
+        var tkTarget = el("input", { placeholder: "Target ID (optional)", "aria-label": "Target ID" });
         taskParts.push(el("div", { className: "card" }, [
           el("h3", { text: "Create Approval Item" }), tkTitle, tkTarget,
           el("button", {
@@ -564,7 +601,15 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
           var revBtn = hasPerm("users:write")
             ? el("button", {
                 type: "button", className: "btn ghost", text: "Revoke",
-                onClick: async function() {
+                onClick: async function(ev) {
+                  var b = ev.currentTarget;
+                  if (b.dataset.armed !== "1") {
+                    b.dataset.armed = "1"; b.dataset.orig = b.textContent; b.textContent = "Confirm Revoke?";
+                    b.style.borderColor = "#f87171"; b.style.color = "#fecaca";
+                    setTimeout(function() { if (b.isConnected && b.dataset.armed === "1") { delete b.dataset.armed; b.textContent = b.dataset.orig || "Revoke"; b.style.borderColor = ""; b.style.color = ""; } }, 3500);
+                    return;
+                  }
+                  delete b.dataset.armed; b.textContent = b.dataset.orig || "Revoke"; b.style.borderColor = ""; b.style.color = "";
                   try {
                     var res = await api("/ops/users/" + encodeURIComponent(usr.user_id) + "/revoke-sessions", { method: "POST" });
                     state.msg = "Revoked " + (res ? res.revoked_count : 0) + " active session(s)."; render();
@@ -577,10 +622,10 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
       ]);
       var rbacParts = [rbacList];
       if (hasPerm("roles:assign")) {
-        var un = el("input", { placeholder: "Name" });
-        var ue = el("input", { type: "email", placeholder: "Email" });
-        var up = el("input", { type: "password", placeholder: "Password" });
-        var ur = el("select", null, [
+        var un = el("input", { placeholder: "Name", "aria-label": "Staff display name" });
+        var ue = el("input", { type: "email", placeholder: "Email", "aria-label": "Staff email" });
+        var up = el("input", { type: "password", placeholder: "Password", "aria-label": "Staff password" });
+        var ur = el("select", { "aria-label": "Staff role" }, [
           el("option", { value: "ops_admin", text: "Ops Admin" }),
           el("option", { value: "support_agent", text: "Support Agent" }),
           el("option", { value: "commerce_manager", text: "Commerce Manager" }),

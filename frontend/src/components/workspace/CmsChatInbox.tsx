@@ -1,11 +1,9 @@
 // [LAYER: UI]
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft,
   Download,
   ExternalLink,
   Lock,
-  MessageCircle,
   RefreshCw,
   Send,
   Sparkles,
@@ -13,12 +11,12 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { CmsChatThreadList } from "@/components/workspace/CmsChatThreadList";
+import { WorkspaceSubHeader } from "@/components/workspace/WorkspaceSubHeader";
 import { getCmsLocaleSpec } from "@/lib/cms-i18n";
 import { GalxaiClient } from "@/lib/galxai-client";
-import { sectionToPath } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 import type {
   AppSettings,
@@ -360,95 +358,87 @@ export function CmsChatInbox({ apps, settings }: CmsChatInboxProps) {
   };
 
   return (
-    <div className="mx-auto flex h-[calc(100vh-3.5rem)] max-w-6xl flex-col px-6 py-5 gap-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-        <div className="space-y-1">
-          <Link
-            to={sectionToPath("workspace", appId)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Back to Workspace</span>
-          </Link>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-lg font-semibold tracking-tight flex items-center gap-2">
-              <MessageCircle className="h-4 w-4 text-[#0084ff]" />
-              <span>{app?.name ?? appId} · Messenger Inbox</span>
-            </h1>
-            <div className="flex items-center gap-1.5 text-[11px]">
-              <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
-                Open: <strong className="text-foreground">{inboxMetrics.openCount}</strong>
+    <div className="flex h-full flex-col overflow-hidden">
+      <WorkspaceSubHeader
+        appId={appId}
+        apps={apps}
+        currentMode="inbox"
+        badge={
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
+              Open: <strong className="text-foreground">{inboxMetrics.openCount}</strong>
+            </span>
+            {inboxMetrics.unreadCount > 0 && (
+              <span className="rounded-full bg-[#0084ff]/15 px-2 py-0.5 font-medium text-[#0084ff]">
+                Needs reply: {inboxMetrics.unreadCount}
               </span>
-              {inboxMetrics.unreadCount > 0 && (
-                <span className="rounded-full bg-[#0084ff]/15 px-2 py-0.5 font-medium text-[#0084ff]">
-                  Needs reply: {inboxMetrics.unreadCount}
-                </span>
-              )}
-              {inboxMetrics.avgCsat && (
-                <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-emerald-600 dark:text-emerald-400">
-                  CSAT: ★ {inboxMetrics.avgCsat}/5
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((v) => !v)}
-            title={soundEnabled ? "Mute new message sound" : "Enable new message sound"}
-            aria-label="Toggle inbox notification sound"
-            className="inline-flex items-center justify-center rounded-full border border-border bg-card p-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsOnline((v) => !v)}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors",
-              isOnline
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                : "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400",
             )}
-          >
-            <span
-              className={cn(
-                "h-2 w-2 rounded-full",
-                isOnline ? "bg-emerald-500" : "bg-amber-500",
-              )}
-            />
-            <span>{isOnline ? "Online (Live)" : "Away"}</span>
-          </button>
-          {publishedSlug && (
-            <a
-              href={`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/pages/contact`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:border-primary/40"
+            {inboxMetrics.avgCsat && (
+              <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-emerald-600 dark:text-emerald-400">
+                CSAT: ★ {inboxMetrics.avgCsat}/5
+              </span>
+            )}
+          </div>
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((v) => !v)}
+              title={soundEnabled ? "Mute new message sound" : "Enable new message sound"}
+              aria-label="Toggle inbox notification sound"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground hover:text-foreground cursor-pointer"
             >
-              <span>Open Contact Page</span>
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void loadThreads();
-              if (activeThreadId) void loadMessages(activeThreadId);
-            }}
-            disabled={loading}
-            className="gap-1.5"
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-            <span>Refresh</span>
-          </Button>
-        </div>
-      </div>
+              {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsOnline((v) => !v)}
+              className={cn(
+                "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium cursor-pointer transition-colors",
+                isOnline
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  : "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+              )}
+            >
+              <span
+                className={cn(
+                  "h-2 w-2 rounded-full",
+                  isOnline ? "bg-emerald-500" : "bg-amber-500",
+                )}
+              />
+              <span>{isOnline ? "Online" : "Away"}</span>
+            </button>
+            {publishedSlug && (
+              <a
+                href={`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/pages/contact`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/60"
+              >
+                <span>Contact Page</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void loadThreads();
+                if (activeThreadId) void loadMessages(activeThreadId);
+              }}
+              disabled={loading}
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+              <span>Refresh</span>
+            </Button>
+          </>
+        }
+      />
 
+      <div className="mx-auto flex w-full max-w-6xl flex-1 min-h-0 flex-col px-4 sm:px-6 py-4 gap-3">
       {error && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-500">
+        <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-500">
           {error}
         </div>
       )}
@@ -750,6 +740,7 @@ export function CmsChatInbox({ apps, settings }: CmsChatInboxProps) {
             </div>
           )}
         </section>
+      </div>
       </div>
     </div>
   );

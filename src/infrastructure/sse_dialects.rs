@@ -43,7 +43,11 @@ pub(crate) fn resolve_streaming_url(endpoint: &str, dialect: WireDialect, model:
             }
         }
         WireDialect::GoogleGemini => {
-            let clean_model = model.strip_prefix("models/").unwrap_or(model);
+            let raw = model.strip_prefix("models/").unwrap_or(model);
+            let clean_model: String = raw
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+                .collect();
             format!("{base}/models/{clean_model}:streamGenerateContent?alt=sse")
         }
     }

@@ -65,11 +65,20 @@ impl ICmsOpsBridge for CmsOpsStore {
         app_id: &str,
     ) -> Result<Vec<CmsProduct>, FabricError> {
         let state = self.load_for_read(slug, app_id)?;
+        let now = chrono::Utc::now();
         Ok(state
             .products
             .iter()
-            .filter(|p| p.active)
-            .cloned()
+            .filter(|p| {
+                p.active
+                    && p.publish_state
+                        .is_customer_visible(p.scheduled_publish_at, now)
+            })
+            .map(|p| {
+                let mut clean = p.clone();
+                clean.draft_content = None;
+                clean
+            })
             .collect())
     }
 
@@ -379,5 +388,260 @@ impl ICmsOpsBridge for CmsOpsStore {
         req: crate::domain::types::ResolveExceptionRequest,
     ) -> Result<crate::domain::types::OperationalException, FabricError> {
         self.resolve_exception_impl(slug, token, exception_id, req)
+    }
+
+    fn get_product_detail(
+        &self,
+        slug: &str,
+        app_id: &str,
+        product_id: &str,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError> {
+        self.get_product_detail_impl(slug, app_id, product_id)
+    }
+
+    fn get_product_page(
+        &self,
+        slug: &str,
+        app_id: &str,
+        product_id: &str,
+        q: crate::domain::types::ProductQueryContext,
+    ) -> Result<crate::domain::types::ProductPageResponse, FabricError> {
+        self.get_product_page_impl(slug, app_id, product_id, q)
+    }
+
+    fn get_product_variants(
+        &self,
+        slug: &str,
+        app_id: &str,
+        product_id: &str,
+    ) -> Result<Vec<crate::domain::types::CmsProductVariant>, FabricError> {
+        self.get_product_variants_impl(slug, app_id, product_id)
+    }
+
+    fn get_product_availability(
+        &self,
+        slug: &str,
+        app_id: &str,
+        product_id: &str,
+    ) -> Result<serde_json::Value, FabricError> {
+        self.get_product_availability_impl(slug, app_id, product_id)
+    }
+
+    fn resolve_offer(
+        &self,
+        slug: &str,
+        app_id: &str,
+        ctx: crate::domain::types::OfferResolutionContext,
+    ) -> Result<crate::domain::types::ResolvedOffer, FabricError> {
+        self.resolve_offer_impl(slug, app_id, ctx)
+    }
+
+    fn revalidate_cart(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        storefront_id: &str,
+        market: &str,
+        currency: &str,
+        promo_code: Option<&str>,
+    ) -> Result<crate::domain::types::CartRevalidationReport, FabricError> {
+        self.revalidate_cart_impl(
+            slug,
+            app_id,
+            token,
+            guest_token,
+            storefront_id,
+            market,
+            currency,
+            promo_code,
+        )
+    }
+
+    fn resolve_product_url(
+        &self,
+        slug: &str,
+        app_id: &str,
+        target_slug: &str,
+        storefront_id: &str,
+    ) -> Result<crate::domain::types::UrlResolutionOutcome, FabricError> {
+        self.resolve_product_url_impl(slug, app_id, target_slug, storefront_id)
+    }
+
+    fn get_product_url(
+        &self,
+        slug: &str,
+        app_id: &str,
+        product_id: &str,
+        storefront_id: &str,
+    ) -> Result<crate::domain::types::UrlResolutionOutcome, FabricError> {
+        self.get_product_url_impl(slug, app_id, product_id, storefront_id)
+    }
+
+    fn search_products(
+        &self,
+        slug: &str,
+        app_id: &str,
+        q: crate::domain::types::ProductQueryContext,
+    ) -> Result<crate::domain::types::ProductSearchResponse, FabricError> {
+        self.search_products_impl(slug, app_id, q)
+    }
+
+    fn list_category_products(
+        &self,
+        slug: &str,
+        app_id: &str,
+        category_id: &str,
+        q: crate::domain::types::ProductQueryContext,
+    ) -> Result<crate::domain::types::ProductSearchResponse, FabricError> {
+        self.search_products_impl(
+            slug,
+            app_id,
+            crate::domain::types::ProductQueryContext {
+                category: Some(category_id.to_string()),
+                ..q
+            },
+        )
+    }
+
+    fn get_product_recommendations(
+        &self,
+        slug: &str,
+        app_id: &str,
+        product_id: &str,
+        storefront_id: &str,
+        market: &str,
+    ) -> Result<crate::domain::types::RecommendationsResponse, FabricError> {
+        self.get_product_recommendations_impl(slug, app_id, product_id, storefront_id, market)
+    }
+
+    fn update_product_draft(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::UpdateProductDraftRequest,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError> {
+        self.update_product_draft_impl(slug, token, req)
+    }
+
+    fn configure_variants(
+        &self,
+        slug: &str,
+        token: &str,
+        product_id: &str,
+        req: crate::domain::types::ConfigureVariantsRequest,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError> {
+        self.configure_variants_impl(slug, token, product_id, req)
+    }
+
+    fn change_product_slug(
+        &self,
+        slug: &str,
+        token: &str,
+        product_id: &str,
+        req: crate::domain::types::ChangeProductSlugRequest,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError> {
+        self.change_product_slug_impl(slug, token, product_id, req)
+    }
+
+    fn publish_product(
+        &self,
+        slug: &str,
+        token: &str,
+        product_id: &str,
+        req: crate::domain::types::PublishProductRequest,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError> {
+        self.publish_product_impl(slug, token, product_id, req)
+    }
+
+    fn unpublish_product(
+        &self,
+        slug: &str,
+        token: &str,
+        product_id: &str,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError> {
+        self.unpublish_product_impl(slug, token, product_id)
+    }
+
+    fn rollback_product(
+        &self,
+        slug: &str,
+        token: &str,
+        product_id: &str,
+        req: crate::domain::types::RollbackProductRequest,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError> {
+        self.rollback_product_impl(slug, token, product_id, req)
+    }
+
+    fn retire_product(
+        &self,
+        slug: &str,
+        token: &str,
+        product_id: &str,
+        req: crate::domain::types::RetireProductRequest,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError> {
+        self.retire_product_impl(slug, token, product_id, req)
+    }
+
+    fn merge_products(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::MergeProductsRequest,
+    ) -> Result<crate::domain::types::CmsProduct, FabricError> {
+        self.merge_products_impl(slug, token, req)
+    }
+
+    fn create_product_relationship(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::CreateRelationshipRequest,
+    ) -> Result<crate::domain::types::ProductRelationship, FabricError> {
+        self.create_product_relationship_impl(slug, token, req)
+    }
+
+    fn stage_import_batch(
+        &self,
+        slug: &str,
+        token: &str,
+        req: crate::domain::types::StageImportBatchRequest,
+    ) -> Result<crate::domain::types::CatalogImportBatch, FabricError> {
+        self.stage_import_batch_impl(slug, token, req)
+    }
+
+    fn commit_import_batch(
+        &self,
+        slug: &str,
+        token: &str,
+        batch_id: &str,
+        req: crate::domain::types::CommitImportBatchRequest,
+    ) -> Result<crate::domain::types::CatalogImportBatch, FabricError> {
+        self.commit_import_batch_impl(slug, token, batch_id, req)
+    }
+
+    fn rebuild_projections(
+        &self,
+        slug: &str,
+        token: &str,
+    ) -> Result<crate::domain::types::ProductProjectionsState, FabricError> {
+        self.rebuild_projections_impl(slug, token)
+    }
+
+    fn reconcile_projections(
+        &self,
+        slug: &str,
+        token: &str,
+    ) -> Result<crate::domain::types::ReconcileReport, FabricError> {
+        self.reconcile_projections_impl(slug, token)
+    }
+
+    fn get_catalog_quality(
+        &self,
+        slug: &str,
+        token: &str,
+    ) -> Result<crate::domain::types::CatalogQualityReport, FabricError> {
+        self.get_catalog_quality_impl(slug, token)
     }
 }

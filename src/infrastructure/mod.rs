@@ -1,4 +1,5 @@
 // [LAYER: INFRASTRUCTURE]
+mod cas_store;
 pub mod cf_coordination;
 pub mod cloudflare;
 mod cms_analytics;
@@ -11,7 +12,13 @@ mod cms_ops_catalog;
 mod cms_ops_commerce;
 mod cms_ops_enterprise;
 mod cms_ops_fulfillment;
+mod cms_ops_product_admin;
+mod cms_ops_product_discovery;
+mod cms_ops_product_imports;
+mod cms_ops_product_projections;
+mod cms_ops_product_relations;
 mod cms_ops_service;
+mod cms_ops_settlement;
 pub mod distributed;
 mod ledger_ops;
 mod ledger_trait;

@@ -42,10 +42,13 @@ interface AppSidebarProps {
   onToggleTheme: () => void;
 }
 
-const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Plus }[] = [
+const WORKSPACE_NAV_ITEMS: { id: NavSection; label: string; icon: typeof Plus }[] = [
   { id: "landing", label: "Home", icon: Home },
-  { id: "home", label: "New CMS App", icon: Plus },
-  { id: "workspace", label: "CMS Studio", icon: AppWindow },
+  { id: "home", label: "Apps & Studio", icon: Plus },
+  { id: "workspace", label: "CMS Editor", icon: AppWindow },
+];
+
+const INFRA_NAV_ITEMS: { id: NavSection; label: string; icon: typeof Plus }[] = [
   { id: "shards", label: "Shards & Pools", icon: Server },
   { id: "ledger", label: "Ledger & Cache", icon: Database },
   { id: "settings", label: "Settings", icon: Settings },
@@ -182,8 +185,13 @@ export function AppSidebar({
         </div>
 
         {/* Primary Navigation */}
-        <nav className="flex flex-col gap-0.5 p-2">
-          {NAV_ITEMS.map((item) => {
+        <nav className="flex flex-col gap-0.5 p-2" aria-label="Workspace views">
+          {!isCollapsed && (
+            <div className="px-2.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+              Workspace
+            </div>
+          )}
+          {WORKSPACE_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isSubAppRoute =
               pathname.startsWith(APP_ROUTES.admin) ||
@@ -200,13 +208,49 @@ export function AppSidebar({
                 }}
                 aria-current={isActive ? "page" : undefined}
                 title={isCollapsed ? item.label : undefined}
+                aria-label={item.label}
                 className={cn(
-                  "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors cursor-pointer",
+                  "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors cursor-pointer",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   isActive
                     ? "bg-sidebar-accent text-sidebar-accent-foreground"
                     : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
-                  isCollapsed && "justify-center px-0",
+                  isCollapsed && "justify-center px-0 py-2",
+                )}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                {!isCollapsed && <span>{item.label}</span>}
+              </button>
+            );
+          })}
+
+          {!isCollapsed && (
+            <div className="px-2.5 pt-2.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+              Infrastructure
+            </div>
+          )}
+          {isCollapsed && <div className="my-1 border-t border-sidebar-border/60" />}
+          {INFRA_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onNavigate(item.id);
+                  if (isMobile) onCloseMobile();
+                }}
+                aria-current={isActive ? "page" : undefined}
+                title={isCollapsed ? item.label : undefined}
+                aria-label={item.label}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors cursor-pointer",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  isActive
+                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                    : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                  isCollapsed && "justify-center px-0 py-2",
                 )}
               >
                 <Icon className="h-4 w-4 shrink-0" />
@@ -216,18 +260,22 @@ export function AppSidebar({
           })}
         </nav>
 
-        {/* Active App Context Sub-Navigation */}
-        {activeApp && !isCollapsed && (
+        {/* Active App Context Sub-Navigation (expanded AND collapsed quick-icons) */}
+        {activeApp && (
           <div className="px-2 pb-1">
-            <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/80 truncate">
-              {activeApp.name}
-            </div>
+            {!isCollapsed ? (
+              <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80 truncate">
+                {activeApp.name}
+              </div>
+            ) : (
+              <div className="my-1 border-t border-sidebar-border/60" />
+            )}
             <nav aria-label="Active app workspace" className="flex flex-col gap-0.5">
               {[
                 {
                   to: `${APP_ROUTES.admin}/${encodeURIComponent(activeApp.id)}`,
                   prefix: APP_ROUTES.admin,
-                  label: "Admin & Commerce",
+                  label: "Admin & Catalog",
                   icon: ShieldCheck,
                 },
                 {
@@ -249,6 +297,8 @@ export function AppSidebar({
                   <Link
                     key={sub.prefix}
                     to={sub.to}
+                    title={isCollapsed ? `${activeApp.name}: ${sub.label}` : undefined}
+                    aria-label={sub.label}
                     onClick={() => {
                       if (isMobile) onCloseMobile();
                     }}
@@ -257,12 +307,13 @@ export function AppSidebar({
                       "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       active
-                        ? "bg-primary/12 text-primary"
+                        ? "bg-primary/12 text-primary font-semibold"
                         : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                      isCollapsed && "justify-center px-0 py-2",
                     )}
                   >
                     <SubIcon className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{sub.label}</span>
+                    {!isCollapsed && <span className="truncate">{sub.label}</span>}
                   </Link>
                 );
               })}

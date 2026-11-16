@@ -127,6 +127,7 @@ pub fn cms_ops_router() -> Router<HeavensFabric> {
             post(resolve_task_handler),
         )
         .merge(crate::ui::cms_ops_c17_api::cms_ops_c17_router())
+        .merge(crate::ui::cms_ops_c18_api::cms_ops_c18_router())
 }
 
 pub(crate) fn extract_portal_token(headers: &HeaderMap) -> Result<String, FabricError> {

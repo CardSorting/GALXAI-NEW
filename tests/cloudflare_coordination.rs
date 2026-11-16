@@ -636,6 +636,7 @@ async fn test_cloudflare_do_multi_replica_cms_and_ops_coherence_without_redis() 
                 items: vec![OrderLineInput {
                     product_id: prod.product_id,
                     quantity: 3,
+                    ..Default::default()
                 }],
                 discount_cents: Some(0),
                 tax_bps: Some(0),

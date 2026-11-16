@@ -1,5 +1,6 @@
 // [LAYER: UI]
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   ChevronLeft,
   ChevronRight,
@@ -11,10 +12,8 @@ import {
   MessageSquare,
   MousePointerClick,
   RefreshCw,
-  Sparkles,
   X,
 } from "lucide-react";
-import { EmptyState } from "@/components/ui/EmptyState";
 import { useToast } from "@/components/ui/Toast";
 import { BuilderChatPane } from "@/components/workspace/BuilderChatPane";
 import {
@@ -31,14 +30,12 @@ import {
   type ViewportSize,
   type WorkbenchTab,
 } from "@/components/workspace/PreviewToolbar";
-import { ProjectKnowledgeDialog } from "@/components/workspace/ProjectKnowledgeDialog";
-import { PublishDialog } from "@/components/workspace/PublishDialog";
 import { TracePanel } from "@/components/workspace/TracePanel";
-import { VersionHistoryDrawer } from "@/components/workspace/VersionHistoryDrawer";
+import { WorkspaceDialogs } from "@/components/workspace/WorkspaceDialogs";
+import { WorkspaceEmptyView } from "@/components/workspace/WorkspaceEmptyView";
 import { WorkspaceHeader } from "@/components/workspace/WorkspaceHeader";
 import { buildPreviewHtml } from "@/lib/app-builder";
 import { ALL_CMS_LOCALE_CODES, normalizeCmsLocale } from "@/lib/cms-i18n";
-import { buildAppUrl } from "@/lib/domain-utils";
 import { extractMicroThemeFromFiles } from "@/lib/micro-cms-sync";
 import { cn } from "@/lib/utils";
 import type {
@@ -80,6 +77,13 @@ interface WorkspaceViewProps {
   microSyncStatus?: "idle" | "saving" | "saved" | "local";
 }
 
+const VALID_WORKBENCH_TABS: readonly WorkbenchTab[] = [
+  "preview",
+  "cms",
+  "code",
+  "trace",
+];
+
 type MobilePane = "chat" | WorkbenchTab;
 
 export function WorkspaceView({
@@ -102,10 +106,26 @@ export function WorkspaceView({
   microSyncStatus = "idle",
 }: WorkspaceViewProps) {
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [splitPct, setSplitPct] = useState(44);
   const [isWorkbenchOpen, setIsWorkbenchOpen] = useState(true);
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>("preview");
+  const rawTabParam = searchParams.get("tab");
+  const activeTab: WorkbenchTab =
+    rawTabParam && (VALID_WORKBENCH_TABS as readonly string[]).includes(rawTabParam)
+      ? (rawTabParam as WorkbenchTab)
+      : "preview";
+  const setActiveTab = (tab: WorkbenchTab) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (tab === "preview") next.delete("tab");
+        else next.set("tab", tab);
+        return next;
+      },
+      { replace: true },
+    );
+  };
   const [cmsSection, setCmsSection] = useState<StudioSection>("pages");
   const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
   const [isDesktop, setIsDesktop] = useState(() =>
@@ -275,48 +295,11 @@ export function WorkspaceView({
 
   if (!app) {
     return (
-      <div className="flex h-full items-center justify-center p-6">
-        <div className="w-full max-w-md space-y-4">
-          <EmptyState
-            icon={Sparkles}
-            title="No app open in builder"
-            description="Create a new app from a plain-language prompt or pick one of your recent apps below."
-            action={
-              <button
-                type="button"
-                onClick={onGoHome}
-                className="rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer"
-              >
-                New App
-              </button>
-            }
-          />
-          {apps.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="px-1 text-xs font-medium text-muted-foreground">
-                Recent Apps
-              </div>
-              <div className="space-y-1">
-                {apps.slice(0, 4).map((recent) => (
-                  <button
-                    key={recent.id}
-                    type="button"
-                    onClick={() => onSelectApp(recent.id)}
-                    className="flex w-full items-center justify-between rounded-xl border border-border bg-card px-3.5 py-2.5 text-left text-xs hover:border-primary/40 transition-colors cursor-pointer"
-                  >
-                    <span className="font-medium text-foreground truncate">
-                      {recent.name}
-                    </span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      v{recent.versions.length || 1}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
+      <WorkspaceEmptyView
+        apps={apps}
+        onGoHome={onGoHome}
+        onSelectApp={onSelectApp}
+      />
     );
   }
 
@@ -762,57 +745,43 @@ export function WorkspaceView({
               />
             )}
 
-            {renderWorkbenchBody(isDesktop ? activeTab : mobilePane === "chat" ? activeTab : mobilePane)}
+            {(() => {
+              const currentTab: WorkbenchTab = isDesktop
+                ? activeTab
+                : mobilePane === "chat"
+                  ? activeTab
+                  : mobilePane;
+              return (
+                <div
+                  id={`workbench-panel-${currentTab}`}
+                  role="tabpanel"
+                  aria-labelledby={`workbench-tab-${currentTab}`}
+                  className="flex flex-1 flex-col min-h-0"
+                >
+                  {renderWorkbenchBody(currentTab)}
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>
 
-      <VersionHistoryDrawer
-        open={historyOpen}
-        onClose={() => setHistoryOpen(false)}
+      <WorkspaceDialogs
         app={app}
-        onSelectVersion={(v) => {
-          onSelectVersion(app.id, v);
-          setHistoryOpen(false);
-        }}
-        onToggleBookmark={(v) => onToggleBookmarkVersion(app.id, v)}
-      />
-
-      <ProjectKnowledgeDialog
-        open={knowledgeOpen}
-        onClose={() => setKnowledgeOpen(false)}
-        initialValue={app.knowledge ?? ""}
-        onSave={(k) => {
-          onUpdateKnowledge(app.id, k);
-          toast({
-            title: "Project knowledge saved",
-            description: "Instructions will apply to future turns.",
-            tone: "success",
-          });
-        }}
-      />
-
-      <PublishDialog
-        open={publishOpen}
-        onClose={() => setPublishOpen(false)}
-        app={app}
-        takenSlugs={apps
-          .filter((other) => other.id !== app.id && other.published?.isPublished)
-          .map((other) => other.published!.slug)}
-        onPublish={async (pub) => {
-          const synced = await onPublishApp(app.id, pub);
-          const resolved = synced ?? pub;
-          toast({
-            title: "App published",
-            description: `Live at ${resolved.publishedUrl || buildAppUrl(resolved.slug, resolved.customDomain)}`,
-            tone: "success",
-          });
-        }}
-        onUnpublish={() => {
-          onUnpublishApp(app.id);
-          toast({ title: "App unpublished", tone: "info" });
-        }}
+        apps={apps}
+        historyOpen={historyOpen}
+        onCloseHistory={() => setHistoryOpen(false)}
+        knowledgeOpen={knowledgeOpen}
+        onCloseKnowledge={() => setKnowledgeOpen(false)}
+        publishOpen={publishOpen}
+        onClosePublish={() => setPublishOpen(false)}
+        onSelectVersion={onSelectVersion}
+        onToggleBookmarkVersion={onToggleBookmarkVersion}
+        onUpdateKnowledge={onUpdateKnowledge}
+        onPublishApp={onPublishApp}
+        onUnpublishApp={onUnpublishApp}
         onOpenSnapshot={openInNewTab}
+        onToast={toast}
       />
     </div>
   );

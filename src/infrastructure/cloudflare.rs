@@ -85,6 +85,14 @@ struct D1QueryResult {
     results: Vec<serde_json::Value>,
 }
 
+fn cloudflare_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 impl CloudflareD1Client {
     pub fn new(
         account_id: impl Into<String>,
@@ -101,7 +109,7 @@ impl CloudflareD1Client {
         api_token: impl Into<String>,
     ) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: cloudflare_http_client(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
             account_id: account_id.into(),
             database_id: database_id.into(),
@@ -195,7 +203,7 @@ impl CloudflareQueueClient {
         api_token: impl Into<String>,
     ) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: cloudflare_http_client(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
             account_id: account_id.into(),
             queue_id: queue_id.into(),
@@ -328,7 +336,7 @@ impl CloudflareR2Client {
         secret_access_key: impl Into<String>,
     ) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: cloudflare_http_client(),
             endpoint: endpoint.into().trim_end_matches('/').to_string(),
             bucket: bucket.into(),
             access_key_id: access_key_id.into(),
@@ -440,7 +448,25 @@ impl CloudflareR2Client {
     }
 
     pub async fn head_object(&self, key: &str) -> Result<bool, FabricError> {
-        Ok(self.head_object_etag(key).await?.is_some())
+        let (url, uri) = self.object_url_and_uri(key);
+        let headers = self.signed_headers("HEAD", &uri, b"", Utc::now(), None)?;
+        let resp = self
+            .http
+            .head(&url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|e| FabricError::BadRequest(format!("Cloudflare R2 HEAD failed: {e}")))?;
+        if resp.status().as_u16() == 404 {
+            return Ok(false);
+        }
+        if !resp.status().is_success() {
+            return Err(FabricError::BadRequest(format!(
+                "Cloudflare R2 HEAD returned HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(true)
     }
 
     pub async fn head_object_etag(&self, key: &str) -> Result<Option<String>, FabricError> {
@@ -466,15 +492,10 @@ impl CloudflareR2Client {
             .headers()
             .get("etag")
             .and_then(|v| v.to_str().ok())
-            .map(ToString::to_string)
-            .or_else(|| {
-                resp.headers()
-                    .get("content-length")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|l| format!("len:{l}"))
-            })
-            .unwrap_or_else(|| "present".to_string());
-        Ok(Some(tag))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        Ok(tag)
     }
 
     pub async fn delete_object(&self, key: &str) -> Result<(), FabricError> {

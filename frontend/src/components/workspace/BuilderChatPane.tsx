@@ -599,8 +599,8 @@ export function BuilderChatPane({
               </div>
 
               {onUpdateRouting && (
-                <div className="flex items-center gap-1 rounded-lg border border-border bg-background px-2 py-0.5 text-[11px]">
-                  <Cpu className="h-3 w-3 text-muted-foreground shrink-0" />
+                <div className="flex items-center gap-1 rounded-lg border border-border bg-background px-2 py-0.5 text-[11px] focus-within:ring-2 focus-within:ring-ring">
+                  <Cpu className="h-3 w-3 text-muted-foreground shrink-0" aria-hidden="true" />
                   <select
                     aria-label="Active model"
                     value={app.model}
@@ -619,8 +619,8 @@ export function BuilderChatPane({
               )}
 
               {onUpdateRouting && pools.length > 0 && (
-                <div className="hidden sm:flex items-center gap-1 rounded-lg border border-border bg-background px-2 py-0.5 text-[11px]">
-                  <ShieldCheck className="h-3 w-3 text-muted-foreground shrink-0" />
+                <div className="hidden sm:flex items-center gap-1 rounded-lg border border-border bg-background px-2 py-0.5 text-[11px] focus-within:ring-2 focus-within:ring-ring">
+                  <ShieldCheck className="h-3 w-3 text-muted-foreground shrink-0" aria-hidden="true" />
                   <select
                     aria-label="Active workload pool"
                     value={app.pool_id ?? ""}
@@ -661,23 +661,24 @@ export function BuilderChatPane({
                 onClick={() => fileInputRef.current?.click()}
                 title="Attach file or image context"
                 aria-label="Attach context"
-                className="rounded-lg border border-border bg-background p-1.5 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                className="rounded-lg border border-border bg-background p-1.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer"
               >
-                <Paperclip className="h-3.5 w-3.5" />
+                <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               <button
                 type="button"
                 onClick={handleVoiceDictation}
                 title="Voice dictation"
                 aria-label="Voice dictation"
+                aria-pressed={isListening}
                 className={cn(
-                  "rounded-lg border border-border bg-background p-1.5 transition-colors cursor-pointer",
+                  "rounded-lg border border-border bg-background p-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer",
                   isListening
                     ? "border-primary text-primary animate-pulse"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <Mic className="h-3.5 w-3.5" />
+                <Mic className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
             <div className="flex items-center gap-1.5">
@@ -690,13 +691,13 @@ export function BuilderChatPane({
                 disabled={!followUp.trim() || app.status === "Streaming"}
                 aria-label="Send message"
                 className={cn(
-                  "flex h-7 w-7 items-center justify-center rounded-lg transition-colors",
+                  "flex h-7 w-7 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors",
                   followUp.trim() && app.status !== "Streaming"
                     ? "bg-primary text-primary-foreground hover:opacity-90 cursor-pointer"
                     : "bg-muted text-muted-foreground cursor-not-allowed",
                 )}
               >
-                <ArrowUp className="h-3.5 w-3.5" />
+                <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>

@@ -291,7 +291,7 @@ impl CmsOpsStore {
             .saturating_sub(already_refunded)
             .saturating_sub(open_return_claims);
         if !req.items.is_empty() {
-            let mut prior_sku_qtys: std::collections::BTreeMap<String, i64> =
+            let mut prior_sku_qtys: std::collections::BTreeMap<(String, Option<String>), i64> =
                 std::collections::BTreeMap::new();
             for existing in state
                 .returns
@@ -299,24 +299,46 @@ impl CmsOpsStore {
                 .filter(|r| r.order_id == ord.order_id && r.status != ReturnStatus::Rejected)
             {
                 for item in &existing.items {
-                    *prior_sku_qtys.entry(item.product_id.clone()).or_insert(0) += item.quantity;
+                    *prior_sku_qtys
+                        .entry((item.product_id.clone(), item.variant_id.clone()))
+                        .or_insert(0) += item.quantity;
                 }
             }
             for ri in &req.items {
-                let ordered = ord
+                if ri.quantity <= 0 {
+                    return Err(FabricError::BadRequest(
+                        "return item quantity must be positive".to_string(),
+                    ));
+                }
+                let ordered: i64 = ord
                     .items
                     .iter()
-                    .find(|li| li.product_id == ri.product_id)
+                    .filter(|li| {
+                        li.product_id == ri.product_id
+                            && (ri.variant_id.is_none() || li.variant_id == ri.variant_id)
+                    })
                     .map(|li| li.quantity)
-                    .unwrap_or(0);
-                let already = prior_sku_qtys.get(&ri.product_id).copied().unwrap_or(0);
-                if already.saturating_add(ri.quantity) > ordered {
+                    .sum();
+                let key = (ri.product_id.clone(), ri.variant_id.clone());
+                let next_total = prior_sku_qtys
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(ri.quantity);
+                if next_total > ordered {
                     return Err(FabricError::Conflict(format!(
                         "cumulative return quantity for '{}' exceeds ordered quantity ({ordered})",
                         ri.product_id
                     )));
                 }
+                prior_sku_qtys.insert(key, next_total);
             }
+        } else if state.returns.iter().any(|r| {
+            r.order_id == ord.order_id && r.status != ReturnStatus::Rejected && r.items.is_empty()
+        }) {
+            return Err(FabricError::Conflict(
+                "order already has a non-rejected full-order return request".to_string(),
+            ));
         }
         let computed_refund = if !req.items.is_empty() {
             allocate_partial_return_refund_cents(&ord, &req.items)?

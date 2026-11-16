@@ -24,7 +24,7 @@
   --secondary: oklch(0.96 0.01 292);
   --secondary-foreground: oklch(0.24 0.03 292);
   --muted: oklch(0.955 0.01 292);
-  --muted-foreground: oklch(0.52 0.02 292);
+  --muted-foreground: oklch(0.44 0.025 292);
   --accent: oklch(0.94 0.025 291);
   --accent-foreground: oklch(0.22 0.04 292);
 
@@ -61,7 +61,7 @@
   --secondary: oklch(0.24 0 0);
   --secondary-foreground: oklch(0.96 0 0);
   --muted: oklch(0.23 0 0);
-  --muted-foreground: oklch(0.68 0 0);
+  --muted-foreground: oklch(0.74 0.012 292);
   --accent: oklch(0.25 0 0);
   --accent-foreground: oklch(0.96 0 0);
 
@@ -117,6 +117,35 @@ body,
 #root {
   height: 100%;
   font-family: var(--default-font-family);
+}
+
+.skip-to-main {
+  position: fixed;
+  left: -9999px;
+  top: 0.75rem;
+  z-index: 100;
+  border-radius: 0.5rem;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  padding: 0.5rem 0.875rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.skip-to-main:focus {
+  left: 0.75rem;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Subtle custom scrollbars */

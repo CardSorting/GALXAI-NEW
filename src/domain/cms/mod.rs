@@ -15,6 +15,9 @@ pub mod ops_commerce;
 pub mod ops_commerce_ext;
 pub mod ops_support;
 pub mod policy;
+pub mod product_commands;
+pub mod product_contracts;
+pub mod product_domain;
 pub mod runtime;
 
 pub use analytics::{
@@ -50,4 +53,7 @@ pub use policy::{
     extract_subdomain_from_host, validate_cms_slug, validate_custom_domain, validate_micro_files,
     validate_tenant_ownership, PARENT_CMS_DOMAIN, PRESS_RUNTIME_PATH,
 };
+pub use product_commands::*;
+pub use product_contracts::*;
+pub use product_domain::*;
 pub use runtime::{CmsAppFile, CmsFileLayer, PressRuntimeManifest};

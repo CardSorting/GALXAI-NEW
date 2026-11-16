@@ -24,10 +24,10 @@ flowchart LR
 |---|---|---|
 | HTTP interface | Axum router in [`src/api.rs`](../../src/api.rs) | Local Rust process; not deployed as a Cloudflare Worker |
 | Tenant, shard, pool, and run ledger | [`D1Ledger`](../../src/ledger.rs), implementing the ledger interface with `SharedState<HashMap/Vec>` | Process memory; restart durability is not provided |
-| Run queue and live event hub | [`DispatchQueue` and `StreamHubDO`](../../src/execution.rs) | In-process `VecDeque` and Tokio broadcast channels |
-| Artifact/event/CAS storage | [`R2ObjectStore`](../../src/storage.rs) | Process-local `HashMap<String, Vec<u8>>`; conditional writes and hashes are modeled in memory |
-| Provider execution | [`ProviderAdapterRegistry`](../../src/providers.rs) | Generates deterministic local responses and supports injected faults; it does not make provider HTTP requests |
-| Inference orchestration | [`HeavensFabric`](../../src/execution.rs), [`FederationRouter`](../../src/federation.rs) | Executable state-machine demonstration, not horizontally distributed infrastructure |
+| Run queue and live event hub | [`DispatchQueue`, `StreamHubDO`, and `CmsChatSignal`](../../src/core/stream_queue.rs) (re-exported via [`src/execution.rs`](../../src/execution.rs)) | In-process `VecDeque` and bounded Tokio broadcast/MPSC channels (`4096`) + optional Redis/Cloudflare Queues |
+| Artifact/event/CAS storage | [`R2ObjectStore`](../../src/storage.rs) & [`cas_store.rs`](../../src/infrastructure/cas_store.rs) | Lock-free disk/R2 writes with `O(N)` single-pass CAS garbage collection and numeric sequence replay sorting |
+| Provider execution | [`ProviderAdapterRegistry`](../../src/providers.rs) | Generates deterministic local responses and supports injected faults; validates SSRF/IPv6/CGNAT rules before external HTTP |
+| Inference orchestration | [`HeavensFabric`](../../src/execution.rs), [`sync_runner.rs`](../../src/core/sync_runner.rs), [`async_runner.rs`](../../src/core/async_runner.rs), [`reconciliation.rs`](../../src/core/reconciliation.rs), [`FederationRouter`](../../src/federation.rs) | Cross-pool atomic shard leases, Cloudflare D1 hydration -> `recover_on_startup`, and graceful shutdown drain (`single_flight.shutdown()` + `ledger.compact()`) |
 | Reuse and candidate studies | [`src/core/joyride/`](../../src/core/joyride/mod.rs), [`src/core/simulation/`](../../src/core/simulation/mod.rs) | Local cache and seeded synthetic/discrete-event models |
 
 ## In-process execution path

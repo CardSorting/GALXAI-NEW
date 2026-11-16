@@ -148,7 +148,7 @@ export function SettingsView({
                     connectionMode: e.target.value as ConnectionMode,
                   })
                 }
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <option value="auto">
                   Auto (Live API with Local Fallback)
@@ -170,7 +170,7 @@ export function SettingsView({
                   onUpdateSettings({ ...settings, apiBaseUrl: e.target.value })
                 }
                 placeholder="http://127.0.0.1:8080"
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground"
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </label>
 
@@ -197,7 +197,7 @@ export function SettingsView({
                     })
                   }
                   className={cn(
-                    "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                    "rounded-md border px-2 py-1 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer",
                     settings.apiBaseUrl === preset.url
                       ? "border-primary bg-primary/10 text-primary"
                       : "border-border bg-background text-muted-foreground hover:text-foreground",
@@ -216,7 +216,7 @@ export function SettingsView({
                   onChange={(e) =>
                     onUpdateSettings({ ...settings, tenantId: e.target.value })
                   }
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground"
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </label>
 
@@ -231,7 +231,7 @@ export function SettingsView({
                       bearerToken: e.target.value,
                     })
                   }
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground"
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </label>
             </div>
@@ -239,7 +239,7 @@ export function SettingsView({
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             {testResult ? (
-              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 {testResult.mode === "live" ? (
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                 ) : (

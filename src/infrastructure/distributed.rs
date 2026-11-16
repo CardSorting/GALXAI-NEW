@@ -99,13 +99,14 @@ pub fn read_resp_value<'a, R: AsyncBufRead + Unpin + Send>(
                 Ok(RespValue::Integer(v))
             }
             "$" => {
-                let len = rest
-                    .parse::<isize>()
-                    .map_err(|e| format!("Invalid RESP bulk length '{rest}': {e}"))?;
-                if len < 0 {
+                let Some(ulen) = parse_resp_len(rest)? else {
                     return Ok(RespValue::BulkString(None));
+                };
+                if ulen > MAX_RESP_BULK_BYTES {
+                    return Err(format!(
+                        "RESP bulk length {ulen} exceeds max {MAX_RESP_BULK_BYTES}"
+                    ));
                 }
-                let ulen = len as usize;
                 let mut buf = vec![0u8; ulen + 2];
                 reader
                     .read_exact(&mut buf)
@@ -115,13 +116,15 @@ pub fn read_resp_value<'a, R: AsyncBufRead + Unpin + Send>(
                 Ok(RespValue::BulkString(Some(buf)))
             }
             "*" => {
-                let count = rest
-                    .parse::<isize>()
-                    .map_err(|e| format!("Invalid RESP array length '{rest}': {e}"))?;
-                if count < 0 {
+                let Some(count) = parse_resp_len(rest)? else {
                     return Ok(RespValue::Array(None));
+                };
+                if count > MAX_RESP_ARRAY_LEN {
+                    return Err(format!(
+                        "RESP array length {count} exceeds max {MAX_RESP_ARRAY_LEN}"
+                    ));
                 }
-                let mut items = Vec::with_capacity(count as usize);
+                let mut items = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
                     items.push(read_resp_value(reader).await?);
                 }
@@ -130,6 +133,19 @@ pub fn read_resp_value<'a, R: AsyncBufRead + Unpin + Send>(
             other => Err(format!("Unsupported RESP prefix '{other}'")),
         }
     })
+}
+
+const MAX_RESP_BULK_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RESP_ARRAY_LEN: usize = 65_536;
+
+fn parse_resp_len(rest: &str) -> Result<Option<usize>, String> {
+    let len = rest
+        .parse::<isize>()
+        .map_err(|e| format!("Invalid RESP length '{rest}': {e}"))?;
+    if len < 0 {
+        return Ok(None);
+    }
+    Ok(Some(len as usize))
 }
 
 /// Pure-Rust RESP2 Redis client for multi-replica queue dispatch, distributed lease locking,
@@ -542,6 +558,11 @@ fn read_resp_sync<R: std::io::BufRead>(reader: &mut R) -> Result<RespValue, Fabr
                 return Ok(RespValue::BulkString(None));
             }
             let ulen = len as usize;
+            if ulen > MAX_RESP_BULK_BYTES {
+                return Err(FabricError::BadRequest(format!(
+                    "RESP bulk length {ulen} exceeds max {MAX_RESP_BULK_BYTES}"
+                )));
+            }
             let mut buf = vec![0u8; ulen + 2];
             reader
                 .read_exact(&mut buf)
@@ -556,8 +577,14 @@ fn read_resp_sync<R: std::io::BufRead>(reader: &mut R) -> Result<RespValue, Fabr
             if count < 0 {
                 return Ok(RespValue::Array(None));
             }
-            let mut items = Vec::with_capacity(count as usize);
-            for _ in 0..count {
+            let ucount = count as usize;
+            if ucount > MAX_RESP_ARRAY_LEN {
+                return Err(FabricError::BadRequest(format!(
+                    "RESP array length {ucount} exceeds max {MAX_RESP_ARRAY_LEN}"
+                )));
+            }
+            let mut items = Vec::with_capacity(ucount.min(1024));
+            for _ in 0..ucount {
                 items.push(read_resp_sync(reader)?);
             }
             Ok(RespValue::Array(Some(items)))

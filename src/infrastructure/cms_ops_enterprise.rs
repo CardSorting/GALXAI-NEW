@@ -8,21 +8,16 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::domain::types::{
-    apply_carrier_tracking_event, calculate_promo_discount_cents, AddCartItemRequest, AuditOutcome,
-    CartStatus, CheckoutCartRequest, CmsCart, CmsCartItem, CmsCustomer, CmsOrder, CmsPayment,
-    CmsPermission, CmsPromotion, CmsShipment, CmsShipmentEvent, CreateOrderRequest,
-    CreatePromotionRequest, ExceptionStatus, FabricError, InventoryLevel, MovementKind,
-    OperationalException, OrderLineInput, OrderStatus, PaymentStatus, PaymentWebhookRequest,
-    RecordShipmentEventRequest, ResolveExceptionRequest, TransferInventoryRequest,
-    ValidatePromoRequest, ValidatePromoResponse,
+    calculate_promo_discount_cents, AddCartItemRequest, AuditOutcome, CartRevalidationStatus,
+    CartStatus, CheckoutCartRequest, CmsCart, CmsCartItem, CmsCustomer, CmsOrder, CmsPermission,
+    CmsPromotion, CreateOrderRequest, CreatePromotionRequest, FabricError, OfferResolutionContext,
+    OrderLineInput, ValidatePromoRequest, ValidatePromoResponse,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 use crate::plumbing::crypto::sha256_hex;
 
-const MAX_PROCESSED_EVENTS: usize = 1000;
-
 impl CmsOpsStore {
-    fn cart_identity(
+    pub(crate) fn cart_identity(
         state: &crate::domain::types::OpsSiteState,
         token: Option<&str>,
         guest_token: Option<&str>,
@@ -108,49 +103,134 @@ impl CmsOpsStore {
         let _dist = self.lock_distributed_peers(slug)?;
         let mut state = self.load_for_write(slug, app_id);
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
+        let storefront_id = req
+            .storefront_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "default".to_string());
+        let market = req
+            .market
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "US".to_string());
+        let currency = req
+            .currency
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "USD".to_string());
+        let customer_segment = uid.as_ref().and_then(|u_id| {
+            state
+                .users
+                .iter()
+                .find(|u| &u.user_id == u_id)
+                .and_then(|u| u.customer_id.as_ref())
+                .and_then(|cid| state.customers.iter().find(|c| &c.customer_id == cid))
+                .map(|c| c.segment.clone())
+        });
+        let offer_ctx = OfferResolutionContext {
+            product_id: req.product_id.clone(),
+            variant_id: req.variant_id.clone(),
+            storefront_id: storefront_id.clone(),
+            market: market.clone(),
+            currency: currency.clone(),
+            customer_segment: customer_segment.clone(),
+            quantity: req.quantity,
+            promo_code: req.promo_code.clone(),
+            selections: req.selections.clone(),
+        };
+        let offer = Self::resolve_offer_on_state(&state, &offer_ctx)?;
+        if !offer.eligible {
+            return Err(FabricError::Conflict(
+                offer
+                    .ineligible_reason
+                    .unwrap_or_else(|| "offer is not eligible for purchase".to_string()),
+            ));
+        }
+        if req.quantity < offer.min_qty || offer.max_qty.is_some_and(|mx| req.quantity > mx) {
+            return Err(FabricError::BadRequest(format!(
+                "quantity must satisfy variant bounds ({}..={})",
+                offer.min_qty,
+                offer.max_qty.unwrap_or(999)
+            )));
+        }
         let prod = state
             .products
             .iter()
-            .find(|p| {
-                p.product_id == req.product_id
-                    && p.active
-                    && p.status == crate::domain::types::ProductLifecycleStatus::Active
-            })
+            .find(|p| p.product_id == offer.product_id)
             .cloned()
-            .ok_or_else(|| FabricError::NotFound("product not found or unavailable".to_string()))?;
-
-        let (sku, title, unit_price_cents, variant_id) = match req.variant_id.as_deref() {
-            Some(vid) if !vid.trim().is_empty() => {
-                let var = prod
+            .ok_or_else(|| FabricError::NotFound("product not found".to_string()))?;
+        let base_title = prod
+            .published_snapshot
+            .as_ref()
+            .map(|s| s.content.title.as_str())
+            .unwrap_or(&prod.title);
+        let title = match offer.variant_id.as_deref() {
+            Some(vid) => {
+                let lbl = prod
                     .variants
                     .iter()
                     .find(|v| v.variant_id == vid)
-                    .ok_or_else(|| {
-                        FabricError::NotFound("product variant not found".to_string())
-                    })?;
-                (
-                    var.sku.clone(),
-                    format!("{} ({})", prod.title, var.label),
-                    var.price_cents,
-                    Some(var.variant_id.clone()),
-                )
+                    .map(|v| v.label.as_str())
+                    .unwrap_or(vid);
+                format!("{base_title} ({lbl})")
             }
-            _ => (prod.sku.clone(), prod.title.clone(), prod.price_cents, None),
+            None => base_title.to_string(),
         };
+
+        let existing_qty = state
+            .carts
+            .iter()
+            .find(|c| {
+                c.status == CartStatus::Active
+                    && ((uid.is_some() && c.customer_user_id == uid)
+                        || (ghash.is_some() && c.guest_token_hash == ghash))
+            })
+            .and_then(|c| {
+                c.items
+                    .iter()
+                    .find(|i| i.product_id == offer.product_id && i.variant_id == offer.variant_id)
+                    .map(|i| i.quantity)
+            })
+            .unwrap_or(0);
+        let combined_qty = existing_qty.saturating_add(req.quantity);
+        if combined_qty > 999 || offer.max_qty.is_some_and(|mx| combined_qty > mx) {
+            return Err(FabricError::BadRequest(
+                "cart line quantity exceeds maximum limit".to_string(),
+            ));
+        }
+        if existing_qty > 0 {
+            let recheck = Self::resolve_offer_on_state(
+                &state,
+                &OfferResolutionContext {
+                    quantity: combined_qty,
+                    ..offer_ctx
+                },
+            )?;
+            if !recheck.eligible {
+                return Err(FabricError::Conflict(
+                    recheck
+                        .ineligible_reason
+                        .unwrap_or_else(|| "combined cart quantity unavailable".to_string()),
+                ));
+            }
+        }
 
         let cart = Self::find_or_init_cart_mut(&mut state, &uid, &ghash);
         if let Some(existing) = cart
             .items
             .iter_mut()
-            .find(|i| i.product_id == prod.product_id && i.variant_id == variant_id)
+            .find(|i| i.product_id == offer.product_id && i.variant_id == offer.variant_id)
         {
-            let next_qty = existing.quantity.saturating_add(req.quantity);
-            if next_qty > 999 {
-                return Err(FabricError::BadRequest(
-                    "cart line quantity cannot exceed 999".to_string(),
-                ));
-            }
-            existing.quantity = next_qty;
+            existing.quantity = combined_qty;
+            existing.sku = offer.variant_sku;
+            existing.title = title;
+            existing.unit_price_cents = offer.unit_price_cents;
+            existing.offer_key = Some(offer.offer_key);
+            existing.storefront_id = Some(offer.storefront_id);
+            existing.market = Some(offer.market);
+            existing.promo_code = offer.promo_code;
+            existing.config_snapshot = offer.config_snapshot;
+            existing.offer_evaluated_at = Some(offer.evaluated_at);
         } else {
             if cart.items.len() >= 50 {
                 return Err(FabricError::BadRequest(
@@ -158,12 +238,18 @@ impl CmsOpsStore {
                 ));
             }
             cart.items.push(CmsCartItem {
-                product_id: prod.product_id,
-                variant_id,
-                sku,
+                product_id: offer.product_id,
+                variant_id: offer.variant_id,
+                sku: offer.variant_sku,
                 title,
-                unit_price_cents,
+                unit_price_cents: offer.unit_price_cents,
                 quantity: req.quantity,
+                offer_key: Some(offer.offer_key),
+                storefront_id: Some(offer.storefront_id),
+                market: Some(offer.market),
+                promo_code: offer.promo_code,
+                config_snapshot: offer.config_snapshot,
+                offer_evaluated_at: Some(offer.evaluated_at),
             });
         }
         cart.updated_at = Utc::now();
@@ -216,12 +302,101 @@ impl CmsOpsStore {
                 "shopping cart is empty".to_string(),
             ));
         }
+        let storefront_id = req
+            .storefront_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| cart.items.first().and_then(|i| i.storefront_id.as_deref()))
+            .unwrap_or("default");
+        let market = req
+            .market
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| cart.items.first().and_then(|i| i.market.as_deref()))
+            .unwrap_or("US");
+        let currency = req
+            .currency
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("USD");
+        let revalidation = Self::revalidate_cart_on_state(
+            &state,
+            &cart,
+            storefront_id,
+            market,
+            currency,
+            req.promo_code.as_deref(),
+        )?;
+        if revalidation.overall_status != CartRevalidationStatus::CurrentValid {
+            let detail: Vec<String> = revalidation
+                .lines
+                .iter()
+                .filter(|l| l.status != CartRevalidationStatus::CurrentValid)
+                .map(|l| {
+                    format!(
+                        "{}: {}",
+                        l.product_id,
+                        l.reason
+                            .clone()
+                            .unwrap_or_else(|| format!("{:?}", l.status))
+                    )
+                })
+                .collect();
+            return Err(FabricError::Conflict(format!(
+                "cart revalidation requires confirmation ({:?}): {}",
+                revalidation.overall_status,
+                detail.join("; ")
+            )));
+        }
+        if !req.expected_offer_keys.is_empty() {
+            for item in &cart.items {
+                if let Some(expected_key) = req.expected_offer_keys.get(&item.product_id) {
+                    let current = Self::resolve_offer_on_state(
+                        &state,
+                        &OfferResolutionContext {
+                            product_id: item.product_id.clone(),
+                            variant_id: item.variant_id.clone(),
+                            storefront_id: item
+                                .storefront_id
+                                .clone()
+                                .unwrap_or_else(|| storefront_id.to_string()),
+                            market: item.market.clone().unwrap_or_else(|| market.to_string()),
+                            currency: currency.to_string(),
+                            customer_segment: None,
+                            quantity: item.quantity,
+                            promo_code: req.promo_code.clone().or_else(|| item.promo_code.clone()),
+                            selections: item
+                                .config_snapshot
+                                .as_ref()
+                                .map(|c| c.selections.clone())
+                                .unwrap_or_default(),
+                        },
+                    )?;
+                    if &current.offer_key != expected_key {
+                        return Err(FabricError::Conflict(format!(
+                            "offer snapshot changed for product '{}'; please review updated quote",
+                            item.product_id
+                        )));
+                    }
+                }
+            }
+        }
+        let eff_promo = req
+            .promo_code
+            .clone()
+            .or_else(|| cart.items.iter().find_map(|i| i.promo_code.clone()));
         let cart_items: Vec<OrderLineInput> = cart
             .items
             .iter()
             .map(|i| OrderLineInput {
                 product_id: i.product_id.clone(),
                 quantity: i.quantity,
+                variant_id: i.variant_id.clone(),
+                selections: i
+                    .config_snapshot
+                    .as_ref()
+                    .map(|c| c.selections.clone())
+                    .unwrap_or_default(),
             })
             .collect();
 
@@ -286,7 +461,8 @@ impl CmsOpsStore {
             raw_tok
         };
 
-        let order = Self::create_order_on_state(
+        let pre_order_count = state.orders.len();
+        let order = Self::create_order_on_state_with_context(
             &mut state,
             &effective_tok,
             CreateOrderRequest {
@@ -294,7 +470,7 @@ impl CmsOpsStore {
                 warehouse_id: req.warehouse_id,
                 items: cart_items,
                 discount_cents: None,
-                promo_code: req.promo_code,
+                promo_code: eff_promo,
                 tax_bps: req.tax_bps,
                 shipping_cents: req.shipping_cents,
                 shipping_address: req.shipping_address,
@@ -302,16 +478,20 @@ impl CmsOpsStore {
                 idempotency_key: req.idempotency_key,
                 simulate_payment_timeout: req.simulate_payment_timeout,
             },
+            storefront_id,
+            market,
         )?;
 
-        if let Some(active_cart) = state.carts.iter_mut().find(|c| {
-            c.status == CartStatus::Active
-                && ((uid.is_some() && c.customer_user_id == uid)
-                    || (ghash.is_some() && c.guest_token_hash == ghash))
-        }) {
-            active_cart.items.clear();
-            active_cart.status = CartStatus::CheckedOut;
-            active_cart.updated_at = Utc::now();
+        if state.orders.len() > pre_order_count {
+            if let Some(active_cart) = state.carts.iter_mut().find(|c| {
+                c.status == CartStatus::Active
+                    && ((uid.is_some() && c.customer_user_id == uid)
+                        || (ghash.is_some() && c.guest_token_hash == ghash))
+            }) {
+                active_cart.items.clear();
+                active_cart.status = CartStatus::CheckedOut;
+                active_cart.updated_at = Utc::now();
+            }
         }
         self.save_state(slug, state)?;
         Ok(order)
@@ -370,7 +550,7 @@ impl CmsOpsStore {
             min_order_cents: req.min_order_cents.unwrap_or(0).max(0),
             max_discount_cents: req.max_discount_cents,
             active: true,
-            expires_at: None,
+            expires_at: req.expires_at,
             usage_limit: req.usage_limit,
             used_count: 0,
             created_at: Utc::now(),
@@ -423,474 +603,5 @@ impl CmsOpsStore {
             discount_cents,
             valid: true,
         })
-    }
-
-    pub(crate) fn transfer_inventory_impl(
-        &self,
-        slug: &str,
-        token: &str,
-        req: TransferInventoryRequest,
-    ) -> Result<InventoryLevel, FabricError> {
-        if req.quantity <= 0 || req.from_warehouse_id == req.to_warehouse_id {
-            return Err(FabricError::BadRequest(
-                "transfer requires positive quantity between distinct warehouses".to_string(),
-            ));
-        }
-        let site_lock = self.site_lock(slug);
-        let _guard = site_lock
-            .lock()
-            .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
-        let actor = self.authorize_and_audit(
-            slug,
-            &mut state,
-            token,
-            "inventory.transfer",
-            "product",
-            Some(&req.product_id),
-            CmsPermission::InventoryAdjust,
-        )?;
-        if req.quantity <= 0 {
-            return Err(FabricError::BadRequest(
-                "transfer quantity must be positive".to_string(),
-            ));
-        }
-        if req.from_warehouse_id == req.to_warehouse_id {
-            return Err(FabricError::BadRequest(
-                "source and destination warehouses must differ".to_string(),
-            ));
-        }
-        if !state
-            .warehouses
-            .iter()
-            .any(|w| w.warehouse_id == req.to_warehouse_id)
-        {
-            return Err(FabricError::NotFound(
-                "destination warehouse not found".to_string(),
-            ));
-        }
-        let reason = Self::bounded_text(&req.reason, "transfer reason", 500)?;
-        let now = Utc::now();
-        let src = state
-            .inventory
-            .iter_mut()
-            .find(|l| l.product_id == req.product_id && l.warehouse_id == req.from_warehouse_id)
-            .ok_or_else(|| {
-                FabricError::NotFound("source warehouse inventory missing".to_string())
-            })?;
-        if src.available() < req.quantity {
-            return Err(FabricError::Conflict(
-                "insufficient available inventory in source warehouse".to_string(),
-            ));
-        }
-        src.on_hand -= req.quantity;
-        src.updated_at = now;
-
-        let dest = if let Some(d) = state
-            .inventory
-            .iter_mut()
-            .find(|l| l.product_id == req.product_id && l.warehouse_id == req.to_warehouse_id)
-        {
-            d.on_hand = d.on_hand.saturating_add(req.quantity);
-            d.updated_at = now;
-            d.clone()
-        } else {
-            let nl = InventoryLevel {
-                product_id: req.product_id.clone(),
-                warehouse_id: req.to_warehouse_id.clone(),
-                on_hand: req.quantity,
-                reserved: 0,
-                committed: 0,
-                damaged: 0,
-                quarantined: 0,
-                in_transit: 0,
-                updated_at: now,
-            };
-            state.inventory.push(nl.clone());
-            nl
-        };
-        let tx_ref = format!("xfer_{}", Uuid::new_v4().simple());
-        Self::push_movement(
-            &mut state,
-            &req.product_id,
-            &req.from_warehouse_id,
-            MovementKind::TransferOut,
-            -req.quantity,
-            Some(tx_ref.clone()),
-            reason.clone(),
-            &actor.user_id,
-        );
-        Self::push_movement(
-            &mut state,
-            &req.product_id,
-            &req.to_warehouse_id,
-            MovementKind::TransferIn,
-            req.quantity,
-            Some(tx_ref),
-            reason,
-            &actor.user_id,
-        );
-        self.save_state(slug, state)?;
-        Ok(dest)
-    }
-
-    pub(crate) fn expire_reservations_impl(
-        &self,
-        slug: &str,
-        token: &str,
-    ) -> Result<usize, FabricError> {
-        let site_lock = self.site_lock(slug);
-        let _guard = site_lock
-            .lock()
-            .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
-        let _ = self.authorize_and_audit(
-            slug,
-            &mut state,
-            token,
-            "inventory.expire_reservations",
-            "inventory",
-            None,
-            CmsPermission::InventoryAdjust,
-        )?;
-        let released = Self::sweep_expired_reservations_inner(&mut state, Utc::now());
-        if released > 0 {
-            self.save_state(slug, state)?;
-        }
-        Ok(released)
-    }
-
-    /// Sweeps expired stock reservations across all cached/active sites (used by background cron).
-    pub(crate) fn expire_all_reservations_impl(&self) -> Result<(usize, usize), FabricError> {
-        let slugs: Vec<String> = {
-            let guard = self.states.read();
-            guard.keys().cloned().collect()
-        };
-        let mut sites_swept = 0usize;
-        let mut total_released = 0usize;
-        let now = Utc::now();
-        for slug in slugs {
-            let site_lock = self.site_lock(&slug);
-            let _guard = site_lock
-                .lock()
-                .map_err(|p| FabricError::Internal(p.to_string()))?;
-            let _dist = self.lock_distributed_peers(&slug)?;
-            let mut state = self.load_for_write(&slug, "");
-            sites_swept += 1;
-            let released = Self::sweep_expired_reservations_inner(&mut state, now);
-            if released > 0 {
-                self.save_state(&slug, state)?;
-                total_released += released;
-            }
-        }
-        Ok((sites_swept, total_released))
-    }
-
-    pub(crate) fn capture_payment_impl(
-        &self,
-        slug: &str,
-        token: &str,
-        order_id: &str,
-    ) -> Result<CmsPayment, FabricError> {
-        let site_lock = self.site_lock(slug);
-        let _guard = site_lock
-            .lock()
-            .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
-        let actor = self.authorize_and_audit(
-            slug,
-            &mut state,
-            token,
-            "payments.capture",
-            "order",
-            Some(order_id),
-            CmsPermission::OrdersWrite,
-        )?;
-        let Some(p_idx) = state.payments.iter().position(|p| p.order_id == order_id) else {
-            return Err(FabricError::NotFound("payment not found".to_string()));
-        };
-        if state.payments[p_idx].status == PaymentStatus::Captured {
-            return Ok(state.payments[p_idx].clone());
-        }
-        if matches!(
-            state.payments[p_idx].status,
-            PaymentStatus::Refunded
-                | PaymentStatus::PartiallyRefunded
-                | PaymentStatus::Voided
-                | PaymentStatus::Failed
-        ) {
-            return Err(FabricError::Conflict(format!(
-                "payment in status {:?} cannot be captured",
-                state.payments[p_idx].status
-            )));
-        }
-        if let Some(ord) = state.orders.iter().find(|o| o.order_id == order_id) {
-            if matches!(ord.status, OrderStatus::Cancelled | OrderStatus::Refunded) {
-                return Err(FabricError::Conflict(format!(
-                    "order in status {:?} cannot be captured",
-                    ord.status
-                )));
-            }
-        }
-        state.payments[p_idx].status = PaymentStatus::Captured;
-        let updated = state.payments[p_idx].clone();
-        if let Some(ord) = state.orders.iter_mut().find(|o| o.order_id == order_id) {
-            ord.payment_status = PaymentStatus::Captured;
-            if ord.status == OrderStatus::Pending {
-                ord.status = OrderStatus::Confirmed;
-            }
-            ord.updated_at = Utc::now();
-        }
-        Self::push_audit(
-            &mut state,
-            Some(&actor),
-            "payments.capture",
-            "payment",
-            Some(&updated.payment_id),
-            AuditOutcome::Allowed,
-            None,
-        );
-        self.save_state(slug, state)?;
-        Ok(updated)
-    }
-
-    pub(crate) fn process_payment_webhook_impl(
-        &self,
-        slug: &str,
-        app_id: &str,
-        req: PaymentWebhookRequest,
-    ) -> Result<CmsOrder, FabricError> {
-        let site_lock = self.site_lock(slug);
-        let _guard = site_lock
-            .lock()
-            .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
-        let clean_ev = req.event_id.trim().to_string();
-        if clean_ev.is_empty() {
-            return Err(FabricError::BadRequest("event_id required".to_string()));
-        }
-        // Idempotent consumer check (Scenario 9: event replay protection)
-        if state.processed_event_ids.iter().any(|e| e == &clean_ev) {
-            return state
-                .orders
-                .iter()
-                .find(|o| o.order_id == req.order_id)
-                .cloned()
-                .ok_or_else(|| FabricError::NotFound("order not found".to_string()));
-        }
-        let Some(o_idx) = state.orders.iter().position(|o| o.order_id == req.order_id) else {
-            return Err(FabricError::NotFound("order not found".to_string()));
-        };
-        state.processed_event_ids.insert(0, clean_ev.clone());
-        if state.processed_event_ids.len() > MAX_PROCESSED_EVENTS {
-            state.processed_event_ids.truncate(MAX_PROCESSED_EVENTS);
-        }
-
-        let now = Utc::now();
-        let succeeded = req.outcome.eq_ignore_ascii_case("succeeded")
-            || req.outcome.eq_ignore_ascii_case("captured");
-        let ord_status = state.orders[o_idx].status;
-        let pay_status = state.orders[o_idx].payment_status;
-        let terminal_conflict = (succeeded
-            && matches!(ord_status, OrderStatus::Cancelled | OrderStatus::Refunded))
-            || (!succeeded && pay_status == PaymentStatus::Captured);
-        if terminal_conflict {
-            state.exceptions.insert(
-                0,
-                OperationalException {
-                    exception_id: format!("exc_{}", Uuid::new_v4().simple()),
-                    entity_type: "order".to_string(),
-                    entity_id: req.order_id.clone(),
-                    category: "webhook_terminal_conflict".to_string(),
-                    severity: "high".to_string(),
-                    detected_at: now,
-                    attempt_history: vec![clean_ev.clone()],
-                    owner_user_id: None,
-                    required_action: "Review gateway webhook against terminal order/payment state"
-                        .to_string(),
-                    dependencies: vec![req.order_id.clone()],
-                    status: ExceptionStatus::Open,
-                    evidence: vec![format!(
-                        "Webhook outcome '{}' conflicts with order {:?} / payment {:?}",
-                        req.outcome, ord_status, pay_status
-                    )],
-                    resolution_note: None,
-                    updated_at: now,
-                },
-            );
-        } else if succeeded {
-            state.orders[o_idx].payment_status = PaymentStatus::Captured;
-            if state.orders[o_idx].status == OrderStatus::Pending {
-                state.orders[o_idx].status = OrderStatus::Confirmed;
-            }
-            for pay in state
-                .payments
-                .iter_mut()
-                .filter(|p| p.order_id == req.order_id)
-            {
-                pay.status = PaymentStatus::Captured;
-            }
-            for exc in state
-                .exceptions
-                .iter_mut()
-                .filter(|e| e.entity_id == req.order_id && e.category == "payment_timeout")
-            {
-                exc.status = ExceptionStatus::Resolved;
-                exc.resolution_note = Some(format!(
-                    "Reconciled via delayed webhook ({})",
-                    req.provider_ref
-                ));
-                exc.updated_at = now;
-            }
-        } else {
-            state.orders[o_idx].payment_status = PaymentStatus::Failed;
-            if state.orders[o_idx].status == OrderStatus::Pending {
-                state.orders[o_idx].status = OrderStatus::Cancelled;
-                Self::release_order_reservations(&mut state, &req.order_id, "webhook", now);
-            }
-        }
-        state.orders[o_idx].updated_at = now;
-        Self::push_audit(
-            &mut state,
-            None,
-            "payments.webhook",
-            "order",
-            Some(&req.order_id),
-            AuditOutcome::Allowed,
-            Some(format!("event={} outcome={}", clean_ev, req.outcome)),
-        );
-        let updated = state.orders[o_idx].clone();
-        self.save_state(slug, state)?;
-        Ok(updated)
-    }
-
-    pub(crate) fn record_shipment_event_impl(
-        &self,
-        slug: &str,
-        token: &str,
-        shipment_id: &str,
-        req: RecordShipmentEventRequest,
-    ) -> Result<CmsShipment, FabricError> {
-        let site_lock = self.site_lock(slug);
-        let _guard = site_lock
-            .lock()
-            .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
-        let actor = self.authorize_and_audit(
-            slug,
-            &mut state,
-            token,
-            "shipments.event",
-            "shipment",
-            Some(shipment_id),
-            CmsPermission::FulfillmentShip,
-        )?;
-        let Some(idx) = state
-            .shipments
-            .iter()
-            .position(|s| s.shipment_id == shipment_id)
-        else {
-            return Err(FabricError::NotFound("shipment not found".to_string()));
-        };
-        if state.shipments[idx]
-            .events
-            .iter()
-            .any(|e| e.event_id == req.event_id)
-        {
-            return Ok(state.shipments[idx].clone());
-        }
-        let now = Utc::now();
-        let ev = CmsShipmentEvent {
-            event_id: req.event_id.clone(),
-            status: req.status,
-            detail: Self::bounded_text(&req.detail, "tracking detail", 500)?,
-            occurred_at: now,
-            source: req.source.unwrap_or_else(|| "carrier".to_string()),
-        };
-        let conflict = apply_carrier_tracking_event(&mut state.shipments[idx], ev);
-        let updated = state.shipments[idx].clone();
-        if let Some(reason) = conflict {
-            state.exceptions.insert(
-                0,
-                OperationalException {
-                    exception_id: format!("exc_{}", Uuid::new_v4().simple()),
-                    entity_type: "shipment".to_string(),
-                    entity_id: shipment_id.to_string(),
-                    category: "shipment_contradiction".to_string(),
-                    severity: "high".to_string(),
-                    detected_at: now,
-                    attempt_history: vec![req.event_id],
-                    owner_user_id: Some(actor.user_id),
-                    required_action: "Verify carrier proof-of-delivery and resolve conflict"
-                        .to_string(),
-                    dependencies: vec![updated.order_id.clone()],
-                    status: ExceptionStatus::Open,
-                    evidence: vec![reason],
-                    resolution_note: None,
-                    updated_at: now,
-                },
-            );
-        }
-        self.save_state(slug, state)?;
-        Ok(updated)
-    }
-
-    pub(crate) fn resolve_exception_impl(
-        &self,
-        slug: &str,
-        token: &str,
-        exception_id: &str,
-        req: ResolveExceptionRequest,
-    ) -> Result<OperationalException, FabricError> {
-        let site_lock = self.site_lock(slug);
-        let _guard = site_lock
-            .lock()
-            .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
-        let actor = self.authorize_and_audit(
-            slug,
-            &mut state,
-            token,
-            "exceptions.resolve",
-            "exception",
-            Some(exception_id),
-            CmsPermission::ResolveExceptions,
-        )?;
-        let note = Self::bounded_text(&req.resolution_note, "resolution note", 1000)?;
-        let Some(exc) = state
-            .exceptions
-            .iter_mut()
-            .find(|e| e.exception_id == exception_id)
-        else {
-            return Err(FabricError::NotFound("exception not found".to_string()));
-        };
-        if exc.status == ExceptionStatus::Resolved {
-            return Err(FabricError::Conflict(format!(
-                "exception '{}' is already resolved",
-                exception_id
-            )));
-        }
-        exc.status = req.status;
-        exc.owner_user_id = Some(actor.user_id.clone());
-        exc.resolution_note = Some(note);
-        exc.updated_at = Utc::now();
-        let out = exc.clone();
-        Self::push_audit(
-            &mut state,
-            Some(&actor),
-            "exceptions.resolve",
-            "exception",
-            Some(exception_id),
-            AuditOutcome::Allowed,
-            None,
-        );
-        self.save_state(slug, state)?;
-        Ok(out)
     }
 }

@@ -294,9 +294,13 @@ impl CmsChatStore {
                     created_at: now,
                     updated_at: now,
                 };
+                let new_tid = new_thread.thread_id.clone();
                 threads.insert(0, new_thread);
                 self.evict_excess_threads(slug, &mut threads);
-                0
+                threads
+                    .iter()
+                    .position(|t| t.thread_id == new_tid)
+                    .unwrap_or(0)
             }
         };
 

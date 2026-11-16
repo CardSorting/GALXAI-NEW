@@ -7,7 +7,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::crypto::sha256_hex;
-use crate::domain::interfaces::IR2ObjectStore;
 use crate::domain::types::{
     ChatMessage, FabricError, NormalizedResult, ProviderKind, ResultManifest, RunEvent, RunStatus,
     UsageRecord,
@@ -25,12 +24,11 @@ use crate::plumbing::sync::SharedState;
 /// When opened with a `root_dir`, all writes and deletes are atomically persisted to disk.
 #[derive(Clone, Default)]
 pub struct R2ObjectStore {
-    objects: SharedState<HashMap<String, Vec<u8>>>,
-    cf_etags: SharedState<HashMap<String, String>>,
-    root_dir: Option<PathBuf>,
-    cf_r2: Option<Arc<CloudflareR2Client>>,
-    cf_write_tx:
-        Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<u8>)>>>>,
+    pub(crate) objects: SharedState<HashMap<String, Vec<u8>>>,
+    pub(crate) cf_etags: SharedState<HashMap<String, String>>,
+    pub(crate) root_dir: Option<PathBuf>,
+    pub(crate) cf_r2: Option<Arc<CloudflareR2Client>>,
+    cf_write_tx: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, Vec<u8>)>>>>,
     selective_cas_min_bytes: Option<usize>,
 }
 
@@ -112,7 +110,7 @@ impl R2ObjectStore {
         Ok(())
     }
 
-    fn safe_object_path(root: &Path, key: &str) -> Option<PathBuf> {
+    pub(crate) fn safe_object_path(root: &Path, key: &str) -> Option<PathBuf> {
         let rel = Path::new(key);
         if rel.is_absolute() {
             return None;
@@ -139,7 +137,7 @@ impl R2ObjectStore {
             Err(poisoned) => poisoned.into_inner(),
         };
         if guard.is_none() {
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, Vec<u8>)>();
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Vec<u8>)>(4096);
             let cf_client = Arc::clone(cf);
             handle.spawn(async move {
                 while let Some((k, body)) = rx.recv().await {
@@ -154,11 +152,18 @@ impl R2ObjectStore {
             *guard = Some(tx);
         }
         if let Some(ref tx) = *guard {
-            let _ = tx.send((key.to_string(), data.to_vec()));
+            if let Err(tokio::sync::mpsc::error::TrySendError::Full((k, body))) =
+                tx.try_send((key.to_string(), data.to_vec()))
+            {
+                let tx_clone = tx.clone();
+                handle.spawn(async move {
+                    let _ = tx_clone.send((k, body)).await;
+                });
+            }
         }
     }
 
-    fn persist_local_object(&self, key: &str, data: &[u8]) {
+    pub(crate) fn persist_local_object(&self, key: &str, data: &[u8]) {
         let Some(ref root) = self.root_dir else {
             return;
         };
@@ -186,7 +191,7 @@ impl R2ObjectStore {
         self.persist_local_object(key, data);
     }
 
-    fn remove_persisted_object(&self, key: &str) {
+    pub(crate) fn remove_persisted_object(&self, key: &str) {
         self.cf_etags.write().remove(key);
         if let Some(ref cf) = self.cf_r2 {
             let k = key.to_string();
@@ -216,132 +221,9 @@ impl R2ObjectStore {
         format!("tenants/{tenant_id}/runs/{run_id}/manifest.json")
     }
 
-    pub fn cas_key(tenant_id: &str, hash_hex: &str) -> String {
-        format!("tenants/{tenant_id}/cas/{}", hash_hex.to_ascii_lowercase())
-    }
-
-    /// Check if a hash string is a valid 64-character lowercase/uppercase hex SHA-256 digest.
-    pub fn is_valid_sha256_hex(h: &str) -> bool {
-        crate::crypto::is_valid_sha256_hex(h)
-    }
-
-    /// Stores a blob under its cryptographic SHA-256 digest in the tenant CAS namespace.
-    /// Provides atomic publication and deduplication via put_if_absent.
-    pub fn put_cas_blob(&self, tenant_id: &str, data: Vec<u8>) -> (String, String) {
-        let hash = sha256_hex(&data);
-        let key = Self::cas_key(tenant_id, &hash);
-        self.put_if_absent(&key, data);
-        (key, hash)
-    }
-
-    /// Retrieves a blob by its content hash and verifies cryptographic integrity on read.
-    pub fn get_cas_blob(
-        &self,
-        tenant_id: &str,
-        expected_hash: &str,
-    ) -> Result<Vec<u8>, FabricError> {
-        if !Self::is_valid_sha256_hex(expected_hash) {
-            return Err(FabricError::BadRequest(format!(
-                "invalid CAS SHA-256 hash format: {expected_hash}"
-            )));
-        }
-        let expected_hash_lower = expected_hash.to_ascii_lowercase();
-        let key = Self::cas_key(tenant_id, &expected_hash_lower);
-        let bytes = self.get_bytes(&key)?;
-        let actual_hash = sha256_hex(&bytes);
-        if actual_hash != expected_hash_lower {
-            return Err(FabricError::BadRequest(format!(
-                "CAS integrity verification failed: expected {expected_hash_lower}, got {actual_hash}"
-            )));
-        }
-        Ok(bytes)
-    }
-
-    /// Check if a CAS blob exists for the tenant without loading the entire payload into memory.
-    pub fn cas_blob_exists(&self, tenant_id: &str, hash_hex: &str) -> bool {
-        if !Self::is_valid_sha256_hex(hash_hex) {
-            return false;
-        }
-        let key = Self::cas_key(tenant_id, hash_hex);
-        self.objects.read().contains_key(&key)
-    }
-
-    /// Checks if a CAS blob is actively referenced by any run manifest belonging to the tenant.
-    pub fn is_cas_blob_referenced(&self, tenant_id: &str, hash_hex: &str) -> bool {
-        let hash_lower = hash_hex.to_ascii_lowercase();
-        let prefix = format!("tenants/{tenant_id}/runs/");
-        let guard = self.objects.read();
-        for (k, v) in guard.iter() {
-            if k.starts_with(&prefix) && k.ends_with("/manifest.json") {
-                if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(v) {
-                    if manifest
-                        .input_checksum_sha256
-                        .eq_ignore_ascii_case(&hash_lower)
-                        || manifest
-                            .result_checksum_sha256
-                            .eq_ignore_ascii_case(&hash_lower)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    /// Safely delete a CAS blob from the tenant namespace.
-    /// Rejects deletion with BadRequest if the blob is actively referenced by a run manifest.
-    pub fn delete_cas_blob(&self, tenant_id: &str, hash_hex: &str) -> Result<bool, FabricError> {
-        if !Self::is_valid_sha256_hex(hash_hex) {
-            return Err(FabricError::BadRequest(format!(
-                "invalid CAS SHA-256 hash format: {hash_hex}"
-            )));
-        }
-        if self.is_cas_blob_referenced(tenant_id, hash_hex) {
-            return Err(FabricError::BadRequest(format!(
-                "cannot delete CAS blob '{hash_hex}': actively referenced by tenant run manifest"
-            )));
-        }
-        let key = Self::cas_key(tenant_id, hash_hex);
-        let mut guard = self.objects.write();
-        let removed = guard.remove(&key).is_some();
-        if removed {
-            self.remove_persisted_object(&key);
-        }
-        Ok(removed)
-    }
-
-    /// Garbage collection: scans and deletes unreferenced CAS blobs for the given tenant.
-    /// Referenced blobs are safely retained.
-    pub fn garbage_collect_cas_blobs(&self, tenant_id: &str) -> Result<Vec<String>, FabricError> {
-        let prefix = format!("tenants/{tenant_id}/cas/");
-        let candidate_hashes: Vec<String> = {
-            let guard = self.objects.read();
-            guard
-                .keys()
-                .filter(|k| k.starts_with(&prefix))
-                .filter_map(|k| k.strip_prefix(&prefix).map(|s| s.to_string()))
-                .collect()
-        };
-
-        let mut deleted = Vec::new();
-        for hash in candidate_hashes {
-            if !self.is_cas_blob_referenced(tenant_id, &hash) {
-                let key = Self::cas_key(tenant_id, &hash);
-                let mut guard = self.objects.write();
-                if guard.remove(&key).is_some() {
-                    self.remove_persisted_object(&key);
-                    deleted.push(hash);
-                }
-            }
-        }
-        Ok(deleted)
-    }
-
     pub fn put_bytes(&self, key: &str, data: Vec<u8>) {
-        let mut guard = self.objects.write();
+        self.objects.write().insert(key.to_string(), data.clone());
         self.persist_object(key, &data);
-        guard.insert(key.to_string(), data);
     }
 
     pub fn cached_cf_etag(&self, key: &str) -> Option<String> {
@@ -421,14 +303,19 @@ impl R2ObjectStore {
 
     /// Conditional write: only stores if the key does not already exist (immutable event segments).
     pub fn put_if_absent(&self, key: &str, data: Vec<u8>) -> bool {
-        let mut guard = self.objects.write();
-        if guard.contains_key(key) {
-            false
-        } else {
+        let inserted = {
+            let mut guard = self.objects.write();
+            if guard.contains_key(key) {
+                false
+            } else {
+                guard.insert(key.to_string(), data.clone());
+                true
+            }
+        };
+        if inserted {
             self.persist_object(key, &data);
-            guard.insert(key.to_string(), data);
-            true
         }
+        inserted
     }
 
     pub fn get_bytes(&self, key: &str) -> Result<Vec<u8>, FabricError> {
@@ -669,6 +556,7 @@ impl R2ObjectStore {
                 events.push(ev);
             }
         }
+        events.sort_by_key(|e| e.id);
         Ok(events)
     }
 
@@ -789,47 +677,5 @@ impl R2ObjectStore {
             });
         }
         Ok(manifest)
-    }
-}
-
-impl IR2ObjectStore for R2ObjectStore {
-    fn put_bytes(&self, key: &str, data: Vec<u8>) {
-        R2ObjectStore::put_bytes(self, key, data);
-    }
-
-    fn put_if_absent(&self, key: &str, data: Vec<u8>) -> bool {
-        R2ObjectStore::put_if_absent(self, key, data)
-    }
-
-    fn get_bytes(&self, key: &str) -> Result<Vec<u8>, FabricError> {
-        R2ObjectStore::get_bytes(self, key)
-    }
-
-    fn load_manifest(&self, tenant_id: &str, run_id: &str) -> Result<ResultManifest, FabricError> {
-        R2ObjectStore::load_manifest(self, tenant_id, run_id)
-    }
-
-    fn put_cas_blob(&self, tenant_id: &str, data: Vec<u8>) -> (String, String) {
-        R2ObjectStore::put_cas_blob(self, tenant_id, data)
-    }
-
-    fn get_cas_blob(&self, tenant_id: &str, expected_hash: &str) -> Result<Vec<u8>, FabricError> {
-        R2ObjectStore::get_cas_blob(self, tenant_id, expected_hash)
-    }
-
-    fn cas_blob_exists(&self, tenant_id: &str, hash_hex: &str) -> bool {
-        R2ObjectStore::cas_blob_exists(self, tenant_id, hash_hex)
-    }
-
-    fn is_cas_blob_referenced(&self, tenant_id: &str, hash_hex: &str) -> bool {
-        R2ObjectStore::is_cas_blob_referenced(self, tenant_id, hash_hex)
-    }
-
-    fn delete_cas_blob(&self, tenant_id: &str, hash_hex: &str) -> Result<bool, FabricError> {
-        R2ObjectStore::delete_cas_blob(self, tenant_id, hash_hex)
-    }
-
-    fn garbage_collect_cas_blobs(&self, tenant_id: &str) -> Result<Vec<String>, FabricError> {
-        R2ObjectStore::garbage_collect_cas_blobs(self, tenant_id)
     }
 }

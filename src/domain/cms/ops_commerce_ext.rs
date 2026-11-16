@@ -3,12 +3,12 @@
 //! Product Variants, Payment Attempts, Fulfillment/Shipment Lifecycles,
 //! Return Dispositions, Operational Exceptions, and Pure Business Policy Rules (0% I/O).
 
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::cms::ops_commerce::{CmsOrder, CmsShipment, OrderLineInput, PaymentStatus};
+pub use crate::domain::cms::product_domain::CmsProductVariant;
+use crate::domain::cms::product_domain::ResolvedConfiguration;
 use crate::domain::FabricError;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,16 +18,6 @@ pub enum ProductLifecycleStatus {
     #[default]
     Active,
     Archived,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CmsProductVariant {
-    pub variant_id: String,
-    pub sku: String,
-    pub label: String,
-    pub price_cents: i64,
-    #[serde(default)]
-    pub attributes: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +70,18 @@ pub struct CmsCartItem {
     pub title: String,
     pub unit_price_cents: i64,
     pub quantity: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storefront_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promo_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_snapshot: Option<ResolvedConfiguration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_evaluated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

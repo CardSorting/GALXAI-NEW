@@ -83,4 +83,6 @@ The commission simulation engine also models completed-result reuse and concurre
 - `JoyRideSingleFlightOnly` combines the two; Commission 13's sequential repetitive case shows no added capacity benefit from single-flight over JoyRide alone.
 - Direct bypass remains necessary when requests are cold, high churn, side-effecting, or fail freshness/safety checks.
 
+In the live runtime (`src/core/joyride/engine.rs`), pressure eviction (`trim_pressure`, `evict_task_under_pressure`, `evict_kind_under_pressure`, `evict_under_pressure`) sorts candidate entries in a single O(N log N) pass prioritizing stale and TTL-expired items first, and invalidates transient pre-dispatch run rejections (`invalidate_idempotent_run`) without pinning failed idempotency keys.
+
 The Commission 12 selector and Commission 13 capacity selector use different offline rules. Their thresholds are not live runtime policy. See [KB-06](06-execution-strategies-and-candidate-study.md) for the exact logic and the 7-to-39 competing-completion finding.

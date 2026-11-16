@@ -466,7 +466,17 @@ impl JoyRideEngine {
     }
 
     /// Trim pressure: evicts LRU entries according to priority rank until target is freed.
+    fn entry_stale_or_expired(entry: &JoyRideCacheEntry, now: u64) -> u8 {
+        let expired = entry.ttl_ms > 0 && now > entry.created_at_ms.saturating_add(entry.ttl_ms);
+        if entry.stale_reason.is_some() || expired {
+            0
+        } else {
+            1
+        }
+    }
+
     pub fn trim_pressure(&self, emergency: bool) -> JoyRideTrimResult {
+        let now = Self::now_ms();
         let mut guard = self.state.write();
         let target_bytes = if emergency {
             guard.emergency_trim_events += 1;
@@ -476,37 +486,46 @@ impl JoyRideEngine {
             self.budget.max_total_bytes / 2
         };
 
-        let mut trimmed_count = 0;
-        let mut freed = 0;
+        let mut current_total: usize = guard.entries.values().map(|e| e.estimated_bytes).sum();
+        if current_total <= target_bytes {
+            return JoyRideTrimResult {
+                trimmed_entries: 0,
+                freed_bytes: 0,
+                reason: if emergency {
+                    JoyRideInvalidationReason::EmergencyPressure
+                } else {
+                    JoyRideInvalidationReason::MemoryPressure
+                },
+            };
+        }
 
-        while !guard.entries.is_empty() {
-            let current_total: usize = guard.entries.values().map(|e| e.estimated_bytes).sum();
-            if current_total <= target_bytes {
-                break;
-            }
-
-            // Find best candidate for eviction:
-            // Stale entries first (0), then lowest eviction_rank, then oldest last_accessed_at_ms
-            let candidate_key = guard
-                .entries
-                .values()
-                .min_by_key(|e| {
+        let mut ranked: Vec<((u8, u8, u64, u64), String)> = guard
+            .entries
+            .values()
+            .map(|e| {
+                (
                     (
-                        if e.stale_reason.is_some() { 0u8 } else { 1u8 },
+                        Self::entry_stale_or_expired(e, now),
                         e.cache_kind.eviction_rank(),
                         e.last_accessed_at_ms,
                         e.insertion_order,
-                    )
-                })
-                .map(|e| e.key.clone());
+                    ),
+                    e.key.clone(),
+                )
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0));
 
-            if let Some(key) = candidate_key {
-                if let Some(entry) = Self::remove_and_cleanup(&mut guard, &key, true) {
-                    freed += entry.estimated_bytes;
-                    trimmed_count += 1;
-                }
-            } else {
+        let mut trimmed_count = 0;
+        let mut freed = 0;
+        for (_, key) in ranked {
+            if current_total <= target_bytes {
                 break;
+            }
+            if let Some(entry) = Self::remove_and_cleanup(&mut guard, &key, true) {
+                current_total = current_total.saturating_sub(entry.estimated_bytes);
+                freed += entry.estimated_bytes;
+                trimmed_count += 1;
             }
         }
 
@@ -542,35 +561,40 @@ impl JoyRideEngine {
         max_task_bytes: usize,
         required_space: usize,
     ) {
-        while !guard.entries.is_empty() {
-            let current_task: usize = guard
-                .entries
-                .values()
-                .filter(|e| e.owner_task_id == task_id)
-                .map(|e| e.estimated_bytes)
-                .sum();
-            if current_task + required_space <= max_task_bytes {
-                break;
-            }
-
-            let candidate = guard
-                .entries
-                .values()
-                .filter(|e| e.owner_task_id == task_id)
-                .min_by_key(|e| {
+        let now = Self::now_ms();
+        let mut current_task: usize = guard
+            .entries
+            .values()
+            .filter(|e| e.owner_task_id == task_id)
+            .map(|e| e.estimated_bytes)
+            .sum();
+        if current_task + required_space <= max_task_bytes {
+            return;
+        }
+        let mut ranked: Vec<((u8, u8, u64, u64), String)> = guard
+            .entries
+            .values()
+            .filter(|e| e.owner_task_id == task_id)
+            .map(|e| {
+                (
                     (
-                        if e.stale_reason.is_some() { 0u8 } else { 1u8 },
+                        Self::entry_stale_or_expired(e, now),
                         e.cache_kind.eviction_rank(),
                         e.last_accessed_at_ms,
                         e.insertion_order,
-                    )
-                })
-                .map(|e| e.key.clone());
+                    ),
+                    e.key.clone(),
+                )
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0));
 
-            if let Some(key) = candidate {
-                Self::remove_and_cleanup(guard, &key, true);
-            } else {
+        for (_, key) in ranked {
+            if current_task + required_space <= max_task_bytes {
                 break;
+            }
+            if let Some(removed) = Self::remove_and_cleanup(guard, &key, true) {
+                current_task = current_task.saturating_sub(removed.estimated_bytes);
             }
         }
     }
@@ -582,34 +606,39 @@ impl JoyRideEngine {
         required_space: usize,
     ) {
         guard.pressure_trim_events += 1;
-        while !guard.entries.is_empty() {
-            let current_kind: usize = guard
-                .entries
-                .values()
-                .filter(|e| e.cache_kind == kind)
-                .map(|e| e.estimated_bytes)
-                .sum();
+        let now = Self::now_ms();
+        let mut current_kind: usize = guard
+            .entries
+            .values()
+            .filter(|e| e.cache_kind == kind)
+            .map(|e| e.estimated_bytes)
+            .sum();
+        if current_kind + required_space <= kind_budget {
+            return;
+        }
+        let mut ranked: Vec<((u8, u64, u64), String)> = guard
+            .entries
+            .values()
+            .filter(|e| e.cache_kind == kind)
+            .map(|e| {
+                (
+                    (
+                        Self::entry_stale_or_expired(e, now),
+                        e.last_accessed_at_ms,
+                        e.insertion_order,
+                    ),
+                    e.key.clone(),
+                )
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (_, key) in ranked {
             if current_kind + required_space <= kind_budget {
                 break;
             }
-
-            let candidate = guard
-                .entries
-                .values()
-                .filter(|e| e.cache_kind == kind)
-                .min_by_key(|e| {
-                    (
-                        if e.stale_reason.is_some() { 0u8 } else { 1u8 },
-                        e.last_accessed_at_ms,
-                        e.insertion_order,
-                    )
-                })
-                .map(|e| e.key.clone());
-
-            if let Some(key) = candidate {
-                Self::remove_and_cleanup(guard, &key, true);
-            } else {
-                break;
+            if let Some(removed) = Self::remove_and_cleanup(guard, &key, true) {
+                current_kind = current_kind.saturating_sub(removed.estimated_bytes);
             }
         }
     }
@@ -620,29 +649,34 @@ impl JoyRideEngine {
         required_space: usize,
     ) {
         guard.pressure_trim_events += 1;
-        while !guard.entries.is_empty() {
-            let current_total: usize = guard.entries.values().map(|e| e.estimated_bytes).sum();
-            if current_total + required_space <= budget.max_total_bytes {
-                break;
-            }
-
-            let candidate = guard
-                .entries
-                .values()
-                .min_by_key(|e| {
+        let now = Self::now_ms();
+        let mut current_total: usize = guard.entries.values().map(|e| e.estimated_bytes).sum();
+        if current_total + required_space <= budget.max_total_bytes {
+            return;
+        }
+        let mut ranked: Vec<((u8, u8, u64, u64), String)> = guard
+            .entries
+            .values()
+            .map(|e| {
+                (
                     (
-                        if e.stale_reason.is_some() { 0u8 } else { 1u8 },
+                        Self::entry_stale_or_expired(e, now),
                         e.cache_kind.eviction_rank(),
                         e.last_accessed_at_ms,
                         e.insertion_order,
-                    )
-                })
-                .map(|e| e.key.clone());
+                    ),
+                    e.key.clone(),
+                )
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0));
 
-            if let Some(key) = candidate {
-                Self::remove_and_cleanup(guard, &key, true);
-            } else {
+        for (_, key) in ranked {
+            if current_total + required_space <= budget.max_total_bytes {
                 break;
+            }
+            if let Some(removed) = Self::remove_and_cleanup(guard, &key, true) {
+                current_total = current_total.saturating_sub(removed.estimated_bytes);
             }
         }
     }

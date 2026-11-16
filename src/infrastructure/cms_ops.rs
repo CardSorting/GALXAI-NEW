@@ -207,9 +207,7 @@ impl CmsOpsStore {
                 .get_ver_sync(&Self::redis_state_key(slug), &Self::redis_ver_key(slug))
                 .ok();
             if let (Some(entry), Some(ver)) = (cached.as_ref(), rv) {
-                if (ver > 0 && entry.state.state_version >= ver)
-                    || (ver == 0 && entry.state.state_version <= 1)
-                {
+                if ver > 0 && entry.state.state_version >= ver {
                     return Ok(Arc::clone(&entry.state));
                 }
             }
@@ -445,6 +443,9 @@ impl CmsOpsStore {
                 variants: Vec::new(),
                 supplier_id: Some("sup_zenith".to_string()),
                 created_at: now,
+                slug: "pro-workspace-license".to_string(),
+                published_at: Some(now),
+                ..Default::default()
             };
             let p2 = CmsProduct {
                 product_id: "prod_hardware_key".to_string(),
@@ -458,9 +459,37 @@ impl CmsOpsStore {
                 variants: Vec::new(),
                 supplier_id: Some("sup_zenith".to_string()),
                 created_at: now,
+                slug: "nfc-titanium-pass".to_string(),
+                published_at: Some(now),
+                ..Default::default()
             };
             for (prod, qty) in [(p1, 50), (p2, 25)] {
                 let prod_id = prod.product_id.clone();
+                state
+                    .slug_registry
+                    .push(crate::domain::types::SlugHistoryEntry {
+                        slug: prod.slug.clone(),
+                        storefront_id: "default".to_string(),
+                        product_id: prod_id.clone(),
+                        is_canonical: true,
+                        created_at: now,
+                        retired_at: None,
+                    });
+                state.product_projections.search_index.push(
+                    crate::domain::types::SearchProjectionDoc {
+                        product_id: prod_id.clone(),
+                        slug: prod.slug.clone(),
+                        title: prod.title.clone(),
+                        category: prod.category.clone(),
+                        price_cents: prod.price_cents,
+                        currency: prod.currency.clone(),
+                        publish_state: prod.publish_state,
+                        storefront_visibility: prod.storefront_visibility.clone(),
+                        available_qty: qty,
+                        source_version: prod.version,
+                        updated_at: now,
+                    },
+                );
                 state.products.push(prod);
                 state.inventory.push(InventoryLevel {
                     product_id: prod_id.clone(),
@@ -645,5 +674,56 @@ impl CmsOpsStore {
         max_len: usize,
     ) -> Result<String, FabricError> {
         normalize_reason(raw, field, max_len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::types::CmsRole;
+
+    fn mk_user(id: &str, role: CmsRole) -> PortalUser {
+        PortalUser {
+            user_id: id.into(),
+            email: format!("{id}@example.com"),
+            display_name: id.into(),
+            account_kind: role.account_kind(),
+            role,
+            status: UserStatus::Active,
+            team: None,
+            customer_id: (!role.is_staff()).then(|| id.into()),
+            created_at: Utc::now(),
+            last_login_at: None,
+        }
+    }
+
+    #[test]
+    fn lockout_and_staff_session_survival_under_saturation() {
+        let mut s = OpsSiteState::default();
+        for _ in 0..5 {
+            CmsOpsStore::record_login_failure(&mut s, "victim@example.com");
+        }
+        assert!(s.login_failures["victim@example.com"]
+            .locked_until
+            .is_some());
+        for i in 0..1050 {
+            CmsOpsStore::record_login_failure(&mut s, &format!("spray_{i}@example.com"));
+        }
+        assert!(s
+            .login_failures
+            .get("victim@example.com")
+            .and_then(|v| v.locked_until)
+            .is_some());
+
+        let staff = mk_user("usr_staff", CmsRole::SiteOwner);
+        CmsOpsStore::issue_session(&mut s, &staff);
+        for i in 0..1050 {
+            let cust = mk_user(&format!("cust_{i}"), CmsRole::CustomerStandard);
+            CmsOpsStore::issue_session(&mut s, &cust);
+        }
+        assert!(s
+            .sessions
+            .iter()
+            .any(|sess| sess.user_id == "usr_staff" && !sess.revoked));
     }
 }

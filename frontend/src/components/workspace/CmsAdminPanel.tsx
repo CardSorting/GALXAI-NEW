@@ -5,16 +5,23 @@ import { CmsAdminAuthBar } from "@/components/workspace/CmsAdminAuthBar";
 import { CmsAdminCommerceView } from "@/components/workspace/CmsAdminCommerceView";
 import { CmsAdminRbacView } from "@/components/workspace/CmsAdminRbacView";
 import { CmsAdminSupportView } from "@/components/workspace/CmsAdminSupportView";
-import { useParams } from "react-router-dom";
+import { ProductIntegrityDrawer } from "@/components/workspace/ProductIntegrityDrawer";
+import { WorkspaceSubHeader } from "@/components/workspace/WorkspaceSubHeader";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   createPromotion,
   expireReservations,
   formatCents,
+  getCatalogQuality,
   portalFetch,
+  publishProduct,
+  rebuildProductProjections,
+  reconcileProductProjections,
   resolveApiBase,
   resolveException,
   resolveTenantBearer,
   transferInventory,
+  unpublishProduct,
   type AuthSessionResponse,
   type CustomerDetailResponse,
   type OpsWorkspaceSnapshot,
@@ -31,7 +38,9 @@ type AdminTab = "overview" | "customers" | "catalog" | "orders" | "tickets" | "r
 export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
   const { appId = "" } = useParams<{ appId: string }>();
   const nowIso = new Date().toISOString();
-  const app: BuilderApp = apps.find((a) => a.id === appId) ?? {
+  const matchedApp = apps.find((a) => a.id === appId);
+  const appMissing = Boolean(appId && !matchedApp && apps.length > 0);
+  const app: BuilderApp = matchedApp ?? {
     id: appId,
     name: appId || "CMS App",
     description: "",
@@ -59,7 +68,18 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
   });
   const [session, setSession] = useState<AuthSessionResponse | null>(null);
   const [snapshot, setSnapshot] = useState<OpsWorkspaceSnapshot | null>(null);
-  const [tab, setTab] = useState<AdminTab>("overview");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get("tab") as AdminTab | null;
+  const tab: AdminTab = rawTab && ["overview", "customers", "catalog", "orders", "tickets", "returns", "tasks", "rbac", "audit"].includes(rawTab)
+    ? rawTab
+    : "overview";
+  const setTab = useCallback(
+    (next: AdminTab) => {
+      setSearchParams({ tab: next }, { replace: true });
+    },
+    [setSearchParams],
+  );
+  const [inspectProductId, setInspectProductId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [curPassword, setCurPassword] = useState("");
@@ -121,12 +141,16 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
   }, [baseUrl, loadSnapshot, persistToken, siteRef, tenantBearer]);
 
   useEffect(() => {
+    if (appMissing) {
+      setError(null);
+      return;
+    }
     if (token) {
       void loadSnapshot(token);
     } else if (siteRef) {
       void handleOwnerSso();
     }
-  }, [siteRef]);
+  }, [siteRef, appMissing]);
 
   const handleLogin = async (email: string, password: string, required_portal: "admin" | "customer") => {
     const auth = await portalFetch<AuthSessionResponse>(baseUrl, siteRef, "/auth/login", {
@@ -198,6 +222,12 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background">
+      <WorkspaceSubHeader
+        appId={app.id}
+        apps={apps}
+        currentMode="admin"
+        subtitle="Customer Auth, Staff RBAC, Unified Commerce & Commission 18 Product Integrity"
+      />
       <CmsAdminAuthBar
         app={app}
         siteRef={siteRef}
@@ -210,8 +240,32 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
       />
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        {appMissing && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300"
+          >
+            <span>
+              App <code className="font-mono font-semibold">{appId}</code> is not in the active workspace list. Switch to an existing app or return to Studio.
+            </span>
+            <div className="flex items-center gap-2">
+              <Link
+                to={`/admin/${apps[0].id}`}
+                className="rounded-lg border border-amber-500/40 bg-background px-2.5 py-1 font-medium text-foreground hover:bg-muted"
+              >
+                Open {apps[0].name}
+              </Link>
+              <Link
+                to="/studio"
+                className="rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:opacity-90"
+              >
+                Go to Studio
+              </Link>
+            </div>
+          </div>
+        )}
         {error && (
-          <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
             {error}
           </div>
         )}
@@ -255,28 +309,33 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
               <div
                 role="tablist"
                 aria-label="Operations sections"
-                className="flex flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1"
+                className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full rounded-xl border border-border bg-card p-1"
               >
                 {visibleTabs.map((t, idx) => (
                   <button
                     key={t.id}
+                    id={`admin-tab-${t.id}`}
                     type="button"
                     role="tab"
                     aria-selected={activeTab === t.id}
+                    aria-controls={`admin-panel-${t.id}`}
                     onClick={() => setTab(t.id)}
                     onKeyDown={(e) => {
-                      if (e.key === "ArrowRight") {
+                      let nextIdx: number | null = null;
+                      if (e.key === "ArrowRight") nextIdx = (idx + 1) % visibleTabs.length;
+                      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + visibleTabs.length) % visibleTabs.length;
+                      else if (e.key === "Home") nextIdx = 0;
+                      else if (e.key === "End") nextIdx = visibleTabs.length - 1;
+                      if (nextIdx !== null) {
                         e.preventDefault();
-                        setTab(visibleTabs[(idx + 1) % visibleTabs.length].id);
-                      } else if (e.key === "ArrowLeft") {
-                        e.preventDefault();
-                        setTab(visibleTabs[(idx - 1 + visibleTabs.length) % visibleTabs.length].id);
+                        setTab(visibleTabs[nextIdx].id);
+                        (e.currentTarget.parentElement?.children[nextIdx] as HTMLElement | undefined)?.focus();
                       }
                     }}
                     className={
                       activeTab === t.id
-                        ? "inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground cursor-pointer"
-                        : "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                        ? "inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                        : "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
                     }
                   >
                     <span>{t.label}</span>
@@ -304,6 +363,12 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
               </button>
             </div>
 
+            <div
+              id={`admin-panel-${activeTab}`}
+              role="tabpanel"
+              aria-labelledby={`admin-tab-${activeTab}`}
+              className="focus:outline-none"
+            >
             {activeTab === "overview" && (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -336,16 +401,50 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                       Open Exceptions: {snapshot.counters.open_exceptions ?? 0} · Approvals: {snapshot.counters.open_tasks}
                     </div>
                   </button>
-                  <div className="rounded-xl border border-border bg-card p-4">
-                    <div className="text-[11px] text-muted-foreground">Users (Staff vs Customer)</div>
-                    <div className="mt-1 text-lg font-bold text-foreground">
-                      {snapshot.counters.staff_count} / {snapshot.counters.customer_user_count}
-                    </div>
-                    <div className="text-[11px] text-muted-foreground">
-                      CRM Customers: {snapshot.counters.total_customers}
+                  <div className="rounded-xl border border-border bg-card p-4 flex flex-col justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] text-muted-foreground">Users (Staff vs Customer)</div>
+                      <div className="mt-1 text-lg font-bold text-foreground">
+                        {snapshot.counters.staff_count} / {snapshot.counters.customer_user_count}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        CRM Customers: {snapshot.counters.total_customers}
+                      </div>
                     </div>
                   </div>
                 </div>
+
+                {isStaff && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(has("catalog:read") || has("inventory:read")) && (
+                      <button
+                        type="button"
+                        onClick={() => setTab("catalog")}
+                        className="rounded-lg border border-primary/35 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                      >
+                        Catalog &amp; C18 Product Integrity
+                      </button>
+                    )}
+                    {(has("orders:read") || has("fulfillment:ship")) && (
+                      <button
+                        type="button"
+                        onClick={() => setTab("orders")}
+                        className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                      >
+                        Orders &amp; Fulfillment
+                      </button>
+                    )}
+                    {has("users:read") && (
+                      <button
+                        type="button"
+                        onClick={() => setTab("rbac")}
+                        className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                      >
+                        Users &amp; RBAC
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="rounded-xl border border-border bg-card p-4 text-xs space-y-2">
                   <h2 className="text-sm font-semibold">Granted RBAC Permissions ({perms.length})</h2>
@@ -387,27 +486,29 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   <input
                     type="password"
                     required
+                    aria-label="Current password"
                     value={curPassword}
                     onChange={(e) => setCurPassword(e.target.value)}
                     placeholder="Current password"
-                    className="rounded-lg border border-border bg-background px-2.5 py-1.5"
+                    className="rounded-lg border border-border bg-background px-2.5 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   />
                   <input
                     type="password"
                     required
+                    aria-label="New password"
                     minLength={8}
                     value={nextPassword}
                     onChange={(e) => setNextPassword(e.target.value)}
                     placeholder="New password (8+ chars)"
-                    className="rounded-lg border border-border bg-background px-2.5 py-1.5"
+                    className="rounded-lg border border-border bg-background px-2.5 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   />
                   <button
                     type="submit"
-                    className="rounded-lg border border-border bg-background px-3 py-1.5 font-semibold hover:bg-muted cursor-pointer"
+                    className="rounded-lg border border-border bg-background px-3 py-1.5 font-semibold hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
                   >
                     Update Password
                   </button>
-                  {pwdMsg && <span className="text-emerald-600 dark:text-emerald-400">{pwdMsg}</span>}
+                  {pwdMsg && <span role="status" className="text-emerald-600 dark:text-emerald-400">{pwdMsg}</span>}
                 </form>
               </div>
             )}
@@ -483,6 +584,27 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   });
                   await loadSnapshot(token);
                 }}
+                onToggleProductPublish={async (productId, nextPublished) => {
+                  if (nextPublished) {
+                    await publishProduct(baseUrl, siteRef, token, productId, tenantBearer);
+                  } else {
+                    await unpublishProduct(baseUrl, siteRef, token, productId, tenantBearer);
+                  }
+                  await loadSnapshot(token);
+                }}
+                onRebuildProjections={async () => {
+                  await rebuildProductProjections(baseUrl, siteRef, token, tenantBearer);
+                  await loadSnapshot(token);
+                }}
+                onReconcileProjections={async () => {
+                  const rep = await reconcileProductProjections(baseUrl, siteRef, token, tenantBearer);
+                  await loadSnapshot(token);
+                  return rep;
+                }}
+                onInspectCatalogQuality={() =>
+                  getCatalogQuality(baseUrl, siteRef, token, tenantBearer)
+                }
+                onOpenProductIntegrity={(productId) => setInspectProductId(productId)}
                 onFulfillOrder={async (orderId, carrier, tracking_number) => {
                   await portalFetch(baseUrl, siteRef, `/ops/orders/${orderId}/fulfill`, {
                     method: "POST",
@@ -616,9 +738,21 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                 }
               />
             )}
+            </div>
           </>
         )}
       </div>
+      <ProductIntegrityDrawer
+        open={Boolean(inspectProductId)}
+        onClose={() => setInspectProductId(null)}
+        baseUrl={baseUrl}
+        siteRef={siteRef}
+        token={token}
+        tenantBearer={tenantBearer}
+        productId={inspectProductId}
+        canWrite={has("catalog:write")}
+        onMutated={() => loadSnapshot(token)}
+      />
     </div>
   );
 }

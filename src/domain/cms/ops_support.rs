@@ -15,6 +15,13 @@ use crate::domain::cms::ops_commerce_ext::{
     CmsCart, CmsCheckoutSession, CmsPaymentAttempt, CmsPromotion, OperationalException,
     ReturnDisposition,
 };
+use crate::domain::cms::product_contracts::{
+    CatalogFinding, CatalogImportBatch, ProductDomainEvent, ProductProjectionsState,
+    SlugHistoryEntry,
+};
+use crate::domain::cms::product_domain::{
+    CategoryRecord, ProductAttributeDefinition, ProductRelationship, SkuMappingHistory,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -211,6 +218,24 @@ pub struct OpsSiteState {
     pub processed_event_ids: Vec<String>,
     #[serde(default = "default_policy_version")]
     pub policy_version: String,
+    #[serde(default)]
+    pub attribute_definitions: Vec<ProductAttributeDefinition>,
+    #[serde(default)]
+    pub categories: Vec<CategoryRecord>,
+    #[serde(default)]
+    pub slug_registry: Vec<SlugHistoryEntry>,
+    #[serde(default)]
+    pub product_relationships: Vec<ProductRelationship>,
+    #[serde(default)]
+    pub product_events: Vec<ProductDomainEvent>,
+    #[serde(default)]
+    pub product_projections: ProductProjectionsState,
+    #[serde(default)]
+    pub import_batches: Vec<CatalogImportBatch>,
+    #[serde(default)]
+    pub catalog_findings: Vec<CatalogFinding>,
+    #[serde(default)]
+    pub sku_history: Vec<SkuMappingHistory>,
 }
 
 fn default_policy_version() -> String {
@@ -378,12 +403,23 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
             },
             customers: own_customers,
             suppliers: Vec::new(),
-            products: state
-                .products
-                .iter()
-                .filter(|p| p.active)
-                .cloned()
-                .collect(),
+            products: {
+                let now = chrono::Utc::now();
+                state
+                    .products
+                    .iter()
+                    .filter(|p| {
+                        p.active
+                            && p.publish_state
+                                .is_customer_visible(p.scheduled_publish_at, now)
+                    })
+                    .map(|p| {
+                        let mut clean = p.clone();
+                        clean.draft_content = None;
+                        clean
+                    })
+                    .collect()
+            },
             warehouses: Vec::new(),
             inventory: state
                 .inventory

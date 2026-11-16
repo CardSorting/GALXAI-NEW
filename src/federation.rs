@@ -210,10 +210,10 @@ impl PoolCoordinatorDO {
             });
         }
 
-        let selected_shard = match &pool.policy {
+        let ordered_ids: Vec<String> = match &pool.policy {
             SelectionPolicy::LeastLoaded => {
                 eligible_shards.sort_by_key(|s| (s.active_leases.len(), s.shard_id.clone()));
-                eligible_shards.remove(0)
+                eligible_shards.into_iter().map(|s| s.shard_id).collect()
             }
             SelectionPolicy::ProviderPreference(prefs) => {
                 eligible_shards.sort_by_key(|s| {
@@ -223,34 +223,38 @@ impl PoolCoordinatorDO {
                         .unwrap_or(usize::MAX);
                     (rank, s.active_leases.len(), s.shard_id.clone())
                 });
-                eligible_shards.remove(0)
+                eligible_shards.into_iter().map(|s| s.shard_id).collect()
             }
             SelectionPolicy::RoundRobin => {
-                let idx = coord.rr_cursor % eligible_shards.len();
+                let start = coord.rr_cursor % eligible_shards.len();
                 coord.rr_cursor = coord.rr_cursor.wrapping_add(1);
-                eligible_shards.remove(idx)
+                let mut rotated = Vec::with_capacity(eligible_shards.len());
+                for i in 0..eligible_shards.len() {
+                    let idx = (start + i) % eligible_shards.len();
+                    rotated.push(eligible_shards[idx].shard_id.clone());
+                }
+                rotated
             }
         };
 
         let lease_id = format!("lease_{}", Uuid::new_v4().simple());
+        let Some(updated_shard) =
+            self.ledger
+                .acquire_shard_lease_atomic(tenant_id, &ordered_ids, &lease_id, now)?
+        else {
+            return Err(FabricError::NoAvailableCapacity {
+                pool_id: self.pool_id.clone(),
+            });
+        };
+
         let lease = Lease {
             lease_id: lease_id.clone(),
             run_id: run_id.to_string(),
             pool_id: self.pool_id.clone(),
-            shard_id: selected_shard.shard_id.clone(),
+            shard_id: updated_shard.shard_id.clone(),
             tenant_id: tenant_id.to_string(),
             acquired_at: now,
         };
-
-        let mut updated_shard = selected_shard;
-        if updated_shard.availability == ShardAvailability::Cooldown
-            && updated_shard.is_available_at(now)
-        {
-            updated_shard.availability = ShardAvailability::Eligible;
-            updated_shard.cooldown_until = None;
-        }
-        updated_shard.active_leases.insert(lease_id.clone());
-        self.ledger.upsert_shard(updated_shard.clone())?;
         coord.active_pool_leases.insert(lease_id, lease.clone());
 
         Ok((lease, updated_shard))
@@ -264,12 +268,13 @@ impl PoolCoordinatorDO {
             });
         }
         let mut coord = self.state.write();
-        if let Some(lease) = coord.active_pool_leases.remove(lease_id) {
-            if let Ok(mut shard) = self.ledger.get_shard_for_tenant(tenant_id, &lease.shard_id) {
-                shard.active_leases.remove(lease_id);
-                let _ = self.ledger.upsert_shard(shard);
-            }
-        }
+        let shard_id = coord
+            .active_pool_leases
+            .remove(lease_id)
+            .map(|l| l.shard_id);
+        drop(coord);
+        self.ledger
+            .release_shard_lease(tenant_id, shard_id.as_deref(), lease_id);
         Ok(())
     }
 
@@ -295,18 +300,16 @@ impl PoolCoordinatorDO {
                 .insert(shard_id.to_string(), until);
         }
 
-        let mut shard = self.ledger.get_shard_for_tenant(tenant_id, shard_id)?;
-        shard.record_failure(FailureRecord {
-            timestamp: Utc::now(),
-            reason: reason.to_string(),
-            was_rate_limit: true,
-        });
-        if !pool_scoped_only {
-            shard.availability = ShardAvailability::Cooldown;
-            shard.cooldown_until = Some(until);
-        }
-        self.ledger.upsert_shard(shard.clone())?;
-        Ok(shard)
+        self.ledger.record_shard_failure_atomic(
+            tenant_id,
+            shard_id,
+            FailureRecord {
+                timestamp: Utc::now(),
+                reason: reason.to_string(),
+                was_rate_limit: true,
+            },
+            if pool_scoped_only { None } else { Some(until) },
+        )
     }
 
     pub fn active_lease_count(&self) -> usize {
@@ -325,19 +328,19 @@ impl PoolCoordinatorDO {
             .collect();
 
         let count = expired_ids.len();
+        let mut expired = Vec::with_capacity(count);
         for lease_id in expired_ids {
             if let Some(lease) = coord.active_pool_leases.remove(&lease_id) {
-                if let Ok(mut shard) = self
-                    .ledger
-                    .get_shard_for_tenant(&self.tenant_id, &lease.shard_id)
-                {
-                    shard.active_leases.remove(&lease_id);
-                    let _ = self.ledger.upsert_shard(shard);
-                }
+                expired.push((lease_id, lease.shard_id));
             }
         }
         let now = Utc::now();
         coord.pool_shard_cooldowns.retain(|_, until| now < *until);
+        drop(coord);
+        for (lease_id, shard_id) in expired {
+            self.ledger
+                .release_shard_lease(&self.tenant_id, Some(&shard_id), &lease_id);
+        }
         count
     }
 }

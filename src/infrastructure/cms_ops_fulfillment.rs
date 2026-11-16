@@ -115,6 +115,7 @@ impl CmsOpsStore {
                     quantity: *ship_qty,
                     unit_price_cents: orig.unit_price_cents,
                     line_total_cents: orig.unit_price_cents.saturating_mul(*ship_qty),
+                    ..orig
                 });
             }
             let mut rem_to_deduct = *ship_qty;
@@ -142,6 +143,29 @@ impl CmsOpsStore {
                     }
                     fulfilled_lines.push((pid.clone(), res.warehouse_id.clone(), take));
                 }
+            }
+            // If reservation expired before fulfillment, enforce real stock deduction instead of phantom shipping.
+            if rem_to_deduct > 0 {
+                let wh_id = state.orders[idx].warehouse_id.clone();
+                let lvl = state
+                    .inventory
+                    .iter_mut()
+                    .find(|l| l.product_id == *pid && l.warehouse_id == wh_id)
+                    .ok_or_else(|| {
+                        FabricError::Conflict(format!(
+                            "insufficient unreserved stock in '{wh_id}' to fulfill expired reservation"
+                        ))
+                    })?;
+                if lvl.available() < rem_to_deduct {
+                    return Err(FabricError::Conflict(format!(
+                        "reservation expired and only {} available units remain for fulfillment",
+                        lvl.available()
+                    )));
+                }
+                lvl.on_hand = lvl.on_hand.saturating_sub(rem_to_deduct);
+                lvl.committed = lvl.committed.saturating_add(rem_to_deduct);
+                lvl.updated_at = now;
+                fulfilled_lines.push((pid.clone(), wh_id, rem_to_deduct));
             }
         }
         for (prod_id, wh_id, qty) in fulfilled_lines {

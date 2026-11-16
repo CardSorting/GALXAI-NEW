@@ -139,6 +139,11 @@ export function WorkspaceHeader({
         <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground shrink-0">
           v{app.activeVersion}
         </span>
+        {app.published?.isPublished && (
+          <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+            Live
+          </span>
+        )}
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
@@ -169,33 +174,31 @@ export function WorkspaceHeader({
         </button>
         <Link
           to={`${APP_ROUTES.admin}/${encodeURIComponent(app.id)}`}
-          title="Enterprise Admin & RBAC Panel"
-          aria-label="Admin & RBAC Panel"
-          className="hidden sm:flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+          title="Enterprise Admin, Catalog & RBAC"
+          aria-label="Admin & Catalog"
+          className="hidden sm:flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
         >
           <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-          <span className="hidden lg:inline">Admin &amp; RBAC</span>
+          <span className="hidden lg:inline">Admin &amp; Catalog</span>
         </Link>
         <Link
           to={`${APP_ROUTES.analytics}/${encodeURIComponent(app.id)}`}
           title="Visitor Analytics"
           aria-label="Visitor Analytics"
-          className="hidden sm:flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+          className="hidden sm:flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
         >
           <BarChart3 className="h-3.5 w-3.5 text-muted-foreground" />
           <span className="hidden lg:inline">Analytics</span>
         </Link>
-        {app.published?.isPublished && (
-          <Link
-            to={`${APP_ROUTES.inbox}/${encodeURIComponent(app.id)}`}
-            title="Live Messenger Inbox"
-            aria-label="Live Messenger Inbox"
-            className="hidden sm:flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
-          >
-            <MessageCircle className="h-3.5 w-3.5 text-[#0084ff]" />
-            <span className="hidden lg:inline">Inbox</span>
-          </Link>
-        )}
+        <Link
+          to={`${APP_ROUTES.inbox}/${encodeURIComponent(app.id)}`}
+          title="Live Messenger Inbox"
+          aria-label="Live Messenger Inbox"
+          className="hidden sm:flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
+        >
+          <MessageCircle className="h-3.5 w-3.5 text-[#0084ff]" />
+          <span className="hidden lg:inline">Inbox</span>
+        </Link>
 
         <button
           type="button"
@@ -215,6 +218,7 @@ export function WorkspaceHeader({
           <button
             type="button"
             onClick={() => setMoreMenuOpen((v) => !v)}
+            aria-haspopup="menu"
             aria-expanded={moreMenuOpen}
             aria-label="More app actions"
             title="More actions"

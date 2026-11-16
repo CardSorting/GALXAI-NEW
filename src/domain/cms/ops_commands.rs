@@ -1,6 +1,7 @@
 // [LAYER: DOMAIN]
 //! Command DTOs for Portal Auth, RBAC User Management, and Commission 16 Operations (0% I/O).
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::cms::ops_auth::{CmsRole, UserStatus};
@@ -78,6 +79,20 @@ pub struct CreateProductRequest {
     pub status: Option<ProductLifecycleStatus>,
     #[serde(default)]
     pub variants: Vec<CmsProductVariant>,
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub description_html: Option<String>,
+    #[serde(default)]
+    pub media: Vec<crate::domain::cms::product_domain::ProductMedia>,
+    #[serde(default)]
+    pub publish_state: Option<crate::domain::cms::product_domain::PublishState>,
+    #[serde(default)]
+    pub storefront_visibility: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    #[serde(default)]
+    pub price_books: Vec<crate::domain::cms::product_contracts::PriceBookEntry>,
+    #[serde(default)]
+    pub config_schema: Option<crate::domain::cms::product_domain::ProductConfigSchema>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -222,12 +237,30 @@ pub struct AddCartItemRequest {
     #[serde(default)]
     pub variant_id: Option<String>,
     pub quantity: i64,
+    #[serde(default)]
+    pub storefront_id: Option<String>,
+    #[serde(default)]
+    pub market: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub promo_code: Option<String>,
+    #[serde(default)]
+    pub selections: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct CheckoutCartRequest {
     #[serde(default)]
     pub promo_code: Option<String>,
+    #[serde(default)]
+    pub storefront_id: Option<String>,
+    #[serde(default)]
+    pub market: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub expected_offer_keys: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub warehouse_id: Option<String>,
     #[serde(default)]
@@ -255,6 +288,8 @@ pub struct CreatePromotionRequest {
     pub max_discount_cents: Option<i64>,
     #[serde(default)]
     pub usage_limit: Option<u32>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

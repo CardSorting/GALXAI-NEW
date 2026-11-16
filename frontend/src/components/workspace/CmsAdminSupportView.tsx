@@ -1,6 +1,7 @@
 // [LAYER: UI]
 import { useState } from "react";
 import { CheckSquare, FileCheck2, LifeBuoy, Lock, RotateCcw } from "lucide-react";
+import { ConfirmButton } from "@/components/ui/FormControls";
 import { useToast } from "@/components/ui/Toast";
 import {
   formatCents,
@@ -85,7 +86,9 @@ export function CmsAdminSupportView({
       await fn();
       if (successTitle) toast({ title: successTitle, tone: "success" });
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setErr(msg);
+      toast({ title: "Operation failed", description: msg, tone: "error" });
     }
   };
 
@@ -121,20 +124,18 @@ export function CmsAdminSupportView({
                       <span className="font-medium">{t.status}</span>
                       {has("tasks:write") && t.status === "open" && (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => void run(() => onResolveTask(t.task_id, "approved"))}
-                            className="rounded-md bg-primary px-2 py-1 text-[10px] font-semibold text-primary-foreground cursor-pointer"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void run(() => onResolveTask(t.task_id, "rejected"))}
-                            className="rounded-md border border-border px-2 py-1 text-[10px] cursor-pointer"
-                          >
-                            Reject
-                          </button>
+                          <ConfirmButton
+                            label="Approve"
+                            confirmLabel="Confirm Approve?"
+                            tone="primary"
+                            onConfirm={() => run(() => onResolveTask(t.task_id, "approved"), "Task approved")}
+                          />
+                          <ConfirmButton
+                            label="Reject"
+                            confirmLabel="Confirm Reject?"
+                            tone="danger"
+                            onConfirm={() => run(() => onResolveTask(t.task_id, "rejected"), "Task rejected")}
+                          />
                         </>
                       )}
                     </td>
@@ -332,20 +333,18 @@ export function CmsAdminSupportView({
                       <span className="font-medium">{r.status}</span>
                       {has("returns:approve") && r.status === "requested" && (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => void run(() => onProcessReturn(r.return_id, "refunded"))}
-                            className="rounded-md bg-primary px-2 py-1 text-[10px] font-semibold text-primary-foreground cursor-pointer"
-                          >
-                            Approve + Refund
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void run(() => onProcessReturn(r.return_id, "rejected"))}
-                            className="rounded-md border border-border px-2 py-1 text-[10px] cursor-pointer"
-                          >
-                            Reject
-                          </button>
+                          <ConfirmButton
+                            label="Approve + Refund"
+                            confirmLabel="Confirm Refund?"
+                            tone="primary"
+                            onConfirm={() => run(() => onProcessReturn(r.return_id, "refunded"), "Return approved & refunded")}
+                          />
+                          <ConfirmButton
+                            label="Reject"
+                            confirmLabel="Confirm Reject?"
+                            tone="danger"
+                            onConfirm={() => run(() => onProcessReturn(r.return_id, "rejected"), "Return rejected")}
+                          />
                         </>
                       )}
                     </td>

@@ -338,7 +338,7 @@ async function run() {
     await page.getByRole("button", { name: "Test Connection" }).click();
     await page.getByText("Connected to live GALXAI HTTP API.").first().waitFor();
 
-    await page.getByRole("button", { name: "New CMS App", exact: true }).click();
+    await page.getByRole("button", { name: "Apps & Studio", exact: true }).click();
     await page.getByLabel("App prompt").fill("Test live SSE stream");
     await page.getByRole("button", { name: "Submit prompt" }).click();
     await page.getByRole("tab", { name: "Trace" }).click();

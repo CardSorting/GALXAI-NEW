@@ -167,7 +167,8 @@ export function buildCmsClientPortalSection(): string {
                       ? "Sign In to Staff Portal"
                       : "Sign In as Customer"}
                 </button>
-                {portalErr && <p className="text-xs text-rose-500 font-medium">{portalErr}</p>}
+                {portalErr && <p role="alert" className="text-xs text-rose-500 font-medium">{portalErr}</p>}
+                {portalMsg && <p role="status" className="text-xs text-emerald-500 font-medium">{portalMsg}</p>}
               </div>
             ) : (
               <div className="space-y-4">
@@ -189,6 +190,10 @@ export function buildCmsClientPortalSection(): string {
                   </button>
                 </div>
 
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {portalErr && <p role="alert" className="text-xs text-rose-500 font-medium">{portalErr}</p>}
+                  {portalMsg && <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">{portalMsg}</p>}
+                </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {portalProducts.map((prod: ClientPortalProduct) => (
                     <div key={prod.product_id} className="cms-surface border p-3 flex items-center justify-between gap-2">
@@ -278,6 +283,7 @@ export function buildCmsPortalRuntimeSource(): string {
   const [portalEmail, setPortalEmail] = useState<string>("");
   const [portalPass, setPortalPass] = useState<string>("");
   const [portalErr, setPortalErr] = useState<string>("");
+  const [portalMsg, setPortalMsg] = useState<string>("");
   const [portalProducts, setPortalProducts] = useState<ClientPortalProduct[]>([
     { product_id: "prod_core_pro", sku: "ZN-PRO-01", title: "Pro Workspace License", price_cents: 4900 },
     { product_id: "prod_hardware_key", sku: "ZN-KEY-02", title: "NFC Titanium Pass", price_cents: 7900 },
@@ -383,6 +389,7 @@ export function buildCmsPortalRuntimeSource(): string {
 
   const addToPortalCart = async (prod: ClientPortalProduct) => {
     setPortalErr("");
+    setPortalMsg("");
     if (liveSlug) {
       const headers: Record<string, string> = { "content-type": "application/json", "x-cart-token": guestCartId };
       if (portalToken) headers["x-portal-token"] = portalToken;
@@ -391,11 +398,14 @@ export function buildCmsPortalRuntimeSource(): string {
         headers,
         body: JSON.stringify({ product_id: prod.product_id, quantity: 1 }),
       });
-      if (res.ok) {
-        const cart = await res.json();
-        if (cart && Array.isArray(cart.items)) setPortalCartItems(cart.items);
+      const cartData = await res.json().catch(() => null);
+      if (res.ok && cartData && Array.isArray(cartData.items)) {
+        setPortalCartItems(cartData.items);
+        setPortalMsg("Added " + prod.title + " to cart.");
         return;
       }
+      setPortalErr((cartData && cartData.error && cartData.error.message) || "Unable to add item to cart (" + res.status + ").");
+      return;
     }
     setPortalCartItems((prev) => {
       const idx = prev.findIndex((i) => i.product_id === prod.product_id);
@@ -404,6 +414,7 @@ export function buildCmsPortalRuntimeSource(): string {
       }
       return [...prev, { product_id: prod.product_id, sku: prod.sku, title: prod.title, quantity: 1, unit_price_cents: prod.price_cents }];
     });
+    setPortalMsg("Added " + prod.title + " to cart.");
   };
 
   const validatePortalPromo = async () => {
@@ -428,6 +439,7 @@ export function buildCmsPortalRuntimeSource(): string {
   const checkoutPortalCart = async () => {
     if (portalCartItems.length === 0) return;
     setPortalErr("");
+    setPortalMsg("");
     if (liveSlug) {
       const headers: Record<string, string> = { "content-type": "application/json", "x-cart-token": guestCartId };
       if (portalToken) headers["x-portal-token"] = portalToken;
@@ -440,41 +452,47 @@ export function buildCmsPortalRuntimeSource(): string {
           idempotency_key: "chk_" + Date.now().toString(36),
         }),
       });
+      const data = await res.json().catch(() => null);
       if (res.ok) {
-        const data = await res.json();
-        if (data && data.order) setPortalOrders((prev: ClientPortalOrder[]) => [data.order, ...prev]);
+        const ord = data && (data.order || (data.order_id ? data : null));
+        if (ord) setPortalOrders((prev: ClientPortalOrder[]) => [ord, ...prev]);
         setPortalCartItems([]);
         setPortalPromoNote("");
+        setPortalMsg(ord ? ("Order " + ord.order_id.slice(0, 14) + " confirmed.") : "Order confirmed.");
         return;
       }
-      const errJson = await res.json().catch(() => null);
-      setPortalErr((errJson && errJson.error && errJson.error.message) || "Checkout failed");
+      setPortalErr((data && data.error && data.error.message) || "Checkout failed (" + res.status + ").");
       return;
     }
     const total = portalCartItems.reduce((s, i) => s + i.unit_price_cents * i.quantity, 0);
-    setPortalOrders((prev: ClientPortalOrder[]) => [
-      { order_id: "ord_preview_" + Date.now().toString(36), total_cents: total, status: "confirmed", created_at: new Date().toISOString() },
-      ...prev,
-    ]);
+    const mockOrd = { order_id: "ord_preview_" + Date.now().toString(36), total_cents: total, status: "confirmed", created_at: new Date().toISOString() };
+    setPortalOrders((prev: ClientPortalOrder[]) => [mockOrd, ...prev]);
     setPortalCartItems([]);
+    setPortalMsg("Order " + mockOrd.order_id + " placed in preview.");
   };
 
   const placePortalOrder = async (prod: ClientPortalProduct) => {
+    setPortalErr("");
+    setPortalMsg("");
     if (liveSlug && portalToken) {
       const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/orders", {
         method: "POST",
         headers: { "content-type": "application/json", "x-portal-token": portalToken },
         body: JSON.stringify({ items: [{ product_id: prod.product_id, quantity: 1 }] }),
       });
-      if (res.ok) {
-        const ord = await res.json();
+      const ord = await res.json().catch(() => null);
+      if (res.ok && ord) {
         setPortalOrders((prev: ClientPortalOrder[]) => [ord, ...prev]);
+        setPortalMsg("Order placed for " + prod.title + ".");
         return;
       }
+      setPortalErr((ord && ord.error && ord.error.message) || "Order failed.");
+      return;
     }
     setPortalOrders((prev: ClientPortalOrder[]) => [
       { order_id: "ord_preview_" + Date.now().toString(36), total_cents: prod.price_cents, status: "confirmed", created_at: new Date().toISOString() },
       ...prev,
     ]);
+    setPortalMsg("Preview order placed for " + prod.title + ".");
   };`;
 }

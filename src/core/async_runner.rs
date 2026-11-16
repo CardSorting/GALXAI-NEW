@@ -93,7 +93,36 @@ impl HeavensFabric {
             .map(|s| s.provider_config)
             .unwrap_or_default();
 
-        let input = self.r2.load_input_async(tenant_id, run_id).await?;
+        if shard_config.get("runtime").map(|s| s.trim()) == Some("agent") {
+            if let Err(err) = self.ledger.check_agent_runtime_allowed(tenant_id) {
+                let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
+                let _ = coord.release_lease(tenant_id, &lease_id);
+                let _ = self.ledger.transition_run_status(
+                    tenant_id,
+                    run_id,
+                    RunStatus::Failed,
+                    Some(err.to_string()),
+                );
+                self.publish_terminal_failure_event(tenant_id, run_id, &err.to_string(), false);
+                return Err(err);
+            }
+        }
+
+        let input = match self.r2.load_input_async(tenant_id, run_id).await {
+            Ok(i) => i,
+            Err(e) => {
+                let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
+                let _ = coord.release_lease(tenant_id, &lease_id);
+                let _ = self.ledger.transition_run_status(
+                    tenant_id,
+                    run_id,
+                    RunStatus::Failed,
+                    Some(e.to_string()),
+                );
+                self.publish_terminal_failure_event(tenant_id, run_id, &e.to_string(), false);
+                return Err(e);
+            }
+        };
         let api_key = match self
             .shard_registry
             .decrypt_authorized_credential(tenant_id, &shard_id)
@@ -128,7 +157,7 @@ impl HeavensFabric {
 
         let req_for_id = RunSubmissionRequest {
             model: run.model.clone(),
-            provider: run.provider,
+            provider: run.requested_provider,
             pool_id: run.pool_id.clone(),
             required_capabilities: run.required_capabilities.clone(),
             input: input.clone(),
@@ -223,17 +252,28 @@ impl HeavensFabric {
                 }
             }
             FlightJoinResult::BypassOrFailed(Some(err)) => {
-                let mapped = self.handle_provider_call_error(
-                    tenant_id, run_id, &pool_id, &shard_id, &lease_id, err,
+                // Leader failed: do NOT attribute leader's rate-limit error to this waiter's own shard.
+                let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
+                let _ = coord.release_lease(tenant_id, &lease_id);
+                let is_timeout = matches!(err, FabricError::ProviderError { timeout: true, .. });
+                let target_status = if is_timeout {
+                    RunStatus::Unknown
+                } else {
+                    RunStatus::Failed
+                };
+                let _ = self.ledger.transition_run_status(
+                    tenant_id,
+                    run_id,
+                    target_status,
+                    Some(err.to_string()),
                 );
-                let is_timeout = matches!(mapped, FabricError::ProviderError { timeout: true, .. });
                 self.publish_terminal_failure_event(
                     tenant_id,
                     run_id,
-                    &mapped.to_string(),
+                    &err.to_string(),
                     is_timeout,
                 );
-                return Err(mapped);
+                return Err(err);
             }
             FlightJoinResult::BypassOrFailed(None) => {
                 self.efficiency_metrics.write().single_flight_bypassed += 1;

@@ -242,7 +242,18 @@ pub(crate) fn render_published_site_html_with_locale(
         .files
         .iter()
         .filter(|f| f.path.ends_with(".css"))
-        .map(|f| f.content.replace("</style", "<\\/style"))
+        .map(|f| {
+            let mut out = String::with_capacity(f.content.len());
+            let lower = f.content.to_ascii_lowercase();
+            let mut cursor = 0usize;
+            while let Some(pos) = lower[cursor..].find("</style") {
+                out.push_str(&f.content[cursor..cursor + pos]);
+                out.push_str("<\\/style");
+                cursor += pos + "</style".len();
+            }
+            out.push_str(&f.content[cursor..]);
+            out
+        })
         .collect::<Vec<_>>()
         .join("\n");
 

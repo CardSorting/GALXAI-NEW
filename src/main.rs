@@ -332,7 +332,12 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
 
     if fabric.ledger.has_cloudflare() {
         match fabric.ledger.hydrate_startup_from_cloudflare().await {
-            Ok(n) => println!("Hydrated {n} control-plane records from Cloudflare D1."),
+            Ok(n) => {
+                println!("Hydrated {n} control-plane records from Cloudflare D1.");
+                if n > 0 {
+                    let _ = fabric.recover_on_startup();
+                }
+            }
             Err(e) => eprintln!("WARN: Cloudflare D1 startup hydration failed: {e}"),
         }
         let has_internal_secret = std::env::var("GALXAI_INTERNAL_SECRET")
@@ -424,7 +429,7 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
             cfg.redis_url.is_some()
         );
 
-        let app = build_router(fabric);
+        let app = build_router(fabric.clone());
         axum::serve(listener, app)
             .with_graceful_shutdown(wait_for_shutdown_signal())
             .await?;
@@ -444,6 +449,7 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
     }
 
     let _ = shutdown_tx.send(true);
+    fabric.single_flight.shutdown();
     let _ = tokio::time::timeout(Duration::from_secs(10), async {
         for h in worker_handles {
             let _ = h.await;
@@ -453,6 +459,8 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
         }
     })
     .await;
+    let _ = fabric.flush_pending_outbox();
+    fabric.ledger.compact();
 
     Ok(())
 }

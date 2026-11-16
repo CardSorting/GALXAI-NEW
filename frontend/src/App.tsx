@@ -130,7 +130,7 @@ function AppShell() {
 
   const isLanding = location.pathname === APP_ROUTES.landing;
   const mobileTitle = location.pathname.startsWith(APP_ROUTES.admin)
-    ? "Enterprise Admin & RBAC"
+    ? "Admin & Catalog"
     : location.pathname.startsWith(APP_ROUTES.analytics)
       ? "Visitor Analytics"
       : location.pathname.startsWith(APP_ROUTES.inbox)
@@ -142,11 +142,14 @@ function AppShell() {
             : location.pathname.startsWith(APP_ROUTES.settings)
               ? "Settings"
               : location.pathname.startsWith(APP_ROUTES.studio)
-                ? "New CMS App"
-                : "GALXAI CMS Studio";
+                ? "Apps & Studio"
+                : "CMS Editor";
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+      <a href="#main-content" className="skip-to-main">
+        Skip to main content
+      </a>
       {isLanding ? (
         <LandingView
           apps={ws.apps}
@@ -204,7 +207,7 @@ function AppShell() {
               </button>
             </div>
 
-            <main className="flex-1 min-h-0 overflow-hidden">
+            <main id="main-content" tabIndex={-1} className="flex-1 min-h-0 overflow-hidden focus:outline-none">
               <Routes>
                 <Route
                   path={APP_ROUTES.studio}

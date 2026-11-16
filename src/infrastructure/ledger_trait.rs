@@ -429,6 +429,7 @@ pub(super) fn parse_run_row(row: &serde_json::Value) -> Option<ExecutionRun> {
             .and_then(|v| v.as_str())
             .map(ToString::to_string),
         provider,
+        requested_provider: provider,
         model,
         required_capabilities: Vec::new(),
         status,

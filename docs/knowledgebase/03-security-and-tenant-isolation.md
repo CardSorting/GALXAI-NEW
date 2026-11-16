@@ -73,8 +73,9 @@ flowchart LR
     Gate3 --> Gate4["Layer 4: R2ObjectStore Key Prefix & Payload tenant_id Check"]
 ```
 
-- **Constant-Time Token Comparison**: [`plumbing::crypto::constant_time_eq`](../../src/plumbing/crypto.rs#L164-L173) prevents timing side-channel attacks when comparing secret byte slices.
-- **Tenant-Scoped Artifact Checks**: [`R2ObjectStore::load_result`](../../src/storage.rs#L176-L192) and [`R2ObjectStore::load_manifest`](../../src/storage.rs#L194-L210) validate the tenant prefix and artifact ownership in the local object-store model. The map is volatile process memory, not R2.
+- **Constant-Time Token Comparison**: [`plumbing::crypto::constant_time_eq`](../../src/plumbing/crypto.rs#L164-L173) prevents timing side-channel attacks when comparing secret byte slices, and [`register_tenant_token`](../../src/ledger.rs) blocks cross-tenant bearer reassignment while [`map_error`](../../src/api.rs) redacts foreign `actual` tenant IDs from HTTP error payloads.
+- **Tenant-Scoped Artifact Checks**: [`R2ObjectStore::load_result`](../../src/storage.rs) and [`R2ObjectStore::load_manifest`](../../src/storage.rs) validate the tenant prefix and artifact ownership, while [`cas_store.rs`](../../src/infrastructure/cas_store.rs) verifies SHA-256 digests on read.
+- **SSRF, XSS & Frame-Allocation Protections**: [`validate_provider_endpoint`](../../src/providers.rs) and [`validate_product_media_url`](../../src/domain/cms/product_contracts.rs) block IPv4-mapped IPv6 (`::ffff:127.0.0.1`), ULA (`fc00::/7`), link-local (`fe80::/10`), CGNAT (`100.64.0.0/10`), integer/hex IPv4 literals, userinfo (`@`), and `.local` hosts; [`sanitize_rich_text_html`](../../src/domain/cms/product_contracts.rs) blocks SVG/MathML/details/form/style/`srcdoc`/inline `on*=` handlers; and [`distributed.rs`](../../src/infrastructure/distributed.rs) bounds RESP2 bulk payloads (`16 MiB`) and arrays (`65,536`).
 
 The demo root secret in [`src/main.rs`](../../src/main.rs) is sample material, not deployment configuration. A real deployment would need a managed secret source, reviewed key derivation and rotation, operational access controls, and external security assessment.
 

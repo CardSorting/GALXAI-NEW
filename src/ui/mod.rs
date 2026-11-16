@@ -9,6 +9,7 @@ pub mod cms_messenger_renderer;
 pub mod cms_nav;
 pub mod cms_ops_api;
 pub mod cms_ops_c17_api;
+pub mod cms_ops_c18_api;
 pub mod cms_portal_renderer;
 pub mod cms_renderer;
 pub(crate) mod cms_renderer_sections;

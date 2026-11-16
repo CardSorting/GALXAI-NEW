@@ -188,11 +188,38 @@ export function CommandPalette({
                   {
                     id: "ws-admin",
                     group: "Actions" as const,
-                    label: "Open Enterprise Admin & Commerce",
-                    hint: "RBAC, Orders, Inventory, Exceptions",
+                    label: "Open Admin & Catalog Console",
+                    hint: "Products, RBAC, Orders, Inventory",
                     icon: ShieldCheck,
                     onSelect: () =>
                       onNavigateRoute(`${APP_ROUTES.admin}/${encodeURIComponent(activeAppId)}`),
+                  },
+                  {
+                    id: "ws-admin-catalog",
+                    group: "Actions" as const,
+                    label: "Manage Catalog & Product Integrity",
+                    hint: "Slugs, Drafts, Publish, Index",
+                    icon: ShieldCheck,
+                    onSelect: () =>
+                      onNavigateRoute(`${APP_ROUTES.admin}/${encodeURIComponent(activeAppId)}?tab=catalog`),
+                  },
+                  {
+                    id: "ws-admin-orders",
+                    group: "Actions" as const,
+                    label: "Manage Orders & Fulfillment",
+                    hint: "Ship, Refund, Promotions",
+                    icon: ShieldCheck,
+                    onSelect: () =>
+                      onNavigateRoute(`${APP_ROUTES.admin}/${encodeURIComponent(activeAppId)}?tab=orders`),
+                  },
+                  {
+                    id: "ws-admin-rbac",
+                    group: "Actions" as const,
+                    label: "Manage Users & RBAC Roles",
+                    hint: "Staff vs Customer permissions",
+                    icon: ShieldCheck,
+                    onSelect: () =>
+                      onNavigateRoute(`${APP_ROUTES.admin}/${encodeURIComponent(activeAppId)}?tab=rbac`),
                   },
                   {
                     id: "ws-analytics",
@@ -375,6 +402,10 @@ export function CommandPalette({
               })}
             </div>
           )}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-background-lighter/60 px-4 py-2 text-[11px] text-muted-foreground">
+          <span>↑↓ Navigate · ↵ Open · Esc Close</span>
+          <span>⌘K Palette · ⌘B Sidebar</span>
         </div>
       </div>
     </div>

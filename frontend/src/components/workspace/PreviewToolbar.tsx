@@ -68,7 +68,7 @@ export function PreviewToolbar({
     <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3 bg-background-lighter/80">
       <div
         role="tablist"
-        aria-label="Workbench tabs"
+        aria-label="Workbench views"
         className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5"
       >
         {(
@@ -78,24 +78,38 @@ export function PreviewToolbar({
             { id: "code", label: "Code", icon: Code2 },
             { id: "trace", label: "Trace", icon: GitBranch },
           ] as const
-        ).map((tab) => {
+        ).map((tab, idx, allTabs) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (
             <button
               key={tab.id}
+              id={`workbench-tab-${tab.id}`}
               type="button"
               role="tab"
               aria-selected={active}
+              aria-controls={`workbench-panel-${tab.id}`}
               onClick={() => onSelectTab(tab.id)}
+              onKeyDown={(e) => {
+                let nextIdx: number | null = null;
+                if (e.key === "ArrowRight") nextIdx = (idx + 1) % allTabs.length;
+                else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + allTabs.length) % allTabs.length;
+                else if (e.key === "Home") nextIdx = 0;
+                else if (e.key === "End") nextIdx = allTabs.length - 1;
+                if (nextIdx !== null) {
+                  e.preventDefault();
+                  onSelectTab(allTabs[nextIdx].id);
+                  (e.currentTarget.parentElement?.children[nextIdx] as HTMLElement | undefined)?.focus();
+                }
+              }}
               className={cn(
-                "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer",
                 active
                   ? "bg-card text-foreground shadow-2xs border border-border/60"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <Icon className="h-3.5 w-3.5" />
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{tab.label}</span>
             </button>
           );

@@ -1,15 +1,16 @@
 // [LAYER: INFRASTRUCTURE]
 //! D1Ledger execution, quota, and usage operations.
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::ledger_trait::{parse_pool_row, parse_run_row, parse_shard_row};
 use crate::domain::types::{
-    AccountTierQuota, AttributionRecord, ExecutionRun, FabricError, OutboxDispatchEntry,
-    ProviderKind, RunStatus, ShardAvailability, ShardQuotaState, UsageRecord,
+    AccountTierQuota, AttributionRecord, ExecutionRun, FabricError, FailureRecord,
+    OutboxDispatchEntry, ProviderKind, RunStatus, Shard, ShardAvailability, ShardQuotaState,
+    UsageRecord,
 };
-use crate::ledger::{D1Ledger, LedgerWalEntry};
+use crate::ledger::{D1Ledger, LedgerWalEntry, PersistedCredential};
 
 impl D1Ledger {
     pub fn mark_outbox_dispatched(
@@ -557,6 +558,7 @@ impl D1Ledger {
 
     pub fn check_tenant_inference_quota(&self, tenant_id: &str) -> Result<(), FabricError> {
         let today = Utc::now().format("%Y-%m-%d").to_string();
+        let month_prefix = &today[..7];
         let guard = self.state.read();
         let policy = guard
             .tier_assignments
@@ -566,9 +568,15 @@ impl D1Ledger {
             .effective_policy();
         let (runs_used, tokens_used) = guard
             .tenant_daily_usage
-            .get(&(tenant_id.to_string(), today))
+            .get(&(tenant_id.to_string(), today.clone()))
             .copied()
             .unwrap_or((0, 0));
+        let monthly_tokens_used: u64 = guard
+            .tenant_daily_usage
+            .iter()
+            .filter(|((tid, date), _)| tid == tenant_id && date.starts_with(month_prefix))
+            .map(|(_, (_, tok))| *tok)
+            .fold(0u64, |acc, t| acc.saturating_add(t));
 
         if runs_used >= policy.daily_run_limit {
             return Err(FabricError::QuotaExceeded {
@@ -586,6 +594,36 @@ impl D1Ledger {
                 detail: format!(
                     "daily token quota exhausted ({tokens_used}/{}) on {} tier",
                     policy.daily_token_limit,
+                    policy.tier.as_str()
+                ),
+            });
+        }
+        if monthly_tokens_used >= policy.monthly_token_limit {
+            return Err(FabricError::QuotaExceeded {
+                scope: "account_monthly_tokens".to_string(),
+                detail: format!(
+                    "monthly token quota exhausted ({monthly_tokens_used}/{}) on {} tier",
+                    policy.monthly_token_limit,
+                    policy.tier.as_str()
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn check_agent_runtime_allowed(&self, tenant_id: &str) -> Result<(), FabricError> {
+        let guard = self.state.read();
+        let policy = guard
+            .tier_assignments
+            .get(tenant_id)
+            .cloned()
+            .unwrap_or_else(|| AccountTierQuota::default_for_tenant(tenant_id))
+            .effective_policy();
+        if !policy.allow_agent_runtime {
+            return Err(FabricError::QuotaExceeded {
+                scope: "agent_runtime".to_string(),
+                detail: format!(
+                    "agent runtime is not enabled on {} tier",
                     policy.tier.as_str()
                 ),
             });
@@ -715,5 +753,139 @@ impl D1Ledger {
             },
             "shard_quotas": shard_quotas,
         })
+    }
+
+    /// Atomically acquires a lease on the first candidate shard that still has capacity under
+    /// `D1Ledger`'s write lock, preventing cross-pool TOCTOU lost updates on `Shard.active_leases`.
+    pub fn acquire_shard_lease_atomic(
+        &self,
+        tenant_id: &str,
+        candidate_shard_ids: &[String],
+        lease_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Shard>, FabricError> {
+        let mut guard = self.state.write();
+        let mut chosen_shard: Option<Shard> = None;
+        for shard_id in candidate_shard_ids {
+            let Some(shard) = guard.shards.get_mut(shard_id) else {
+                continue;
+            };
+            if shard.tenant_id != tenant_id {
+                continue;
+            }
+            if !shard.is_available_at(now) || !shard.has_capacity() {
+                continue;
+            }
+            if shard.availability == ShardAvailability::Cooldown {
+                shard.availability = ShardAvailability::Eligible;
+                shard.cooldown_until = None;
+            }
+            shard.active_leases.insert(lease_id.to_string());
+            chosen_shard = Some(shard.clone());
+            break;
+        }
+        let Some(shard) = chosen_shard else {
+            return Ok(None);
+        };
+        let cred = PersistedCredential {
+            revision: shard.credential.revision,
+            nonce_hex: shard.credential.nonce_hex.clone(),
+            ciphertext_hex: shard.credential.ciphertext_hex.clone(),
+        };
+        self.append_wal_locked(
+            &LedgerWalEntry::UpsertShard {
+                shard: shard.clone(),
+                cred,
+            },
+            &guard,
+        );
+        Ok(Some(shard))
+    }
+
+    /// Atomically releases a `lease_id` from the specified shard (or any tenant shard holding it
+    /// after process restart when in-memory pool lease maps are empty).
+    pub fn release_shard_lease(&self, tenant_id: &str, shard_id: Option<&str>, lease_id: &str) {
+        let mut guard = self.state.write();
+        let mut updated_shards: Vec<Shard> = Vec::new();
+        if let Some(sid) = shard_id {
+            if let Some(shard) = guard.shards.get_mut(sid) {
+                if shard.tenant_id == tenant_id && shard.active_leases.remove(lease_id) {
+                    updated_shards.push(shard.clone());
+                }
+            }
+        } else {
+            for shard in guard.shards.values_mut() {
+                if shard.tenant_id == tenant_id && shard.active_leases.remove(lease_id) {
+                    updated_shards.push(shard.clone());
+                }
+            }
+        }
+        for shard in updated_shards {
+            let cred = PersistedCredential {
+                revision: shard.credential.revision,
+                nonce_hex: shard.credential.nonce_hex.clone(),
+                ciphertext_hex: shard.credential.ciphertext_hex.clone(),
+            };
+            self.append_wal_locked(&LedgerWalEntry::UpsertShard { shard, cred }, &guard);
+        }
+    }
+
+    /// Atomically appends a failure record and optional global cooldown without clobbering concurrent leases.
+    pub fn record_shard_failure_atomic(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+        failure: FailureRecord,
+        cooldown_until: Option<DateTime<Utc>>,
+    ) -> Result<Shard, FabricError> {
+        let mut guard = self.state.write();
+        let shard = guard
+            .shards
+            .get_mut(shard_id)
+            .ok_or_else(|| FabricError::ShardNotFound(shard_id.to_string()))?;
+        if shard.tenant_id != tenant_id {
+            return Err(FabricError::CrossTenantAccess {
+                expected: tenant_id.to_string(),
+                actual: shard.tenant_id.clone(),
+            });
+        }
+        shard.record_failure(failure);
+        if let Some(until) = cooldown_until {
+            shard.availability = ShardAvailability::Cooldown;
+            shard.cooldown_until = Some(until);
+        }
+        let cloned = shard.clone();
+        let cred = PersistedCredential {
+            revision: cloned.credential.revision,
+            nonce_hex: cloned.credential.nonce_hex.clone(),
+            ciphertext_hex: cloned.credential.ciphertext_hex.clone(),
+        };
+        self.append_wal_locked(
+            &LedgerWalEntry::UpsertShard {
+                shard: cloned.clone(),
+                cred,
+            },
+            &guard,
+        );
+        Ok(cloned)
+    }
+
+    /// Removes the `(tenant_id, idempotency_key)` index mapping for a pre-commitment rejected run
+    /// so transient quota/capacity/validation retries do not stay pinned to a dead `Rejected` run.
+    pub fn invalidate_idempotent_run(&self, tenant_id: &str, run_id: &str) {
+        let mut guard = self.state.write();
+        let maybe_key = guard
+            .runs
+            .get(run_id)
+            .filter(|r| {
+                r.tenant_id == tenant_id && !r.status.can_transition_to(RunStatus::Dispatched)
+            })
+            .and_then(|r| r.idempotency_key.clone());
+        if let Some(key) = maybe_key {
+            let entry_key = (tenant_id.to_string(), key);
+            if guard.idempotency_index.get(&entry_key).map(|s| s.as_str()) == Some(run_id) {
+                guard.idempotency_index.remove(&entry_key);
+            }
+        }
     }
 }

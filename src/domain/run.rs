@@ -130,6 +130,8 @@ pub struct ExecutionRun {
     pub shard_id: Option<String>,
     pub lease_id: Option<String>,
     pub provider: Option<ProviderKind>,
+    #[serde(default)]
+    pub requested_provider: Option<ProviderKind>,
     pub model: String,
     pub required_capabilities: Vec<Capability>,
     pub status: RunStatus,

@@ -3,4 +3,7 @@
 
 pub mod async_runner;
 pub mod joyride;
+pub mod reconciliation;
 pub mod simulation;
+pub mod stream_queue;
+pub mod sync_runner;

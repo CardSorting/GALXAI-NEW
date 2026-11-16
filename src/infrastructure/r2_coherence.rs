@@ -33,24 +33,29 @@ where
     Fut: std::future::Future<Output = Result<T, FabricError>> + 'static,
     T: Send + 'static,
 {
-    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<CfRuntimeJob>> =
+    static TX: std::sync::OnceLock<Result<std::sync::mpsc::Sender<CfRuntimeJob>, String>> =
         std::sync::OnceLock::new();
-    let tx = TX.get_or_init(|| {
+    let tx_res = TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<CfRuntimeJob>();
         std::thread::Builder::new()
             .name("r2-cf-sync-bridge".into())
             .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .expect("r2-cf-sync-bridge runtime");
+                else {
+                    return;
+                };
                 while let Ok(job) = rx.recv() {
                     job(&rt);
                 }
             })
-            .expect("spawn r2-cf-sync-bridge");
-        tx
+            .map(|_| tx)
+            .map_err(|e| format!("spawn r2-cf-sync-bridge failed: {e}"))
     });
+    let tx = tx_res
+        .as_ref()
+        .map_err(|e| FabricError::Internal(e.clone()))?;
     let (res_tx, res_rx) = std::sync::mpsc::sync_channel(1);
     tx.send(Box::new(move |rt| {
         let _ = res_tx.send(rt.block_on(f()));
@@ -215,17 +220,36 @@ pub(crate) fn cf_acquire_lease_blocking(
     })
 }
 
-/// Releases a Cloudflare R2 distributed lease only if still owned by `owner`.
+/// Releases a Cloudflare R2 distributed lease atomically using conditional tombstone CAS (`If-Match`)
+/// so a stalled lease holder cannot delete a new owner's re-acquired lease.
 pub(crate) fn cf_release_lease_blocking(
     cf: &Arc<CloudflareR2Client>,
     lock_key: String,
     owner: String,
 ) -> Result<(), FabricError> {
     run_cf_blocking(cf, move |c| async move {
+        let Some(etag) = c.head_object_etag(&lock_key).await? else {
+            return Ok(());
+        };
         if let Some(bytes) = c.get_object(&lock_key).await? {
             if let Ok(existing) = serde_json::from_slice::<R2LeaseRecord>(&bytes) {
                 if existing.owner == owner {
-                    c.delete_object(&lock_key).await?;
+                    let tombstone = serde_json::to_vec(&R2LeaseRecord {
+                        owner,
+                        expires_at_ms: 0,
+                    })
+                    .map_err(|e| {
+                        FabricError::Internal(format!("serialize lease tombstone failed: {e}"))
+                    })?;
+                    let _ = c
+                        .put_object_conditional(
+                            &lock_key,
+                            tombstone,
+                            "application/json",
+                            Some(&etag),
+                            false,
+                        )
+                        .await?;
                 }
             }
         }

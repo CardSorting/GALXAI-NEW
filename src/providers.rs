@@ -675,6 +675,42 @@ fn parse_wire_dialect(raw: &str) -> Option<WireDialect> {
     }
 }
 
+fn is_forbidden_ip(ip: IpAddr, allow_loopback_http: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            let is_cgnat = oct[0] == 100 && (oct[1] & 0b1100_0000) == 64;
+            let is_benchmark = oct[0] == 198 && (oct[1] == 18 || oct[1] == 19);
+            let is_zero_net = oct[0] == 0;
+            v4.is_unspecified()
+                || v4.is_link_local()
+                || v4.is_private()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || is_cgnat
+                || is_benchmark
+                || is_zero_net
+                || (v4.is_loopback() && !allow_loopback_http)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_forbidden_ip(IpAddr::V4(mapped), allow_loopback_http);
+            }
+            let segs = v6.segments();
+            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ula
+                || is_link_local
+                || is_doc
+                || (v6.is_loopback() && !allow_loopback_http)
+        }
+    }
+}
+
 /// Validates a tenant-supplied custom provider endpoint against SSRF and cleartext key leakage.
 pub fn validate_provider_endpoint(
     endpoint: &str,
@@ -707,7 +743,7 @@ pub fn validate_provider_endpoint(
     } else {
         authority.split(':').next().unwrap_or("")
     };
-    let host_lower = host_raw.to_ascii_lowercase();
+    let host_lower = host_raw.trim_end_matches('.').to_ascii_lowercase();
     if host_lower.is_empty() {
         return Err(FabricError::BadRequest(
             "provider endpoint missing host".to_string(),
@@ -721,28 +757,26 @@ pub fn validate_provider_endpoint(
         ));
     }
 
-    if host_lower == "metadata.google.internal" || host_lower.ends_with(".internal") {
+    if host_lower == "metadata.google.internal"
+        || host_lower == "metadata"
+        || host_lower.ends_with(".internal")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".localhost")
+    {
         return Err(FabricError::BadRequest(
             "provider endpoint host is blocked by SSRF policy".to_string(),
         ));
     }
 
+    // Reject single-integer or hex/octal IPv4 obfuscation (e.g. 2130706433 or 0x7f000001)
+    if host_lower.starts_with("0x") || host_lower.chars().all(|c| c.is_ascii_digit()) {
+        return Err(FabricError::BadRequest(
+            "obfuscated numeric provider endpoint host is blocked by SSRF policy".to_string(),
+        ));
+    }
+
     if let Ok(ip) = host_lower.parse::<IpAddr>() {
-        let blocked = match ip {
-            IpAddr::V4(v4) => {
-                v4.is_unspecified()
-                    || v4.is_link_local()
-                    || v4.is_private()
-                    || v4.is_multicast()
-                    || (v4.is_loopback() && !allow_loopback_http)
-            }
-            IpAddr::V6(v6) => {
-                v6.is_unspecified()
-                    || v6.is_multicast()
-                    || (v6.is_loopback() && !allow_loopback_http)
-            }
-        };
-        if blocked {
+        if is_forbidden_ip(ip, allow_loopback_http) {
             return Err(FabricError::BadRequest(
                 "provider endpoint IP address is blocked by SSRF policy".to_string(),
             ));

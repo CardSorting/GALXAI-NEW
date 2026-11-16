@@ -164,12 +164,17 @@ pub(crate) fn map_error(err: FabricError) -> Response {
         FabricError::QuotaExceeded { .. } => (StatusCode::TOO_MANY_REQUESTS, "quota_exceeded"),
     };
 
+    let message = match &err {
+        FabricError::CrossTenantAccess { .. } => "resource belongs to another tenant".to_string(),
+        _ => err.to_string(),
+    };
+
     (
         status,
         Json(json!({
             "error": {
                 "code": code,
-                "message": err.to_string(),
+                "message": message,
             }
         })),
     )
@@ -247,10 +252,15 @@ async fn list_pools_handler(State(fabric): State<HeavensFabric>, headers: Header
     (StatusCode::OK, Json(pools)).into_response()
 }
 
-async fn list_runs_handler(State(fabric): State<HeavensFabric>, headers: HeaderMap) -> Response {
+async fn maybe_sync_ledger(fabric: &HeavensFabric) {
     if fabric.queue.has_redis() {
-        fabric.ledger.sync_from_disk();
+        let ledger = fabric.ledger.clone();
+        let _ = tokio::task::spawn_blocking(move || ledger.sync_from_disk()).await;
     }
+}
+
+async fn list_runs_handler(State(fabric): State<HeavensFabric>, headers: HeaderMap) -> Response {
+    maybe_sync_ledger(&fabric).await;
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
@@ -286,9 +296,7 @@ async fn get_run_status_handler(
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
-    if fabric.queue.has_redis() {
-        fabric.ledger.sync_from_disk();
-    }
+    maybe_sync_ledger(&fabric).await;
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
@@ -319,6 +327,7 @@ async fn readyz_handler(State(fabric): State<HeavensFabric>) -> Response {
             "status": "ready",
             "runtime": "heav3ns-micro",
             "queue_depth": fabric.queue.len(),
+            "redis": fabric.queue.has_redis(),
             "cloudflare_d1": fabric.ledger.has_cloudflare(),
             "cloudflare_queue": fabric.queue.has_cloudflare(),
             "cloudflare_r2": fabric.r2.has_cloudflare()
@@ -369,9 +378,7 @@ async fn get_run_events_handler(
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
-    if fabric.queue.has_redis() {
-        fabric.ledger.sync_from_disk();
-    }
+    maybe_sync_ledger(&fabric).await;
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
@@ -391,16 +398,27 @@ async fn get_run_events_handler(
     let mut rx = fabric.stream_hub.subscribe(&tenant_id, &run_id);
     let replayed = match fabric.replay_events(&tenant_id, &run_id, last_event_id) {
         Ok(evs) => evs,
-        Err(e) => return map_error(e),
+        Err(e) => {
+            fabric.stream_hub.close_run(&tenant_id, &run_id);
+            return map_error(e);
+        }
     };
+    let latest_run = fabric
+        .ledger
+        .get_run_for_tenant(&tenant_id, &run_id)
+        .unwrap_or(run);
 
-    let is_terminal_now = run.status.is_terminal()
+    let is_terminal_now = latest_run.status.is_terminal()
+        || latest_run.status == crate::domain::RunStatus::Unknown
         || replayed.iter().any(|ev| {
             matches!(
                 ev.event.as_str(),
                 "run.completed" | "run.failed" | "run.unknown"
             )
         });
+    if is_terminal_now {
+        fabric.stream_hub.close_run(&tenant_id, &run_id);
+    }
 
     let sse_stream = stream! {
         let mut high_water = last_event_id.unwrap_or(0);
@@ -490,9 +508,7 @@ async fn get_run_result_handler(
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
-    if fabric.queue.has_redis() {
-        fabric.ledger.sync_from_disk();
-    }
+    maybe_sync_ledger(&fabric).await;
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),

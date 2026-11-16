@@ -276,30 +276,114 @@ impl CmsOpsStore {
             }
         }
         let now = Utc::now();
+        let title = validate_display_name(&req.title)?;
+        let raw_slug = req
+            .slug
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&title);
+        let prod_slug = crate::domain::types::normalize_product_slug(raw_slug)?;
+        if state
+            .slug_registry
+            .iter()
+            .any(|e| e.storefront_id == "default" && e.slug == prod_slug)
+        {
+            return Err(FabricError::Conflict(format!(
+                "product slug '{prod_slug}' is already in use"
+            )));
+        }
+        let desc_html = crate::domain::types::sanitize_rich_text_html(
+            req.description_html.as_deref().unwrap_or(""),
+        )?;
+        for m in &req.media {
+            crate::domain::types::validate_product_media_url(&m.url)?;
+        }
         let status = req
             .status
             .unwrap_or(crate::domain::types::ProductLifecycleStatus::Active);
+        let pub_state = req.publish_state.unwrap_or(match status {
+            crate::domain::types::ProductLifecycleStatus::Draft => {
+                crate::domain::types::PublishState::Draft
+            }
+            crate::domain::types::ProductLifecycleStatus::Active => {
+                crate::domain::types::PublishState::Published
+            }
+            crate::domain::types::ProductLifecycleStatus::Archived => {
+                crate::domain::types::PublishState::Retired
+            }
+        });
+        let category = req
+            .category
+            .map(|c| c.trim().chars().take(64).collect::<String>())
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "General".to_string());
+        let currency = req
+            .currency
+            .map(|c| c.trim().to_ascii_uppercase())
+            .filter(|c| c.len() == 3)
+            .unwrap_or_else(|| "USD".to_string());
+        let draft_content = crate::domain::types::ProductContent {
+            title: title.clone(),
+            description_html: desc_html,
+            seo_title: title.clone(),
+            seo_description: String::new(),
+            media: req.media,
+            attributes: Vec::new(),
+        };
+        let sf_vis = req.storefront_visibility.unwrap_or_default();
+        let prod_id = format!("prod_{}", Uuid::new_v4().simple());
+        let initial_snap =
+            (pub_state == crate::domain::types::PublishState::Published).then(|| {
+                crate::domain::types::ProductPublicationVersion {
+                    version: 1,
+                    slug: prod_slug.clone(),
+                    price_cents: req.price_cents,
+                    currency: currency.clone(),
+                    content: draft_content.clone(),
+                    variants: req.variants.clone(),
+                    category_ids: vec![category.clone()],
+                    storefront_visibility: sf_vis.clone(),
+                    scheduled_at: None,
+                    published_at: now,
+                    published_by_user_id: actor.user_id.clone(),
+                }
+            });
         let prod = CmsProduct {
-            product_id: format!("prod_{}", Uuid::new_v4().simple()),
+            product_id: prod_id.clone(),
             sku,
-            title: validate_display_name(&req.title)?,
-            category: req
-                .category
-                .map(|c| c.trim().chars().take(64).collect::<String>())
-                .filter(|c| !c.is_empty())
-                .unwrap_or_else(|| "General".to_string()),
+            title,
+            category,
             price_cents: req.price_cents,
-            currency: req
-                .currency
-                .map(|c| c.trim().to_ascii_uppercase())
-                .filter(|c| c.len() == 3)
-                .unwrap_or_else(|| "USD".to_string()),
+            currency,
             active: status == crate::domain::types::ProductLifecycleStatus::Active,
             status,
             variants: req.variants,
             supplier_id: req.supplier_id.filter(|s| !s.trim().is_empty()),
             created_at: now,
+            slug: prod_slug.clone(),
+            version: 1,
+            draft_version: 1,
+            published_version: initial_snap.as_ref().map(|s| s.version),
+            publish_state: pub_state,
+            published_at: initial_snap.as_ref().map(|_| now),
+            draft_content: Some(draft_content),
+            publication_history: initial_snap.iter().cloned().collect(),
+            published_snapshot: initial_snap,
+            storefront_visibility: sf_vis,
+            price_books: req.price_books,
+            config_schema: req.config_schema,
+            ..Default::default()
         };
+        state
+            .slug_registry
+            .push(crate::domain::types::SlugHistoryEntry {
+                slug: prod_slug,
+                storefront_id: "default".to_string(),
+                product_id: prod_id,
+                is_canonical: true,
+                created_at: now,
+                retired_at: None,
+            });
         let wh_id = state
             .warehouses
             .first()
@@ -330,6 +414,14 @@ impl CmsOpsStore {
             );
         }
         state.products.push(prod.clone());
+        Self::sync_search_projection_doc(&mut state, &prod, initial_qty);
+        Self::emit_product_event(
+            &mut state,
+            crate::domain::types::ProductEventKind::ProductCreated,
+            &prod.product_id,
+            prod.version,
+            format!("Created product {}", prod.sku),
+        );
         Self::push_audit(
             &mut state,
             Some(&actor),
@@ -387,6 +479,30 @@ impl CmsOpsStore {
         level.on_hand = next_hand;
         level.updated_at = now;
         let updated = level.clone();
+        let total_avail: i64 = state
+            .inventory
+            .iter()
+            .filter(|l| l.product_id == req.product_id)
+            .map(InventoryLevel::available)
+            .sum();
+        if let Some(prod) = state
+            .products
+            .iter()
+            .find(|p| p.product_id == req.product_id)
+            .cloned()
+        {
+            Self::sync_search_projection_doc(&mut state, &prod, total_avail);
+            Self::emit_product_event(
+                &mut state,
+                crate::domain::types::ProductEventKind::ProductAvailabilityChanged,
+                &prod.product_id,
+                prod.version,
+                format!(
+                    "Inventory adjusted by {} (available={total_avail})",
+                    req.delta
+                ),
+            );
+        }
         Self::push_movement(
             &mut state,
             &req.product_id,
