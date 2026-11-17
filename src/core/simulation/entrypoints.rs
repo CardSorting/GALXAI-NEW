@@ -11,6 +11,7 @@ use crate::domain::simulation::{
 
 impl SimulationEngine {
     /// Run an isolated simulation experiment for a specific strategy and workload.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_experiment(
         scenario_name: &str,
         strategy: ExecutionStrategy,
@@ -48,6 +49,7 @@ impl SimulationEngine {
 
     /// Run simulation on an explicitly provided sequence of synthetic requests,
     /// optionally tracking workload transition dynamics.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_experiment_with_requests(
         scenario_name: &str,
         strategy: ExecutionStrategy,

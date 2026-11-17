@@ -4,7 +4,7 @@
 //! Models payload hashing, deduplication within strict tenant namespaces,
 //! referential integrity, and garbage collection economics.
 
-use crate::crypto::sha256_hex;
+use crate::plumbing::crypto::sha256_hex;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -159,9 +159,9 @@ impl CasSimulator {
         &mut self,
         tenant_id: &str,
         fail_before_commit: bool,
-    ) -> Result<usize, ()> {
+    ) -> Result<usize, &'static str> {
         if fail_before_commit {
-            return Err(());
+            return Err("simulated pre-commit GC failure");
         }
         Ok(self.garbage_collect(tenant_id))
     }

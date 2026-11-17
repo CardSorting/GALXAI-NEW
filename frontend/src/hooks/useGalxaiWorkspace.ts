@@ -13,6 +13,10 @@ import {
   buildDuplicatedBuilderApp,
   mergeRemoteCmsApps,
   renameAppInList,
+  selectVersionInAppList,
+  setAppKnowledgeInList,
+  setAppRoutingInList,
+  toggleVersionBookmarkInList,
   upsertAppFile,
 } from "@/lib/cms-hydration";
 import { publishAppWithFallback, toPublishedState } from "@/lib/cms-publish";
@@ -552,33 +556,30 @@ export function useGalxaiWorkspace() {
     });
   };
 
-  const handleUpdateRouting = (
-    appId: string,
-    model: string,
-    poolId: string | null,
-  ) => {
-    setApps((prev) =>
-      prev.map((a) =>
-        a.id === appId
-          ? { ...a, model, pool_id: poolId, updated_at: new Date().toISOString() }
-          : a,
-      ),
-    );
-  };
+  const handleUpdateRouting = (appId: string, model: string, poolId: string | null) =>
+    setApps((prev) => setAppRoutingInList(prev, appId, model, poolId));
 
   const handleSelectVersion = (appId: string, version: number) => {
-    setApps((prev) =>
-      prev.map((a) => {
-        if (a.id !== appId) return a;
-        const found = a.versions.find((v) => v.version === version);
-        if (!found) return a;
-        return {
-          ...a,
-          activeVersion: version,
-          files: found.files.map((f) => ({ ...f })),
-        };
-      }),
-    );
+    const target = apps.find((a) => a.id === appId);
+    const found = target?.versions.find((v) => v.version === version);
+    if (!found) return;
+    const restoredFiles = found.files.map((f) => ({ ...f }));
+    const pendingTimer = microSyncTimersRef.current[appId];
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer);
+      delete microSyncTimersRef.current[appId];
+    }
+    latestFilesRef.current[appId] = restoredFiles;
+    setApps((prev) => selectVersionInAppList(prev, appId, version));
+    setMicroSyncStatus("saving");
+    void client
+      .applyMicroUpdate(appId, {
+        summary: `Restored version v${version}`,
+        files: restoredFiles,
+        pages: extractMicroPagesFromFiles(restoredFiles),
+      })
+      .then((res) => setMicroSyncStatus(res ? "saved" : "local"))
+      .catch(() => setMicroSyncStatus("local"));
   };
 
   const microSyncTimersRef = useRef<Record<string, number>>({});
@@ -633,30 +634,11 @@ export function useGalxaiWorkspace() {
     }
   };
 
-  const handleToggleBookmarkVersion = (appId: string, version: number) => {
-    setApps((prev) =>
-      prev.map((a) =>
-        a.id === appId
-          ? {
-              ...a,
-              versions: a.versions.map((v) =>
-                v.version === version ? { ...v, bookmarked: !v.bookmarked } : v,
-              ),
-            }
-          : a,
-      ),
-    );
-  };
+  const handleToggleBookmarkVersion = (appId: string, version: number) =>
+    setApps((prev) => toggleVersionBookmarkInList(prev, appId, version));
 
-  const handleUpdateKnowledge = (appId: string, knowledge: string) => {
-    setApps((prev) =>
-      prev.map((a) =>
-        a.id === appId
-          ? { ...a, knowledge, updated_at: new Date().toISOString() }
-          : a,
-      ),
-    );
-  };
+  const handleUpdateKnowledge = (appId: string, knowledge: string) =>
+    setApps((prev) => setAppKnowledgeInList(prev, appId, knowledge));
 
   const handlePublishApp = async (
     appId: string,

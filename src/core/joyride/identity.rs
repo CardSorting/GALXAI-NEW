@@ -22,6 +22,8 @@ pub struct ExecutionIdentityV1 {
     pub tenant_id: String,
     pub model: String,
     pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_id: Option<String>,
     pub required_capabilities: Vec<String>,
     pub input_hash: String,
     pub system_fingerprint: Option<String>,
@@ -63,6 +65,7 @@ impl ExecutionIdentityV1 {
             tenant_id: tenant_id.to_string(),
             model: req.model.trim().to_lowercase(),
             provider: req.provider.map(|p| p.to_string()),
+            pool_id: req.pool_id.clone(),
             required_capabilities: caps,
             input_hash,
             system_fingerprint: system_fp,

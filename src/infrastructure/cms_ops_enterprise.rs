@@ -493,7 +493,7 @@ impl CmsOpsStore {
             storefront_id,
             market,
             currency,
-            req.promo_code.as_deref(),
+            req.promo_code.as_deref().or(cart.promo_code.as_deref()),
         )?;
         if revalidation.overall_status != CartRevalidationStatus::CurrentValid {
             let detail: Vec<String> = revalidation
@@ -525,7 +525,15 @@ impl CmsOpsStore {
         );
         if !req.expected_offer_keys.is_empty() {
             for item in &cart.items {
-                if let Some(expected_key) = req.expected_offer_keys.get(&item.product_id) {
+                let expected_opt = item
+                    .variant_id
+                    .as_deref()
+                    .and_then(|vid| {
+                        req.expected_offer_keys
+                            .get(&format!("{}:{vid}", item.product_id))
+                    })
+                    .or_else(|| req.expected_offer_keys.get(&item.product_id));
+                if let Some(expected_key) = expected_opt {
                     let current = Self::resolve_offer_on_state(
                         &state,
                         &OfferResolutionContext {
@@ -539,7 +547,11 @@ impl CmsOpsStore {
                             currency: currency.to_string(),
                             customer_segment: customer_segment.clone(),
                             quantity: item.quantity,
-                            promo_code: req.promo_code.clone().or_else(|| item.promo_code.clone()),
+                            promo_code: req
+                                .promo_code
+                                .clone()
+                                .or_else(|| item.promo_code.clone())
+                                .or_else(|| cart.promo_code.clone()),
                             selections: item
                                 .config_snapshot
                                 .as_ref()
@@ -560,6 +572,7 @@ impl CmsOpsStore {
         let eff_promo = req
             .promo_code
             .clone()
+            .or_else(|| cart.promo_code.clone())
             .or_else(|| cart.items.iter().find_map(|i| i.promo_code.clone()));
         let cart_items: Vec<OrderLineInput> = cart
             .items
@@ -752,7 +765,7 @@ impl CmsOpsStore {
                 .find(|i| i.product_id == g_item.product_id && i.variant_id == g_item.variant_id)
             {
                 existing.quantity = existing.quantity.saturating_add(g_item.quantity).min(999);
-            } else {
+            } else if customer_cart.items.len() < 50 {
                 customer_cart.items.push(g_item);
             }
         }

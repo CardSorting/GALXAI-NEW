@@ -193,6 +193,7 @@ pub(crate) fn map_error(err: FabricError) -> Response {
         FabricError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         FabricError::EncryptionError(_) => (StatusCode::INTERNAL_SERVER_ERROR, "encryption_error"),
         FabricError::QuotaExceeded { .. } => (StatusCode::TOO_MANY_REQUESTS, "quota_exceeded"),
+        FabricError::Gone(_) => (StatusCode::GONE, "gone"),
     };
 
     let message = match &err {
@@ -445,10 +446,11 @@ async fn get_run_events_handler(
         }
     }
     let is_terminal_now = has_terminal_event(&replayed)
-        || matches!(
-            latest_run.status,
-            crate::domain::RunStatus::Rejected | crate::domain::RunStatus::Unavailable
-        );
+        || latest_run.status.is_terminal()
+        || latest_run.status == crate::domain::RunStatus::Unknown;
+    if is_terminal_now {
+        fabric.stream_hub.close_run(&tenant_id, &run_id);
+    }
 
     let sse_stream = stream! {
         let mut high_water = last_event_id.unwrap_or(0);

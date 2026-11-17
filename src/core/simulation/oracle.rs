@@ -44,8 +44,7 @@ impl OracleSimulator {
             if req_i.is_side_effecting {
                 continue;
             }
-            for j in (i + 1)..n {
-                let req_j = &requests[j];
+            for (j, req_j) in requests.iter().enumerate().skip(i + 1) {
                 if req_j.arrival_tick > req_i.arrival_tick + cache_ttl_ticks {
                     break;
                 }
@@ -66,8 +65,7 @@ impl OracleSimulator {
                 continue;
             }
             let est_finish_tick = req_i.arrival_tick + 30 + (req_i.expected_tokens as u64 / 10);
-            for j in (i + 1)..n {
-                let req_j = &requests[j];
+            for (j, req_j) in requests.iter().enumerate().skip(i + 1) {
                 if req_j.arrival_tick >= est_finish_tick {
                     break;
                 }

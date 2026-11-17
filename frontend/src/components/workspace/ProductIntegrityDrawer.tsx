@@ -243,6 +243,9 @@ export function ProductIntegrityDrawer({
                           content: {
                             title: draftTitle,
                             description_html: draftHtml,
+                            seo_title: detail.draft_content?.seo_title ?? "",
+                            seo_description: detail.draft_content?.seo_description ?? "",
+                            media: detail.draft_content?.media ?? [],
                           },
                         },
                         tenantBearer,

@@ -16,7 +16,7 @@ impl D1Ledger {
             &LedgerWalEntry::SetTenantTier {
                 assignment: assignment.clone(),
             },
-            &guard,
+            &mut guard,
         );
         assignment
     }
@@ -64,7 +64,7 @@ impl D1Ledger {
             &LedgerWalEntry::SetShardQuota {
                 quota: updated.clone(),
             },
-            &guard,
+            &mut guard,
         );
         Ok(updated)
     }
@@ -282,7 +282,7 @@ impl D1Ledger {
                 runs_delta: 1,
                 tokens_delta: tokens,
             },
-            &guard,
+            &mut guard,
         );
     }
 

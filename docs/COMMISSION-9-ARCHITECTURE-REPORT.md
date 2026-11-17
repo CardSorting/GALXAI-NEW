@@ -19,7 +19,7 @@ include these inputs so a JSON result can be traced back to its exact setup.
 | File | Zone | Responsibility |
 | --- | --- | --- |
 | `src/domain/mechanism_attribution/` | DOMAIN | Focused experiment configuration, contribution, interaction, matrix, and provider-sweep contracts. |
-| `src/domain/simulation.rs` | DOMAIN | Fixed mechanism combinations, resource and operation counters, synthetic cost coefficients, and per-resource cost breakdown. |
+| `src/domain/simulation/mod.rs` | DOMAIN | Fixed mechanism combinations, resource and operation counters, synthetic cost coefficients, and per-resource cost breakdown. |
 | `src/core/simulation/mechanism_attribution.rs` | CORE | Replays matched requests, calculates ablations and interactions, builds the A–J matrix, and creates pressure and provider-cost sweeps. |
 | `src/core/simulation/cost_model.rs` | CORE | Converts operation/resource counts to synthetic costs and calculates totals and avoided-cost accounting. |
 | `src/core/simulation/reporting.rs` | CORE | Finalizes metrics, separates deferred/moved/avoided/additional/duplicate work, and assembles each report. |

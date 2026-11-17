@@ -39,7 +39,7 @@ The Rust model preserves GALXAI's tenant-owned shards, workload pools, capabilit
 | **Cooldown** | Persisted per-shard and per-pool rate-limit/backoff state | [`ShardAvailability::Cooldown`](../../src/domain/shard.rs#L63), local failure handling |
 | **Lease** | Shared concurrency reservation | [`domain::Lease`](../../src/domain/pool.rs#L11-L18), held in process memory |
 | **Relay** | Queue worker and live provider protocol adapter | [`HeavensFabric`](../../src/execution.rs#L105-L113) and generated-response [`ProviderAdapterRegistry`](../../src/providers.rs#L43-L45) |
-| **Receipt** | Durable run record and object-store manifest | [`ExecutionRun`](../../src/domain/run.rs#L102-L119), locally stored [`ResultManifest`](../../src/domain/run.rs#L216-L229) |
+| **Receipt** | Durable run record and object-store manifest | [`ExecutionRun`](../../src/domain/run/mod.rs), locally stored [`ResultManifest`](../../src/domain/run/mod.rs) |
 
 ---
 

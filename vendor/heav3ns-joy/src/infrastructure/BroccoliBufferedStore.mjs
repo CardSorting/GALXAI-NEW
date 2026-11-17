@@ -54,6 +54,10 @@ export class BroccoliBufferedStore extends IBufferedStore {
     this.#kernel.getTable(table).put(this.#rowId(table, row), { ...row });
   }
 
+  validateRow(table, row) {
+    return this.#rowId(table, row);
+  }
+
   deleteRow(table, row) {
     return this.#kernel.getTable(table).delete(this.#rowId(table, row));
   }

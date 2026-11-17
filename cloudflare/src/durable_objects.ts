@@ -1,6 +1,6 @@
 // [LAYER: INFRASTRUCTURE]
 import { isTerminalRunEvent, safeJsonParse } from "./shared";
-import type { Env } from "./worker";
+import type { Env } from "./worker_auth";
 
 export class StreamHubDO {
   private sseSubscribers = new Set<ReadableStreamDefaultController<Uint8Array>>();
@@ -64,7 +64,7 @@ export class StreamHubDO {
         this.state.storage.sql.exec(`DELETE FROM events WHERE id <= ?1`, inserted.id - 2000);
       }
       const sseFrame = this.encoder.encode(
-        `id: ${inserted.id}\nevent: ${body.event}\ndata: ${JSON.stringify(frameObj)}\n\n`
+        `id: ${inserted.id}\nevent: ${body.event}\ndata: ${dataStr}\n\n`
       );
       const terminal = isTerminalRunEvent(body.event);
       for (const ctrl of this.sseSubscribers) {
@@ -85,6 +85,9 @@ export class StreamHubDO {
       for (const ws of this.state.getWebSockets()) {
         try {
           ws.send(JSON.stringify(frameObj));
+          if (terminal) {
+            ws.close(1000, "run_terminal");
+          }
         } catch {
           ws.close(1011, "send_failed");
         }
@@ -105,7 +108,11 @@ export class StreamHubDO {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.state.acceptWebSocket(server);
+      let wsTerminal = false;
       for (const row of backlog) {
+        if (isTerminalRunEvent(row.event)) {
+          wsTerminal = true;
+        }
         server.send(
           JSON.stringify({
             id: row.id,
@@ -114,6 +121,9 @@ export class StreamHubDO {
             created_at: row.created_at,
           })
         );
+      }
+      if (wsTerminal) {
+        server.close(1000, "run_terminal");
       }
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -128,14 +138,8 @@ export class StreamHubDO {
           if (isTerminalRunEvent(row.event)) {
             sawTerminal = true;
           }
-          const payload = JSON.stringify({
-            id: row.id,
-            event: row.event,
-            data: safeJsonParse(row.data),
-            created_at: row.created_at,
-          });
           controller.enqueue(
-            this.encoder.encode(`id: ${row.id}\nevent: ${row.event}\ndata: ${payload}\n\n`)
+            this.encoder.encode(`id: ${row.id}\nevent: ${row.event}\ndata: ${row.data}\n\n`)
           );
         }
         if (sawTerminal) {
@@ -183,16 +187,51 @@ export class SingleFlightDO {
   constructor(private state: DurableObjectState, _env: Env) {}
 
   async fetch(request: Request): Promise<Response> {
-    const { identity } = (await request.json()) as { identity: string };
-    const existing = await this.state.storage.get<{ run_id: string; expires_at: number }>(
-      `flight:${identity}`
-    );
+    const url = new URL(request.url);
+    let parsed: { identity?: string; payload_digest?: string; run_id?: string };
+    try {
+      parsed = (await request.json()) as {
+        identity?: string;
+        payload_digest?: string;
+        run_id?: string;
+      };
+    } catch {
+      return Response.json(
+        { error: { code: "bad_request", message: "invalid json" } },
+        { status: 400 }
+      );
+    }
+    const identity = parsed.identity ?? "";
+    if (!identity) {
+      return Response.json(
+        { error: { code: "bad_request", message: "identity required" } },
+        { status: 400 }
+      );
+    }
+    const key = parsed.payload_digest
+      ? `flight:${identity}:${parsed.payload_digest}`
+      : `flight:${identity}`;
     const now = Date.now();
+    if (url.pathname.endsWith("/release")) {
+      const existing = await this.state.storage.get<{ run_id: string }>(key);
+      if (existing && (!parsed.run_id || existing.run_id === parsed.run_id)) {
+        await this.state.storage.delete(key);
+        return Response.json({ released: true });
+      }
+      return Response.json({ released: false });
+    }
+    const allFlights = await this.state.storage.list<{ expires_at: number }>({ prefix: "flight:" });
+    for (const [k, v] of allFlights) {
+      if (k !== key && (!v || v.expires_at <= now)) {
+        await this.state.storage.delete(k);
+      }
+    }
+    const existing = await this.state.storage.get<{ run_id: string; expires_at: number }>(key);
     if (existing && existing.expires_at > now) {
       return Response.json({ role: "follower", run_id: existing.run_id });
     }
     const leaderRunId = `run_${crypto.randomUUID().replace(/-/g, "")}`;
-    await this.state.storage.put(`flight:${identity}`, {
+    await this.state.storage.put(key, {
       run_id: leaderRunId,
       expires_at: now + 60_000,
     });
@@ -203,11 +242,56 @@ export class SingleFlightDO {
 export class GalxaiContainer {
   constructor(private state: DurableObjectState, private env: Env) {}
 
+  private buildForwardedRequest(request: Request): Request {
+    const incoming = new URL(request.url);
+    const fwdHeaders = new Headers(request.headers);
+    if (!this.env.LOCAL_CONTAINER_URL || !fwdHeaders.has("x-forwarded-host")) {
+      fwdHeaders.set("x-forwarded-host", incoming.host);
+    }
+    if (!this.env.LOCAL_CONTAINER_URL || !fwdHeaders.has("x-forwarded-proto")) {
+      fwdHeaders.set("x-forwarded-proto", incoming.protocol.replace(/:$/, "") || "https");
+    }
+    return new Request(request, { headers: fwdHeaders });
+  }
+
   async fetch(request: Request): Promise<Response> {
-    // When deployed on Cloudflare Containers, forward to the container's port 8080 (`galxai serve --cloudflare`).
-    const container = (this.state as unknown as { container?: { fetch: (r: Request) => Promise<Response> } }).container;
+    const fwdReq = this.buildForwardedRequest(request);
+    // When deployed on Cloudflare Containers, start via ctx.container API and proxy to port 8080 (`galxai serve --cloudflare`).
+    const container = this.state.container;
     if (container) {
-      return container.fetch(request);
+      if (typeof container.getTcpPort === "function") {
+        if (!container.running) {
+          const envMap: Record<string, string> = {
+            GALXAI_CLOUDFLARE: "1",
+            GALXAI_MASTER_SECRET: this.env.GALXAI_MASTER_SECRET,
+            CF_AI_GATEWAY_ID: this.env.CF_AI_GATEWAY_ID,
+          };
+          if (this.env.GALXAI_INTERNAL_SECRET) {
+            envMap.GALXAI_INTERNAL_SECRET = this.env.GALXAI_INTERNAL_SECRET;
+          }
+          if (this.env.CLOUDFLARE_ACCOUNT_ID) {
+            envMap.CLOUDFLARE_ACCOUNT_ID = this.env.CLOUDFLARE_ACCOUNT_ID;
+          }
+          if (this.env.GALXAI_CORS_ORIGINS) {
+            envMap.GALXAI_CORS_ORIGINS = this.env.GALXAI_CORS_ORIGINS;
+          }
+          await container.start({ enableInternet: true, env: envMap });
+          const tcp = container.getTcpPort(8080);
+          for (let attempt = 0; attempt < 20; attempt++) {
+            try {
+              const probe = await tcp.fetch("http://container/healthz");
+              if (probe.ok) break;
+            } catch {
+              // wait for container listener startup
+            }
+            await new Promise((r) => setTimeout(r, 150));
+          }
+        }
+        return container.getTcpPort(8080).fetch(fwdReq);
+      }
+      if (typeof container.fetch === "function") {
+        return container.fetch(fwdReq);
+      }
     }
     // Local internal testing fallback: forward to local `galxai serve --local` when configured in wrangler.local.toml.
     if (this.env.LOCAL_CONTAINER_URL) {
@@ -216,24 +300,21 @@ export class GalxaiContainer {
       const targetUrl = `${targetBase}${incoming.pathname}${incoming.search}`;
       const hasBody = request.method !== "GET" && request.method !== "HEAD";
       try {
-        const fwdHeaders = new Headers(request.headers);
-        const origHost = request.headers.get("host");
-        if (origHost && !fwdHeaders.has("x-forwarded-host")) {
-          fwdHeaders.set("x-forwarded-host", origHost);
-        }
         return await fetch(
           new Request(targetUrl, {
             method: request.method,
-            headers: fwdHeaders,
-            body: hasBody ? request.body : undefined,
+            headers: fwdReq.headers,
+            body: hasBody ? fwdReq.body : undefined,
           })
         );
       } catch (err) {
         return Response.json(
           {
-            error: "local_container_unreachable",
+            error: {
+              code: "local_container_unreachable",
+              message: err instanceof Error ? err.message : String(err),
+            },
             target: targetUrl,
-            message: err instanceof Error ? err.message : String(err),
           },
           { status: 503 }
         );
@@ -241,7 +322,10 @@ export class GalxaiContainer {
     }
     return Response.json(
       {
-        error: "container_unavailable",
+        error: {
+          code: "container_unavailable",
+          message: "No active GalxaiContainer or LOCAL_CONTAINER_URL configured",
+        },
         ai_gateway: this.env.CF_AI_GATEWAY_ID,
         url: request.url,
       },
@@ -345,13 +429,27 @@ export class CmsCoordinationDO {
       return Response.json({ changes });
     }
 
+    const readJson = async <T>(): Promise<T | null> => {
+      try {
+        return (await request.json()) as T;
+      } catch {
+        return null;
+      }
+    };
+
     if (request.method === "POST" && path.endsWith("/cas")) {
-      const body = (await request.json()) as {
+      const body = await readJson<{
         key: string;
         expected_ver?: number | null;
         next_ver?: number | null;
         value_b64: string;
-      };
+      }>();
+      if (!body || typeof body.key !== "string" || typeof body.value_b64 !== "string") {
+        return Response.json(
+          { error: { code: "bad_request", message: "invalid cas payload" } },
+          { status: 400 }
+        );
+      }
       const row = this.state.storage.sql
         .exec<{ version: number }>(
           `SELECT version FROM coord_state WHERE state_key = ?1`,
@@ -380,17 +478,37 @@ export class CmsCoordinationDO {
     }
 
     if (request.method === "POST" && path.endsWith("/del")) {
-      const body = (await request.json()) as { keys: string[] };
+      const body = await readJson<{ keys: string[] }>();
+      if (!body) {
+        return Response.json(
+          { error: { code: "bad_request", message: "invalid del payload" } },
+          { status: 400 }
+        );
+      }
       for (const k of body.keys ?? []) {
+        const row = this.state.storage.sql
+          .exec<{ version: number }>(
+            `SELECT version FROM coord_state WHERE state_key = ?1`,
+            k
+          )
+          .toArray()[0];
+        const tombstoneVer = (row?.version ?? 0) + 1;
         this.state.storage.sql.exec(`DELETE FROM coord_state WHERE state_key = ?1`, k);
-        this.emitChange(k, 0, true);
+        this.emitChange(k, tombstoneVer, true);
       }
       return Response.json({ deleted: true });
     }
 
     if (request.method === "POST" && path.endsWith("/lease/acquire")) {
-      const body = (await request.json()) as { key: string; owner: string; ttl_ms: number };
+      const body = await readJson<{ key: string; owner: string; ttl_ms: number }>();
+      if (!body || typeof body.key !== "string" || typeof body.owner !== "string") {
+        return Response.json(
+          { error: { code: "bad_request", message: "invalid lease payload" } },
+          { status: 400 }
+        );
+      }
       const ttl = Math.max(100, body.ttl_ms || 10_000);
+      this.state.storage.sql.exec(`DELETE FROM coord_leases WHERE expires_at_ms <= ?1`, nowMs);
       const cur = this.state.storage.sql
         .exec<{ owner: string; expires_at_ms: number }>(
           `SELECT owner, expires_at_ms FROM coord_leases WHERE lock_key = ?1`,
@@ -411,7 +529,13 @@ export class CmsCoordinationDO {
     }
 
     if (request.method === "POST" && path.endsWith("/lease/release")) {
-      const body = (await request.json()) as { key: string; owner: string };
+      const body = await readJson<{ key: string; owner: string }>();
+      if (!body || typeof body.key !== "string" || typeof body.owner !== "string") {
+        return Response.json(
+          { error: { code: "bad_request", message: "invalid release payload" } },
+          { status: 400 }
+        );
+      }
       const cur = this.state.storage.sql
         .exec<{ owner: string }>(`SELECT owner FROM coord_leases WHERE lock_key = ?1`, body.key)
         .toArray()[0];

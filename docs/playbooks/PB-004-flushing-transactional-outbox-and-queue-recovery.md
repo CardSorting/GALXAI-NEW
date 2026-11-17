@@ -21,7 +21,7 @@ Follow the ordered procedure in this playbook. Record the affected tenant and ru
 ## 1. Symptoms
 
 - Runs appear in `GET /v1/runs` with `status: "RESERVED"` and `attempt_id: null`.
-- `fabric.ledger.pending_outbox_entries()` returns a non-empty list of [`OutboxDispatchEntry`](../../src/domain/run.rs#L122-L128) records with `dispatched == false`.
+- `fabric.ledger.pending_outbox_entries()` returns a non-empty list of [`OutboxDispatchEntry`](../../src/domain/run/mod.rs) records with `dispatched == false`.
 
 ---
 

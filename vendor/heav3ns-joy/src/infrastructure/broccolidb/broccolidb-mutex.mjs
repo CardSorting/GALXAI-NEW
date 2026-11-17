@@ -95,13 +95,15 @@ export class ReentrantAsyncMutex {
      */
     async runLocked(callback) {
         const callerId = mutexStorage.getStore() || crypto.randomUUID();
-        const release = await this.acquire();
-        try {
-            return await mutexStorage.run(callerId, callback);
-        }
-        finally {
-            release();
-        }
+        return mutexStorage.run(callerId, async () => {
+            const release = await this.acquire();
+            try {
+                return await callback();
+            }
+            finally {
+                release();
+            }
+        });
     }
     /**
      * Computes a bounded randomized exponential backoff delay in milliseconds.

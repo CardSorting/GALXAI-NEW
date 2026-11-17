@@ -95,6 +95,14 @@ impl CmsOpsStore {
             let p = pub_snap.map(|s| s.price_cents).unwrap_or(prod.price_cents);
             (p, prod.sku.clone(), prod.version, 1, None)
         };
+        let eff_qty = ctx.quantity.max(1);
+        if eligible && (eff_qty < min_qty || max_qty.is_some_and(|mx| eff_qty > mx)) {
+            eligible = false;
+            ineligible_reason = Some(format!(
+                "quantity {eff_qty} outside allowed bounds ({min_qty}..={})",
+                max_qty.unwrap_or(999)
+            ));
+        }
 
         let mut price_cents = base_price;
         let mut currency = pub_snap
@@ -265,7 +273,8 @@ impl CmsOpsStore {
         for item in &cart.items {
             let eff_promo = promo_override
                 .map(str::to_string)
-                .or_else(|| item.promo_code.clone());
+                .or_else(|| item.promo_code.clone())
+                .or_else(|| cart.promo_code.clone());
             let ctx = OfferResolutionContext {
                 product_id: item.product_id.clone(),
                 variant_id: item.variant_id.clone(),
@@ -341,6 +350,7 @@ impl CmsOpsStore {
         Self::resolve_offer_on_state(&state, &ctx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn revalidate_cart_impl(
         &self,
         slug: &str,
@@ -411,6 +421,9 @@ impl CmsOpsStore {
             .ok_or_else(|| FabricError::NotFound("product not found".to_string()))?;
         let sf = q.storefront.as_deref().unwrap_or("default");
         let market = q.market.as_deref().unwrap_or("US");
+        if prod.publish_state == PublishState::Retired {
+            return Err(FabricError::Gone("product has been retired".to_string()));
+        }
         if let Err(msg) = Self::product_storefront_eligible(prod, sf, market, now) {
             return Err(FabricError::NotFound(msg));
         }

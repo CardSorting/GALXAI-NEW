@@ -112,6 +112,8 @@ impl HeavensFabric {
         let lease_id = run.lease_id.clone().ok_or_else(|| {
             FabricError::BadRequest("missing lease_id on reserved run".to_string())
         })?;
+        let mut lease_guard =
+            crate::execution::RunLeaseGuard::new(self, tenant_id, &pool_id, run_id, &lease_id);
         let provider = run.provider.unwrap_or(ProviderKind::OpenAI);
 
         let shard_config = self
@@ -185,7 +187,7 @@ impl HeavensFabric {
         let req_for_id = RunSubmissionRequest {
             model: run.model.clone(),
             provider: run.requested_provider,
-            pool_id: run.pool_id.clone(),
+            pool_id: run.requested_pool_id.clone(),
             required_capabilities: run.required_capabilities.clone(),
             input: input.clone(),
             stream: true,
@@ -201,6 +203,7 @@ impl HeavensFabric {
                         run_id,
                         &pool_id,
                         &lease_id,
+                        &mut lease_guard,
                         &run.model,
                         segment_keys,
                         cached_res,
@@ -218,20 +221,15 @@ impl HeavensFabric {
             stream: true,
         };
 
-        let sf = Arc::clone(&self.single_flight);
-        let sf_tenant = tenant_id.to_string();
-        let sf_key = work_key.key.clone();
-        let sf_run = run_id.to_string();
-        let flight_join = tokio::task::spawn_blocking(move || {
-            sf.enter_or_wait(
-                &sf_tenant,
-                &sf_key,
-                &sf_run,
+        let flight_join = self
+            .single_flight
+            .enter_or_wait_async(
+                tenant_id,
+                &work_key.key,
+                run_id,
                 std::time::Duration::from_secs(30),
             )
-        })
-        .await
-        .map_err(|e| FabricError::BadRequest(format!("single-flight join failed: {e}")))?;
+            .await;
 
         let streamed_segments: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let (outcome, leader_guard): (ProviderExecutionOutcome, Option<_>) = match flight_join {
@@ -241,6 +239,7 @@ impl HeavensFabric {
                     run_id,
                     &pool_id,
                     &lease_id,
+                    &mut lease_guard,
                     &run.model,
                     segment_keys,
                     coalesced_res,
@@ -406,6 +405,7 @@ impl HeavensFabric {
 
         let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
         coord.release_lease(tenant_id, &lease_id)?;
+        lease_guard.disarm();
 
         self.stream_hub.publish(tenant_id, run_id, completed_ev);
         self.stream_hub.close_run(tenant_id, run_id);
@@ -526,6 +526,7 @@ impl HeavensFabric {
         run_id: &str,
         pool_id: &str,
         lease_id: &str,
+        lease_guard: &mut crate::execution::RunLeaseGuard<'_>,
         model: &str,
         mut segment_keys: Vec<String>,
         cached_res: NormalizedResult,
@@ -571,11 +572,16 @@ impl HeavensFabric {
             RunStatus::Succeeded,
         )?;
         let manifest_key = R2ObjectStore::manifest_key(tenant_id, run_id);
-        let settled_run =
-            self.ledger
-                .commit_terminal_success(tenant_id, run_id, manifest_key, manifest.usage)?;
+        let settled_run = self.ledger.commit_terminal_success_with_billable_tokens(
+            tenant_id,
+            run_id,
+            manifest_key,
+            manifest.usage,
+            Some(0),
+        )?;
         let coord = self.router.get_or_create_coordinator(tenant_id, pool_id);
         let _ = coord.release_lease(tenant_id, lease_id);
+        lease_guard.disarm();
         self.stream_hub.publish(tenant_id, run_id, completed_ev);
         self.stream_hub.close_run(tenant_id, run_id);
 

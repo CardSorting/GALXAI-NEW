@@ -610,3 +610,25 @@ impl Heav3nsPressBridge {
         ))
     }
 }
+
+pub(crate) fn validate_or_generate_app_id(
+    requested: Option<String>,
+) -> Result<String, crate::domain::FabricError> {
+    match requested {
+        Some(id) if !id.trim().is_empty() => {
+            let trimmed = id.trim();
+            if trimmed.len() > 120
+                || trimmed.contains("..")
+                || !trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return Err(crate::domain::FabricError::BadRequest(
+                    "CMS app_id must use ASCII letters, digits, '.', '_', or '-'".to_string(),
+                ));
+            }
+            Ok(trimmed.to_string())
+        }
+        _ => Ok(format!("cms_{}", uuid::Uuid::new_v4().simple())),
+    }
+}

@@ -3,10 +3,10 @@
 
 use std::collections::HashSet;
 
-use crate::crypto::sha256_hex;
 use crate::domain::interfaces::IR2ObjectStore;
 use crate::domain::types::{FabricError, ResultManifest};
 use crate::infrastructure::r2_coherence::run_cf_blocking;
+use crate::plumbing::crypto::sha256_hex;
 use crate::storage::R2ObjectStore;
 
 impl R2ObjectStore {
@@ -16,7 +16,7 @@ impl R2ObjectStore {
 
     /// Check if a hash string is a valid 64-character hex SHA-256 digest.
     pub fn is_valid_sha256_hex(h: &str) -> bool {
-        crate::crypto::is_valid_sha256_hex(h)
+        crate::plumbing::crypto::is_valid_sha256_hex(h)
     }
 
     /// Stores a blob under its cryptographic SHA-256 digest in the tenant CAS namespace.
@@ -52,7 +52,7 @@ impl R2ObjectStore {
                 match run_cf_blocking(cf, move |c| async move { c.get_object(&k).await })? {
                     Some(b) => {
                         self.persist_local_object(&key, &b);
-                        self.objects.write().insert(key.clone(), b.clone());
+                        self.insert_cached_object(key.clone(), b.clone());
                         b
                     }
                     None => return Err(FabricError::ArtifactNotFound(key)),

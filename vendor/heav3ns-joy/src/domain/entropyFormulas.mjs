@@ -359,12 +359,15 @@ export function computeRippleProbability(nodes) {
 export function computeBuildHealth({
   violationCount = 0,
   advisoryCount = 0,
+  warningCount = undefined,
   entropyScore = 0,
   totalFiles = 1
 }) {
   const n = Math.max(1, totalFiles);
   const violationPenalty = Math.min(70, violationCount * Math.max(8, Math.round(40 / Math.sqrt(n))));
-  const advisoryPenalty = Math.min(20, advisoryCount * 1.5);
+  const resolvedWarnings = warningCount === undefined ? advisoryCount : warningCount;
+  const resolvedInfos = warningCount === undefined ? 0 : Math.max(0, advisoryCount - warningCount);
+  const advisoryPenalty = Math.min(20, resolvedWarnings * 1.5 + Math.min(5, resolvedInfos * 0.25));
   const entropyPenalty = Math.round(entropyScore * 25);
   const rawScore = Math.max(0, Math.min(100, Math.round(100 - violationPenalty - advisoryPenalty - entropyPenalty)));
 

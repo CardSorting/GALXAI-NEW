@@ -28,7 +28,7 @@ import { extractClassPublicMethods } from "../plumbing/sourceScanner.mjs";
 export function buildDoctorReport(
   nodes,
   serializedNodes,
-  { violationCount, advisoryCount, entropyScore, runtimeCycles }
+  { violationCount, advisoryCount, warningCount = undefined, entropyScore, runtimeCycles }
 ) {
   const codeNodes = serializedNodes.filter((n) => !String(n.path || "").endsWith(".md"));
   const afferentValues = (codeNodes.length > 0 ? codeNodes : serializedNodes).map(
@@ -39,6 +39,7 @@ export function buildDoctorReport(
   const buildHealth = computeBuildHealth({
     violationCount,
     advisoryCount,
+    warningCount,
     entropyScore,
     totalFiles: nodes.size
   });

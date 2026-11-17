@@ -6,23 +6,25 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::crypto::sha256_hex;
 use crate::domain::types::{
     ChatMessage, FabricError, NormalizedResult, ProviderKind, ResultManifest, RunEvent, RunStatus,
     UsageRecord,
 };
 use crate::infrastructure::r2_coherence::{
     acquire_lock_at, cf_acquire_lease_blocking, cf_head_and_fetch_if_stale, cf_put_cas_blocking,
-    cf_release_lease_blocking, run_cf_blocking,
+    cf_release_lease_blocking, collect_keys_under_prefix, run_cf_blocking,
+    write_new_file_exclusive,
 };
 use crate::infrastructure::CloudflareR2Client;
 pub use crate::infrastructure::DiskFileLock;
+use crate::plumbing::crypto::sha256_hex;
 use crate::plumbing::sync::SharedState;
 
 /// R2 Object Store abstraction representing Cloudflare R2 with strong read-after-write
 /// consistency and conditional write semantics (`put_if_absent`).
 /// When opened with a `root_dir`, all writes and deletes are atomically persisted to disk.
-type CfR2WriteSender = Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, Vec<u8>)>>>>;
+type CfR2WriteSender =
+    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, Vec<u8>, bool)>>>>;
 
 #[derive(Clone, Default)]
 pub struct R2ObjectStore {
@@ -44,7 +46,8 @@ impl R2ObjectStore {
         fs::create_dir_all(&dir)
             .map_err(|e| FabricError::BadRequest(format!("failed to create R2 directory: {e}")))?;
         let mut loaded = HashMap::new();
-        Self::load_dir_recursive(&dir, &dir, &mut loaded)?;
+        let mut loaded_bytes = 0usize;
+        Self::load_dir_recursive(&dir, &dir, &mut loaded, &mut loaded_bytes)?;
         Ok(Self {
             objects: SharedState::new(loaded),
             cf_etags: SharedState::default(),
@@ -73,10 +76,59 @@ impl R2ObjectStore {
         self.cf_r2.is_some()
     }
 
+    const MAX_CACHE_ENTRIES: usize = 4096;
+    const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
+    const STARTUP_PRELOAD_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+    pub(crate) fn has_durable_backing(&self) -> bool {
+        self.root_dir.is_some() || self.cf_r2.is_some()
+    }
+
+    pub(crate) fn insert_in_cache_map(
+        guard: &mut HashMap<String, Vec<u8>>,
+        durable: bool,
+        key: String,
+        data: Vec<u8>,
+    ) {
+        if !durable {
+            guard.insert(key, data);
+            return;
+        }
+        if data.len() > Self::MAX_CACHE_BYTES {
+            guard.remove(&key);
+            return;
+        }
+        guard.remove(&key);
+        let mut total_bytes: usize = guard.values().map(Vec::len).sum();
+        if guard.len() >= Self::MAX_CACHE_ENTRIES
+            || total_bytes.saturating_add(data.len()) > Self::MAX_CACHE_BYTES
+        {
+            let evict_keys: Vec<(String, usize)> =
+                guard.iter().map(|(k, v)| (k.clone(), v.len())).collect();
+            for (ek, elen) in evict_keys {
+                if guard.len() < Self::MAX_CACHE_ENTRIES
+                    && total_bytes.saturating_add(data.len()) <= Self::MAX_CACHE_BYTES
+                {
+                    break;
+                }
+                if guard.remove(&ek).is_some() {
+                    total_bytes = total_bytes.saturating_sub(elen);
+                }
+            }
+        }
+        guard.insert(key, data);
+    }
+
+    pub(crate) fn insert_cached_object(&self, key: String, data: Vec<u8>) {
+        let mut guard = self.objects.write();
+        Self::insert_in_cache_map(&mut guard, self.has_durable_backing(), key, data);
+    }
+
     fn load_dir_recursive(
         base: &Path,
         current: &Path,
         out: &mut HashMap<String, Vec<u8>>,
+        loaded_bytes: &mut usize,
     ) -> Result<(), FabricError> {
         let entries = fs::read_dir(current)
             .map_err(|e| FabricError::BadRequest(format!("failed to read R2 directory: {e}")))?;
@@ -84,13 +136,16 @@ impl R2ObjectStore {
             let entry = entry.map_err(|e| FabricError::BadRequest(e.to_string()))?;
             let path = entry.path();
             if path.is_dir() {
-                Self::load_dir_recursive(base, &path, out)?;
+                Self::load_dir_recursive(base, &path, out, loaded_bytes)?;
             } else if path.is_file() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                     if name.contains(".tmp.") {
                         let _ = fs::remove_file(&path);
                         continue;
                     }
+                }
+                if *loaded_bytes >= Self::STARTUP_PRELOAD_MAX_BYTES {
+                    continue;
                 }
                 if let Ok(rel) = path.strip_prefix(base) {
                     let key = rel
@@ -103,7 +158,12 @@ impl R2ObjectStore {
                         .join("/");
                     if !key.is_empty() {
                         if let Ok(bytes) = fs::read(&path) {
-                            out.insert(key, bytes);
+                            if loaded_bytes.saturating_add(bytes.len())
+                                <= Self::STARTUP_PRELOAD_MAX_BYTES
+                            {
+                                *loaded_bytes += bytes.len();
+                                out.insert(key, bytes);
+                            }
                         }
                     }
                 }
@@ -127,7 +187,7 @@ impl R2ObjectStore {
         Some(out)
     }
 
-    fn enqueue_cloudflare_put(&self, key: &str, data: &[u8]) {
+    fn enqueue_cloudflare_put(&self, key: &str, data: &[u8], if_absent: bool) {
         let Some(ref cf) = self.cf_r2 else {
             return;
         };
@@ -139,27 +199,29 @@ impl R2ObjectStore {
             Err(poisoned) => poisoned.into_inner(),
         };
         if guard.is_none() {
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Vec<u8>)>(4096);
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Vec<u8>, bool)>(4096);
             let cf_client = Arc::clone(cf);
             handle.spawn(async move {
-                while let Some((k, body)) = rx.recv().await {
+                while let Some((k, body, absent)) = rx.recv().await {
                     let ctype = if k.ends_with(".json") {
                         "application/json"
                     } else {
                         "application/octet-stream"
                     };
-                    let _ = cf_client.put_object(&k, body, ctype).await;
+                    let _ = cf_client
+                        .put_object_conditional(&k, body, ctype, None, absent)
+                        .await;
                 }
             });
             *guard = Some(tx);
         }
         if let Some(ref tx) = *guard {
-            if let Err(tokio::sync::mpsc::error::TrySendError::Full((k, body))) =
-                tx.try_send((key.to_string(), data.to_vec()))
+            if let Err(tokio::sync::mpsc::error::TrySendError::Full((k, body, absent))) =
+                tx.try_send((key.to_string(), data.to_vec(), if_absent))
             {
                 let tx_clone = tx.clone();
                 handle.spawn(async move {
-                    let _ = tx_clone.send((k, body)).await;
+                    let _ = tx_clone.send((k, body, absent)).await;
                 });
             }
         }
@@ -189,7 +251,7 @@ impl R2ObjectStore {
     }
 
     fn persist_object(&self, key: &str, data: &[u8]) {
-        self.enqueue_cloudflare_put(key, data);
+        self.enqueue_cloudflare_put(key, data, false);
         self.persist_local_object(key, data);
     }
 
@@ -224,7 +286,7 @@ impl R2ObjectStore {
     }
 
     pub fn put_bytes(&self, key: &str, data: Vec<u8>) {
-        self.objects.write().insert(key.to_string(), data.clone());
+        self.insert_cached_object(key.to_string(), data.clone());
         self.persist_object(key, &data);
     }
 
@@ -274,7 +336,7 @@ impl R2ObjectStore {
             }
         }
         self.persist_local_object(key, &data);
-        self.objects.write().insert(key.to_string(), data);
+        self.insert_cached_object(key.to_string(), data);
         Ok(new_etag)
     }
 
@@ -305,19 +367,27 @@ impl R2ObjectStore {
 
     /// Conditional write: only stores if the key does not already exist (immutable event segments).
     pub fn put_if_absent(&self, key: &str, data: Vec<u8>) -> bool {
-        let inserted = {
+        {
             let mut guard = self.objects.write();
             if guard.contains_key(key) {
-                false
-            } else {
-                guard.insert(key.to_string(), data.clone());
-                true
+                return false;
             }
-        };
-        if inserted {
-            self.persist_object(key, &data);
+            if let Some(ref root) = self.root_dir {
+                if let Some(target) = Self::safe_object_path(root, key) {
+                    if !write_new_file_exclusive(&target, &data) {
+                        return false;
+                    }
+                }
+            }
+            Self::insert_in_cache_map(
+                &mut guard,
+                self.has_durable_backing(),
+                key.to_string(),
+                data.clone(),
+            );
         }
-        inserted
+        self.enqueue_cloudflare_put(key, &data, true);
+        true
     }
 
     pub fn get_bytes(&self, key: &str) -> Result<Vec<u8>, FabricError> {
@@ -327,12 +397,27 @@ impl R2ObjectStore {
         if let Some(ref root) = self.root_dir {
             if let Some(path) = Self::safe_object_path(root, key) {
                 if let Ok(bytes) = fs::read(&path) {
-                    self.objects.write().insert(key.to_string(), bytes.clone());
+                    self.insert_cached_object(key.to_string(), bytes.clone());
                     return Ok(bytes);
                 }
             }
         }
         Err(FabricError::ArtifactNotFound(key.to_string()))
+    }
+
+    /// Returns the sorted, deduplicated list of known object keys beginning with `prefix`
+    /// across in-memory cache and on-disk `root_dir`.
+    pub fn list_keys_with_prefix(&self, prefix: &str) -> Vec<String> {
+        let mut keys = std::collections::BTreeSet::new();
+        for k in self.objects.read().keys() {
+            if k.starts_with(prefix) && !k.contains(".tmp.") {
+                keys.insert(k.clone());
+            }
+        }
+        if let Some(ref root) = self.root_dir {
+            collect_keys_under_prefix(root, root, prefix, &mut keys);
+        }
+        keys.into_iter().collect()
     }
 
     /// Removes an object from memory and persistent storage (if enabled).
@@ -388,7 +473,7 @@ impl R2ObjectStore {
                     {
                         self.cf_etags.write().insert(key.to_string(), etag);
                         self.persist_local_object(key, &bytes);
-                        self.objects.write().insert(key.to_string(), bytes.clone());
+                        self.insert_cached_object(key.to_string(), bytes.clone());
                         return Ok(bytes);
                     }
                     return Err(FabricError::ArtifactNotFound(key.to_string()));
@@ -396,7 +481,7 @@ impl R2ObjectStore {
                 Some((etag, Some(bytes))) => {
                     self.cf_etags.write().insert(key.to_string(), etag);
                     self.persist_local_object(key, &bytes);
-                    self.objects.write().insert(key.to_string(), bytes.clone());
+                    self.insert_cached_object(key.to_string(), bytes.clone());
                     return Ok(bytes);
                 }
             }
@@ -405,7 +490,7 @@ impl R2ObjectStore {
             if let Some(path) = Self::safe_object_path(root, key) {
                 match fs::read(&path) {
                     Ok(bytes) => {
-                        self.objects.write().insert(key.to_string(), bytes.clone());
+                        self.insert_cached_object(key.to_string(), bytes.clone());
                         return Ok(bytes);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -448,7 +533,7 @@ impl R2ObjectStore {
         }
         if let Some(ref cf) = self.cf_r2 {
             if let Some(bytes) = cf.get_object(key).await? {
-                self.objects.write().insert(key.to_string(), bytes.clone());
+                self.insert_cached_object(key.to_string(), bytes.clone());
                 return Ok(bytes);
             }
         }
@@ -517,10 +602,22 @@ impl R2ObjectStore {
         after_id: Option<u64>,
     ) -> Result<Vec<RunEvent>, FabricError> {
         let prefix = format!("tenants/{tenant_id}/runs/{run_id}/events/");
+        let mut by_id = std::collections::BTreeMap::new();
+        {
+            let guard = self.objects.read();
+            for (k, bytes) in guard.iter() {
+                if k.starts_with(&prefix) && !k.contains(".tmp.") && k.ends_with(".json") {
+                    let ev: RunEvent = serde_json::from_slice(bytes)
+                        .map_err(|e| FabricError::BadRequest(e.to_string()))?;
+                    if after_id.is_none_or(|cursor| ev.id > cursor) {
+                        by_id.insert(ev.id, ev);
+                    }
+                }
+            }
+        }
         if let Some(ref root) = self.root_dir {
             if let Some(events_dir) = Self::safe_object_path(root, &prefix) {
                 if let Ok(entries) = fs::read_dir(events_dir) {
-                    let mut write_guard = self.objects.write();
                     for entry in entries.flatten() {
                         let path = entry.path();
                         if path.is_file() {
@@ -528,12 +625,11 @@ impl R2ObjectStore {
                                 if name.contains(".tmp.") || !name.ends_with(".json") {
                                     continue;
                                 }
-                                let key = format!("{prefix}{name}");
-                                if let std::collections::hash_map::Entry::Vacant(e) =
-                                    write_guard.entry(key)
-                                {
-                                    if let Ok(bytes) = fs::read(&path) {
-                                        e.insert(bytes);
+                                if let Ok(bytes) = fs::read(&path) {
+                                    let ev: RunEvent = serde_json::from_slice(&bytes)
+                                        .map_err(|e| FabricError::BadRequest(e.to_string()))?;
+                                    if after_id.is_none_or(|cursor| ev.id > cursor) {
+                                        by_id.entry(ev.id).or_insert(ev);
                                     }
                                 }
                             }
@@ -542,29 +638,7 @@ impl R2ObjectStore {
                 }
             }
         }
-        let guard = self.objects.read();
-        let mut keys: Vec<String> = guard
-            .keys()
-            .filter(|k| k.starts_with(&prefix) && !k.contains(".tmp.") && k.ends_with(".json"))
-            .cloned()
-            .collect();
-        keys.sort();
-
-        let mut events = Vec::new();
-        for k in keys {
-            if let Some(bytes) = guard.get(&k) {
-                let ev: RunEvent = serde_json::from_slice(bytes)
-                    .map_err(|e| FabricError::BadRequest(e.to_string()))?;
-                if let Some(cursor) = after_id {
-                    if ev.id <= cursor {
-                        continue;
-                    }
-                }
-                events.push(ev);
-            }
-        }
-        events.sort_by_key(|e| e.id);
-        Ok(events)
+        Ok(by_id.into_values().collect())
     }
 
     #[allow(clippy::too_many_arguments)]

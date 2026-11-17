@@ -177,7 +177,7 @@ impl VirtualResourceManager {
 
     /// Consume network bandwidth for the current tick.
     pub fn consume_bandwidth(&mut self, bytes: u64) -> bool {
-        let kb = (bytes + 1023) / 1024;
+        let kb = bytes.div_ceil(1024);
         if self.bandwidth_used_current_tick_kb + kb > self.limits.bandwidth_limit_kb_per_tick {
             self.backpressure_events += 1;
             return false;

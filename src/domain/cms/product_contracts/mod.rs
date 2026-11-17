@@ -1,0 +1,15 @@
+// [LAYER: DOMAIN]
+//! Submodule barrel for `product_contracts` (0% I/O).
+
+mod part1;
+pub use part1::*;
+mod part2;
+pub use part2::*;
+mod part3;
+pub use part3::*;
+mod part4;
+pub use part4::*;
+mod part5;
+pub use part5::*;
+mod part6;
+pub use part6::*;

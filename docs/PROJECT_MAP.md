@@ -39,7 +39,7 @@ This map describes the repository as organized today. The authoritative path-to-
 - `src/domain/commission12/`: provider execution profiles, price assumptions, and replay records.
 - `src/domain/composition/`: workload composition policy and decision models.
 - `src/domain/mechanism_attribution/`: contribution and interaction attribution types.
-- `src/domain/simulation.rs`, `src/domain/predictive.rs`, `src/domain/production_infrastructure.rs`: simulation and production-candidate domain models.
+- `src/domain/simulation/mod.rs`, `src/domain/predictive/mod.rs`, `src/domain/production_infrastructure.rs`: simulation and production-candidate domain models.
 
 ### Core & Infrastructure
 
@@ -48,8 +48,9 @@ This map describes the repository as organized today. The authoritative path-to-
 - `src/core/{stream_queue,sync_runner,reconciliation,async_runner}.rs`: `StreamHubDO`, `DispatchQueue`, `CmsChatSignal`, sync/async worker runners, and stall/timeout reconciliation.
 - `src/execution.rs` and `src/federation.rs`: durable run submission/orchestration, transactional outbox flushing, and cross-pool atomic shard lease federation.
 - `src/infrastructure/`: `cas_store` (`O(N)` CAS GC & on-disk manifest read-through), `cms_analytics` (Link-in-Bio/channel analytics), `cms_chat` (R2-backed live chat threads, capability isolation & presence), `cms_ops*` (Auth/RBAC, Catalog, Commerce, Settlement/Payments/Webhooks, Fulfillment, Product Admin/Discovery/Imports/Projections/Relations & Service), `cf_coordination`, `r2_coherence` (4-worker sync CF bridge & atomic R2 leases), `press_bridge*` (`ICmsBridge`), `cloudflare`, `endpoint_safety` (SSRF & DNS IP validation), `ledger_ops`, `ledger_quota`, `ledger_snapshot`, `ledger_trait`, `distributed` (bounded RESP2), and `sse_dialects`/`sse_stream`.
-- `cloudflare/src/`: `worker.ts`, `worker_auth.ts` (D1/KV principal auth, active tenant/account filtering, public CMS storefront exemptions), `durable_objects.ts`, and `shared.ts`.
-- `frontend/src/lib/galxai-wire.ts`: frontend wire-protocol normalization helpers between Studio UI types and Rust HTTP/SSE contracts.
+- `cloudflare/src/`: `worker.ts`, `worker_edge.ts`, `worker_auth.ts` (D1/KV principal auth, active tenant/account filtering, public CMS storefront exemptions), `durable_objects.ts`, and `shared.ts`.
+- `frontend/src/lib/`: `galxai-wire.ts` (frontend wire-protocol normalization and chunked SSE reader), `tsx-strip.ts` (literal/comment/regex-masked TypeScript transpilation), `tsx-preview.ts`, and `admin-ops-client.ts`.
+- `tests/`: decomposed integration/acceptance targets (`acceptance.rs`, `cloudflare_coordination.rs`, `cloudflare_native.rs`, `cloudflare_quotas.rs`, `cms_bridge.rs`, `cms_bridge_bio_chat.rs`, `cms_c17_adversarial.rs`, `cms_c17_fulfillment_returns.rs`, `cms_c18_adversarial.rs`, `cms_c18_discovery_imports.rs`, `cms_cart_e2e.rs`, `cms_domains.rs`, `cms_ops.rs`, `cms_ops_distributed.rs`, `cms_ops_hardening.rs`, `heav3ns_cloudflare_clients.rs`, `heav3ns_runtime.rs`, `zenith_cms_hardening.rs`, `zenith_commission_regressions.rs`, `zenith_cycle2_regressions.rs`, `zenith_cycle3_regressions.rs`, `zenith_hardening.rs`) with shared helpers under `tests/common/`.
 
 ### Plumbing & UI HTTP
 

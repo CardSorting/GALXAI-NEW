@@ -11,7 +11,7 @@ Under **Joy-Zoning v10 + DDD**, the Domain layer ([`src/domain/mod.rs`](../../sr
 It defines three primary Aggregate Roots:
 1. [`Shard`](../../src/domain/shard.rs#L76-L88) — A tenant-owned provider connection, its encrypted credential envelope, capability evidence, and concurrency/cooldown state.
 2. [`WorkloadPool`](../../src/domain/pool.rs#L28-L37) — A workload-scoped routing group referencing compatible shards within a single tenant boundary.
-3. [`ExecutionRun`](../../src/domain/run.rs#L102-L119) — The execution lifecycle entity tracking a logical request from creation to delivery; its current ledger storage is volatile.
+3. [`ExecutionRun`](../../src/domain/run/mod.rs) — The execution lifecycle entity tracking a logical request from creation to delivery; its current ledger storage is volatile.
 
 ---
 
@@ -55,9 +55,9 @@ A `Shard` can participate in multiple `WorkloadPool`s simultaneously without dup
 
 ---
 
-## 5. ExecutionRun & The 14-State Lifecycle Machine (`src/domain/run.rs`)
+## 5. ExecutionRun & The 14-State Lifecycle Machine (`src/domain/run/mod.rs`)
 
-[`RunStatus`](../../src/domain/run.rs#L14-L29) governs the lifecycle of every [`ExecutionRun`](../../src/domain/run.rs#L102-L119). Illegal transitions are rejected with `FabricError::InvalidStateTransition`.
+[`RunStatus`](../../src/domain/run/mod.rs) governs the lifecycle of every [`ExecutionRun`](../../src/domain/run/mod.rs). Illegal transitions are rejected with `FabricError::InvalidStateTransition`.
 
 ### State Diagram
 

@@ -30,6 +30,7 @@ pub fn render_contact_messenger_html_with_ui(
     let safe_title = escape_html(site_title);
     let safe_slug = escape_html(slug);
     let safe_initials = escape_html(&initials);
+    let initials_json = crate::plumbing::html::safe_script_json(&initials);
     let safe_sub = escape_html(ui.messenger_sub);
     let safe_welcome = escape_html(ui.messenger_welcome);
     let safe_placeholder = escape_html(ui.messenger_placeholder);
@@ -124,7 +125,7 @@ pub fn render_contact_messenger_html_with_ui(
       var root = document.querySelector('.msgr-shell');
       if (!root) return;
       var slug = root.getAttribute('data-msgr-slug');
-      var initials = "{safe_initials}";
+      var initials = {initials_json};
       var storageKey = 'galxai_msgr_' + slug;
       var trailKey = 'galxai_msgr_trail_' + slug;
       var origTitle = document.title;
@@ -506,6 +507,7 @@ pub fn render_floating_messenger_launcher_html_with_ui(
     let safe_slug = escape_html(slug);
     let safe_title = escape_html(site_title);
     let safe_chat_btn = escape_html(ui.messenger_chat_btn);
+    let chat_btn_json = crate::plumbing::html::safe_script_json(ui.messenger_chat_btn);
     let inner_widget = render_contact_messenger_html_with_ui(site_title, slug, ui);
     format!(
         r##"<div id="msgr-float-root" data-msgr-float-slug="{safe_slug}" style="position:fixed;right:20px;bottom:20px;z-index:50;display:flex;flex-direction:column;align-items:flex-end;gap:10px;">
@@ -540,7 +542,7 @@ pub fn render_floating_messenger_launcher_html_with_ui(
       function setOpen(open) {{
         drawer.style.display = open ? 'block' : 'none';
         toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-        toggle.firstChild.textContent = open ? '✕ Close' : "{safe_chat_btn}";
+        toggle.firstChild.textContent = open ? '✕ Close' : {chat_btn_json};
         if (open) {{
           dismissTease();
           unread = 0;

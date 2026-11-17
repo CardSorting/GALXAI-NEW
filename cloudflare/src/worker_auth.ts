@@ -52,22 +52,34 @@ export const LEGACY_OWNER_PERMISSIONS = [
   "audit:read",
 ];
 
-export function constantTimeEqual(a: string, b: string): boolean {
-  const maxLen = Math.max(a.length, b.length, 32);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < maxLen; i++) {
-    const ca = i < a.length ? a.charCodeAt(i) : 0;
-    const cb = i < b.length ? b.charCodeAt(i) : 0;
-    diff |= ca ^ cb;
+export async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const ba = new Uint8Array(da);
+  const bb = new Uint8Array(db);
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) {
+    diff |= ba[i] ^ bb[i];
   }
   return diff === 0;
 }
 
-export async function sha256Hex(input: string): Promise<string> {
+export async function edgeSha256Hex(input: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+function clampCacheTtl(expiresAt: string | null): number {
+  if (!expiresAt) return 300;
+  const msRemaining = Date.parse(expiresAt) - Date.now();
+  if (!Number.isFinite(msRemaining)) return 300;
+  const secs = Math.floor(msRemaining / 1000);
+  return Math.max(0, Math.min(300, secs));
 }
 
 export async function authenticatePrincipal(
@@ -76,9 +88,11 @@ export async function authenticatePrincipal(
 ): Promise<AuthPrincipal | null> {
   const auth = request.headers.get("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  if (!token) return null;
+  if (!token || token.startsWith("cusr_") || token.startsWith("cadm_")) {
+    return null;
+  }
 
-  const tokenHash = await sha256Hex(token);
+  const tokenHash = await edgeSha256Hex(token);
   const cached = await env.TOKEN_CACHE.get(`principal:${tokenHash}`);
   if (cached) {
     if (cached === "__invalid__") return null;
@@ -93,9 +107,9 @@ export async function authenticatePrincipal(
     }
   }
 
-  // 1. Role-scoped API token in D1 (`api_tokens` + active `tenants`/`accounts` + `role_permissions`)
+  // 1. Role-scoped API token in D1 (`api_tokens` + active `tenants`/`accounts`/`tenant_memberships`)
   const scoped = await env.DB.prepare(
-    `SELECT t.tenant_id, t.account_id, t.role_id, t.scopes_override_json
+    `SELECT t.tenant_id, t.account_id, t.role_id, t.scopes_override_json, t.expires_at
      FROM api_tokens t
      INNER JOIN tenants ten ON ten.tenant_id = t.tenant_id
      LEFT JOIN accounts a ON a.account_id = t.account_id
@@ -103,7 +117,16 @@ export async function authenticatePrincipal(
        AND t.revoked_at IS NULL
        AND (t.expires_at IS NULL OR datetime(t.expires_at) > datetime('now'))
        AND ten.status = 'active'
-       AND (a.status IS NULL OR a.status = 'active')`
+       AND (
+         (t.account_id IS NULL AND t.role_id = 'tenant_owner')
+         OR (
+           a.status = 'active'
+           AND EXISTS (
+             SELECT 1 FROM tenant_memberships m
+             WHERE m.tenant_id = t.tenant_id AND m.account_id = t.account_id AND m.status = 'active'
+           )
+         )
+       )`
   )
     .bind(tokenHash)
     .first<{
@@ -111,22 +134,24 @@ export async function authenticatePrincipal(
       account_id: string | null;
       role_id: string;
       scopes_override_json: string | null;
+      expires_at: string | null;
     }>();
 
   if (scoped?.tenant_id) {
-    let permissions: string[] = [];
+    const ttl = clampCacheTtl(scoped.expires_at);
+    if (ttl <= 0) return null;
+    const permRows = await env.DB.prepare(
+      `SELECT permission_id FROM role_permissions WHERE role_id = ?1`
+    )
+      .bind(scoped.role_id)
+      .all<{ permission_id: string }>();
+    let permissions = (permRows.results ?? []).map((r) => r.permission_id);
     if (scoped.scopes_override_json) {
       const override = safeJsonParse(scoped.scopes_override_json);
       if (Array.isArray(override)) {
-        permissions = override.filter((s): s is string => typeof s === "string");
+        const allowed = new Set(override.filter((s): s is string => typeof s === "string"));
+        permissions = permissions.filter((p) => allowed.has(p));
       }
-    } else {
-      const permRows = await env.DB.prepare(
-        `SELECT permission_id FROM role_permissions WHERE role_id = ?1`
-      )
-        .bind(scoped.role_id)
-        .all<{ permission_id: string }>();
-      permissions = (permRows.results ?? []).map((r) => r.permission_id);
     }
     const principal: AuthPrincipal = {
       tenantId: scoped.tenant_id,
@@ -135,18 +160,61 @@ export async function authenticatePrincipal(
       permissions,
     };
     await env.TOKEN_CACHE.put(`principal:${tokenHash}`, JSON.stringify(principal), {
-      expirationTtl: 300,
+      expirationTtl: ttl,
     });
     return principal;
   }
 
-  // 2. Legacy `tenant_tokens` fallback (maps to `tenant_owner` for active tenants)
+  // 1b. Active Edge Auth Session (`auth_sessions`)
+  const session = await env.DB.prepare(
+    `SELECT s.tenant_id, s.account_id, s.role_id, s.expires_at
+     FROM auth_sessions s
+     INNER JOIN tenants ten ON ten.tenant_id = s.tenant_id
+     INNER JOIN accounts a ON a.account_id = s.account_id
+     INNER JOIN tenant_memberships m ON m.tenant_id = s.tenant_id AND m.account_id = s.account_id
+     WHERE s.token_hash = ?1
+       AND s.revoked_at IS NULL
+       AND datetime(s.expires_at) > datetime('now')
+       AND ten.status = 'active'
+       AND a.status = 'active'
+       AND m.status = 'active'`
+  )
+    .bind(tokenHash)
+    .first<{
+      tenant_id: string;
+      account_id: string;
+      role_id: string;
+      expires_at: string;
+    }>();
+
+  if (session?.tenant_id) {
+    const ttl = clampCacheTtl(session.expires_at);
+    if (ttl <= 0) return null;
+    const permRows = await env.DB.prepare(
+      `SELECT permission_id FROM role_permissions WHERE role_id = ?1`
+    )
+      .bind(session.role_id)
+      .all<{ permission_id: string }>();
+    const principal: AuthPrincipal = {
+      tenantId: session.tenant_id,
+      accountId: session.account_id,
+      roleId: session.role_id,
+      permissions: (permRows.results ?? []).map((r) => r.permission_id),
+    };
+    await env.TOKEN_CACHE.put(`principal:${tokenHash}`, JSON.stringify(principal), {
+      expirationTtl: ttl,
+    });
+    return principal;
+  }
+
+  // 2. Legacy `tenant_tokens` fallback (never allowed if matching hash is in `api_tokens`)
   const legacy = await env.DB.prepare(
     `SELECT tt.tenant_id
      FROM tenant_tokens tt
      LEFT JOIN tenants ten ON ten.tenant_id = tt.tenant_id
      WHERE tt.token_hash = ?1
-       AND (ten.status IS NULL OR ten.status = 'active')`
+       AND (ten.status IS NULL OR ten.status = 'active')
+       AND NOT EXISTS (SELECT 1 FROM api_tokens ap WHERE ap.token_hash = tt.token_hash)`
   )
     .bind(tokenHash)
     .first<{ tenant_id: string }>();
@@ -188,6 +256,9 @@ export function requiredPermissionForRoute(method: string, pathname: string): st
   }
   if (/^\/v1\/cms\/sites\/[^/]+\/auth\/owner-sso$/.test(pathname)) {
     return "accounts:write";
+  }
+  if (/^\/v1\/cms\/sites\/[^/]+\/admin$/.test(pathname)) {
+    return "accounts:read";
   }
   if (pathname === "/v1/cms/apps" || pathname.startsWith("/v1/cms/apps/")) {
     return method === "GET" || method === "HEAD" ? "accounts:read" : "accounts:write";

@@ -28,11 +28,36 @@ struct FlightShared {
     waiters_count: usize,
 }
 
+struct FlightSync {
+    mu: Mutex<FlightShared>,
+    cvar: Condvar,
+    notify: tokio::sync::Notify,
+}
+
+impl FlightSync {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            mu: Mutex::new(FlightShared {
+                outcome: None,
+                completed: false,
+                waiters_count: 0,
+            }),
+            cvar: Condvar::new(),
+            notify: tokio::sync::Notify::new(),
+        })
+    }
+
+    fn signal_all(&self) {
+        self.cvar.notify_all();
+        self.notify.notify_waiters();
+    }
+}
+
 #[derive(Clone)]
 struct ActiveFlight {
     pub leader_run_id: String,
     pub created_at: Instant,
-    pub sync: Arc<(Mutex<FlightShared>, Condvar)>,
+    pub sync: Arc<FlightSync>,
 }
 
 #[derive(Default)]
@@ -46,7 +71,7 @@ pub struct FlightLeaderGuard {
     tenant_id: String,
     key: String,
     leader_run_id: String,
-    sync: Arc<(Mutex<FlightShared>, Condvar)>,
+    sync: Arc<FlightSync>,
     coordinator: SingleFlightCoordinator,
     completed: bool,
 }
@@ -62,15 +87,14 @@ impl FlightLeaderGuard {
 
     pub fn complete(mut self, result: &NormalizedResult) {
         {
-            let (lock, cvar) = &*self.sync;
-            let mut state = match lock.lock() {
+            let mut state = match self.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             if !state.completed {
                 state.outcome = Some(FlightOutcome::Success(result.clone()));
                 state.completed = true;
-                cvar.notify_all();
+                self.sync.signal_all();
             }
         }
         self.coordinator
@@ -80,15 +104,14 @@ impl FlightLeaderGuard {
 
     pub fn bypass(mut self) {
         {
-            let (lock, cvar) = &*self.sync;
-            let mut state = match lock.lock() {
+            let mut state = match self.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             if !state.completed {
                 state.outcome = Some(FlightOutcome::Bypass);
                 state.completed = true;
-                cvar.notify_all();
+                self.sync.signal_all();
             }
         }
         self.coordinator
@@ -98,15 +121,14 @@ impl FlightLeaderGuard {
 
     pub fn fail(mut self, error: FabricError) {
         {
-            let (lock, cvar) = &*self.sync;
-            let mut state = match lock.lock() {
+            let mut state = match self.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             if !state.completed {
                 state.outcome = Some(FlightOutcome::Failure(error.clone()));
                 state.completed = true;
-                cvar.notify_all();
+                self.sync.signal_all();
             }
         }
         self.coordinator
@@ -119,18 +141,17 @@ impl Drop for FlightLeaderGuard {
     fn drop(&mut self) {
         if !self.completed {
             // Leader dropped without calling complete or fail (e.g. panic or cancellation).
-            // Directly awaken any waiting condvars with Bypass so no waiter hangs,
+            // Directly awaken any waiting condvars/notifies with Bypass so no waiter hangs,
             // and notify coordinator to remove registration if still active.
             {
-                let (lock, cvar) = &*self.sync;
-                let mut state = match lock.lock() {
+                let mut state = match self.sync.mu.lock() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
                 };
                 if !state.completed {
                     state.outcome = Some(FlightOutcome::Bypass);
                     state.completed = true;
-                    cvar.notify_all();
+                    self.sync.signal_all();
                 }
             }
             self.coordinator
@@ -181,8 +202,123 @@ impl SingleFlightCoordinator {
             identity_key,
             run_id,
             timeout,
-            Duration::from_secs(60),
+            Duration::from_secs(315),
         )
+    }
+
+    fn register_or_get_flight(
+        &self,
+        tenant_id: &str,
+        identity_key: &str,
+        run_id: &str,
+        stale_threshold: Duration,
+    ) -> Option<(ActiveFlight, bool)> {
+        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        let mut inner = self.flights.write();
+        if inner.is_shutdown {
+            return None;
+        }
+        if let Some(active) = inner.flights.get(&key_tuple).cloned() {
+            if active.created_at.elapsed() > stale_threshold {
+                inner.flights.remove(&key_tuple);
+                {
+                    let mut state = match active.sync.mu.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    state.outcome = Some(FlightOutcome::Bypass);
+                    state.completed = true;
+                    active.sync.signal_all();
+                }
+                let flight = ActiveFlight {
+                    leader_run_id: run_id.to_string(),
+                    created_at: Instant::now(),
+                    sync: FlightSync::new(),
+                };
+                inner.flights.insert(key_tuple, flight.clone());
+                Some((flight, true))
+            } else {
+                Some((active, false))
+            }
+        } else {
+            let flight = ActiveFlight {
+                leader_run_id: run_id.to_string(),
+                created_at: Instant::now(),
+                sync: FlightSync::new(),
+            };
+            inner.flights.insert(key_tuple, flight.clone());
+            Some((flight, true))
+        }
+    }
+
+    /// Async non-blocking coordination for Tokio workers (avoids parking blocking pool threads on Condvar).
+    pub async fn enter_or_wait_async(
+        &self,
+        tenant_id: &str,
+        identity_key: &str,
+        run_id: &str,
+        timeout: Duration,
+    ) -> FlightJoinResult {
+        let Some((active, is_leader)) =
+            self.register_or_get_flight(tenant_id, identity_key, run_id, Duration::from_secs(315))
+        else {
+            return FlightJoinResult::BypassOrFailed(None);
+        };
+        if is_leader {
+            return FlightJoinResult::Leader(FlightLeaderGuard {
+                tenant_id: tenant_id.to_string(),
+                key: identity_key.to_string(),
+                leader_run_id: run_id.to_string(),
+                sync: active.sync,
+                coordinator: self.clone(),
+                completed: false,
+            });
+        }
+        struct WaiterDecrement<'a>(&'a FlightSync);
+        impl Drop for WaiterDecrement<'_> {
+            fn drop(&mut self) {
+                let mut state = match self.0.mu.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                state.waiters_count = state.waiters_count.saturating_sub(1);
+            }
+        }
+        {
+            let mut state = match active.sync.mu.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            state.waiters_count += 1;
+        }
+        let _waiter_guard = WaiterDecrement(&active.sync);
+        let deadline = Instant::now() + timeout;
+        loop {
+            let notified = active.sync.notify.notified();
+            {
+                let state = match active.sync.mu.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                if state.completed {
+                    return match &state.outcome {
+                        Some(FlightOutcome::Success(res)) => {
+                            FlightJoinResult::WaitSuccess(res.clone())
+                        }
+                        Some(FlightOutcome::Failure(err)) => {
+                            FlightJoinResult::BypassOrFailed(Some(err.clone()))
+                        }
+                        Some(FlightOutcome::Bypass) | None => {
+                            FlightJoinResult::BypassOrFailed(None)
+                        }
+                    };
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || tokio::time::timeout(remaining, notified).await.is_err() {
+                return FlightJoinResult::BypassOrFailed(None);
+            }
+        }
     }
 
     /// Coordinate execution with configurable stale eviction threshold.
@@ -194,65 +330,10 @@ impl SingleFlightCoordinator {
         timeout: Duration,
         stale_threshold: Duration,
     ) -> FlightJoinResult {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
-
-        let (active, is_leader) = {
-            let mut inner = self.flights.write();
-            if inner.is_shutdown {
-                // If coordinator is shut down, immediately bypass without electing leader or waiting
-                return FlightJoinResult::BypassOrFailed(None);
-            }
-
-            if let Some(active) = inner.flights.get(&key_tuple).cloned() {
-                // Check if existing flight is excessively stale
-                if active.created_at.elapsed() > stale_threshold {
-                    inner.flights.remove(&key_tuple);
-                    // Awaken any waiters currently attached to the stale flight so they bypass rather than hang!
-                    {
-                        let (lock, cvar) = &*active.sync;
-                        let mut state = match lock.lock() {
-                            Ok(g) => g,
-                            Err(p) => p.into_inner(),
-                        };
-                        state.outcome = Some(FlightOutcome::Bypass);
-                        state.completed = true;
-                        cvar.notify_all();
-                    }
-                    let sync = Arc::new((
-                        Mutex::new(FlightShared {
-                            outcome: None,
-                            completed: false,
-                            waiters_count: 0,
-                        }),
-                        Condvar::new(),
-                    ));
-                    let flight = ActiveFlight {
-                        leader_run_id: run_id.to_string(),
-                        created_at: Instant::now(),
-                        sync,
-                    };
-                    inner.flights.insert(key_tuple.clone(), flight.clone());
-                    (flight, true)
-                } else {
-                    (active, false)
-                }
-            } else {
-                let sync = Arc::new((
-                    Mutex::new(FlightShared {
-                        outcome: None,
-                        completed: false,
-                        waiters_count: 0,
-                    }),
-                    Condvar::new(),
-                ));
-                let flight = ActiveFlight {
-                    leader_run_id: run_id.to_string(),
-                    created_at: Instant::now(),
-                    sync,
-                };
-                inner.flights.insert(key_tuple.clone(), flight.clone());
-                (flight, true)
-            }
+        let Some((active, is_leader)) =
+            self.register_or_get_flight(tenant_id, identity_key, run_id, stale_threshold)
+        else {
+            return FlightJoinResult::BypassOrFailed(None);
         };
 
         if is_leader {
@@ -265,9 +346,7 @@ impl SingleFlightCoordinator {
                 completed: false,
             })
         } else {
-            // Register as waiter
-            let (lock, cvar) = &*active.sync;
-            let mut state = match lock.lock() {
+            let mut state = match active.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
@@ -282,13 +361,14 @@ impl SingleFlightCoordinator {
                     state.waiters_count = state.waiters_count.saturating_sub(1);
                     return FlightJoinResult::BypassOrFailed(None);
                 }
-                let (next_state, wait_result) = match cvar.wait_timeout(state, remaining) {
-                    Ok(res) => res,
-                    Err(p) => {
-                        let poisoned = p.into_inner();
-                        (poisoned.0, poisoned.1)
-                    }
-                };
+                let (next_state, wait_result) =
+                    match active.sync.cvar.wait_timeout(state, remaining) {
+                        Ok(res) => res,
+                        Err(p) => {
+                            let poisoned = p.into_inner();
+                            (poisoned.0, poisoned.1)
+                        }
+                    };
                 state = next_state;
                 if wait_result.timed_out() && !state.completed {
                     state.waiters_count = state.waiters_count.saturating_sub(1);
@@ -332,15 +412,14 @@ impl SingleFlightCoordinator {
         };
 
         if let Some(flight) = flight {
-            let (lock, cvar) = &*flight.sync;
-            let mut state = match lock.lock() {
+            let mut state = match flight.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             if !state.completed {
                 state.outcome = Some(FlightOutcome::Success(result.clone()));
                 state.completed = true;
-                cvar.notify_all();
+                flight.sync.signal_all();
             }
         }
     }
@@ -363,15 +442,14 @@ impl SingleFlightCoordinator {
         };
 
         if let Some(flight) = flight {
-            let (lock, cvar) = &*flight.sync;
-            let mut state = match lock.lock() {
+            let mut state = match flight.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             if !state.completed {
                 state.outcome = Some(FlightOutcome::Bypass);
                 state.completed = true;
-                cvar.notify_all();
+                flight.sync.signal_all();
             }
         }
     }
@@ -400,15 +478,14 @@ impl SingleFlightCoordinator {
         };
 
         if let Some(flight) = flight {
-            let (lock, cvar) = &*flight.sync;
-            let mut state = match lock.lock() {
+            let mut state = match flight.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             if !state.completed {
                 state.outcome = Some(FlightOutcome::Failure(error));
                 state.completed = true;
-                cvar.notify_all();
+                flight.sync.signal_all();
             }
         }
     }
@@ -422,14 +499,13 @@ impl SingleFlightCoordinator {
         };
 
         if let Some(flight) = flight {
-            let (lock, cvar) = &*flight.sync;
-            let mut state = match lock.lock() {
+            let mut state = match flight.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             state.outcome = Some(FlightOutcome::Success(result.clone()));
             state.completed = true;
-            cvar.notify_all();
+            flight.sync.signal_all();
         }
     }
 
@@ -444,14 +520,13 @@ impl SingleFlightCoordinator {
         };
 
         if let Some(flight) = flight {
-            let (lock, cvar) = &*flight.sync;
-            let mut state = match lock.lock() {
+            let mut state = match flight.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             state.outcome = Some(FlightOutcome::Bypass);
             state.completed = true;
-            cvar.notify_all();
+            flight.sync.signal_all();
         }
     }
 
@@ -464,18 +539,17 @@ impl SingleFlightCoordinator {
         };
 
         if let Some(flight) = flight {
-            let (lock, cvar) = &*flight.sync;
-            let mut state = match lock.lock() {
+            let mut state = match flight.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             state.outcome = Some(FlightOutcome::Failure(error));
             state.completed = true;
-            cvar.notify_all();
+            flight.sync.signal_all();
         }
     }
 
-    /// Gracefully abort all active flights, awakening any active condvar waiters with Bypass
+    /// Gracefully abort all active flights, awakening any active condvar/notify waiters with Bypass
     /// so no thread hangs during coordinator shutdown or runner termination.
     /// Marks coordinator as permanently shut down so new requests bypass immediately.
     pub fn shutdown(&self) -> usize {
@@ -487,14 +561,13 @@ impl SingleFlightCoordinator {
         };
         let count = flights.len();
         for flight in flights {
-            let (lock, cvar) = &*flight.sync;
-            let mut state = match lock.lock() {
+            let mut state = match flight.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             state.outcome = Some(FlightOutcome::Bypass);
             state.completed = true;
-            cvar.notify_all();
+            flight.sync.signal_all();
         }
         count
     }
@@ -518,8 +591,7 @@ impl SingleFlightCoordinator {
     pub fn waiters_count(&self, tenant_id: &str, identity_key: &str) -> usize {
         let key_tuple = (tenant_id.to_string(), identity_key.to_string());
         if let Some(active) = self.flights.read().flights.get(&key_tuple) {
-            let (lock, _) = &*active.sync;
-            let state = match lock.lock() {
+            let state = match active.sync.mu.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };

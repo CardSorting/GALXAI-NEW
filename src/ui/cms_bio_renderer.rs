@@ -162,7 +162,6 @@ pub fn render_link_in_bio_html_with_locale(
         };
         format!("{base_site_href}{sep}{lang_suffix}")
     };
-    let admin_href = format!("/v1/cms/sites/{slug}/admin");
 
     let mut chips_html = String::new();
     let mut cards_html = String::new();
@@ -291,7 +290,6 @@ pub fn render_link_in_bio_html_with_locale(
     <section class="link-stack" aria-label="Links">{cards_html}</section>
     <footer class="bio-footer">
       <a href="{site_overview_href}">Full Website</a>
-      <a href="{admin_href}">Visitor Analytics</a>
       <span>Zero-maintenance HEAV3NS-PRESS</span>
     </footer>
   </main>
@@ -474,7 +472,6 @@ pub fn render_link_in_bio_html_with_locale(
         },
         cards_html = cards_html,
         site_overview_href = escape_html(&site_overview_href),
-        admin_href = escape_html(&admin_href),
         slug_escaped = escape_html(slug),
         lang_code = escape_html(locale_spec.code),
         dir_attr = dir_attr,

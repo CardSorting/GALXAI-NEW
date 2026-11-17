@@ -170,7 +170,7 @@ impl CmsOpsStore {
             }
         }
 
-        let wh_id = req.warehouse_id.unwrap_or_else(|| "wh_primary".to_string());
+        let requested_wh_id = req.warehouse_id.filter(|s| !s.trim().is_empty());
         if req.items.is_empty() {
             return Err(FabricError::BadRequest(
                 "order must include at least one item".to_string(),
@@ -209,6 +209,8 @@ impl CmsOpsStore {
                 .ok_or_else(|| FabricError::BadRequest("order quantity overflows".to_string()))?;
         }
 
+        let wh_id = requested_wh_id
+            .unwrap_or_else(|| Self::pick_warehouse_for_order(state, &product_qty_totals));
         let mut lines = Vec::with_capacity(coalesced.len());
         for ((product_id, variant_id, selections), quantity) in &coalesced {
             let prod = state
@@ -275,12 +277,19 @@ impl CmsOpsStore {
                     prod.version,
                 )
             };
+            let target_currency = prod
+                .published_snapshot
+                .as_ref()
+                .map(|s| s.currency.as_str())
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or(prod.currency.as_str());
             let mut matching_books: Vec<_> = prod
                 .price_books
                 .iter()
                 .filter(|pb| {
                     (pb.storefront_id == storefront_id || pb.storefront_id == "*")
                         && (pb.market.eq_ignore_ascii_case(market) || pb.market == "*")
+                        && pb.currency.eq_ignore_ascii_case(target_currency)
                         && (pb.segment.is_none() || pb.segment.as_deref() == customer_segment)
                 })
                 .collect();
@@ -356,7 +365,7 @@ impl CmsOpsStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_ascii_uppercase());
-        if let Some(ref code) = clean_promo {
+        let promo_idx_to_consume = if let Some(ref code) = clean_promo {
             let promo_idx = state
                 .promotions
                 .iter()
@@ -366,9 +375,10 @@ impl CmsOpsStore {
                 })?;
             promo_discount =
                 calculate_promo_discount_cents(&state.promotions[promo_idx], gross_subtotal, now)?;
-            state.promotions[promo_idx].used_count =
-                state.promotions[promo_idx].used_count.saturating_add(1);
-        }
+            Some(promo_idx)
+        } else {
+            None
+        };
 
         let manual_discount = if actor.account_kind == AccountKind::Customer {
             if req.discount_cents.unwrap_or(0) > 0 {
@@ -398,6 +408,10 @@ impl CmsOpsStore {
         let total = merch_total
             .checked_add(shipping_cents)
             .ok_or_else(|| FabricError::BadRequest("order total overflows".to_string()))?;
+        if let Some(p_idx) = promo_idx_to_consume {
+            state.promotions[p_idx].used_count =
+                state.promotions[p_idx].used_count.saturating_add(1);
+        }
         let method = req
             .payment_method
             .map(|m| m.trim().chars().take(32).collect::<String>())
@@ -639,6 +653,21 @@ impl CmsOpsStore {
             return Err(FabricError::Conflict(format!(
                 "invalid order transition from {:?} to {:?}",
                 current, req.status
+            )));
+        }
+        if matches!(
+            req.status,
+            OrderStatus::Confirmed
+                | OrderStatus::Processing
+                | OrderStatus::Fulfilled
+                | OrderStatus::Completed
+        ) && !matches!(
+            state.orders[idx].payment_status,
+            PaymentStatus::Captured | PaymentStatus::PartiallyRefunded
+        ) {
+            return Err(FabricError::Conflict(format!(
+                "cannot transition unpaid order (payment_status={:?}) to {:?}",
+                state.orders[idx].payment_status, req.status
             )));
         }
         let now = Utc::now();

@@ -11,7 +11,7 @@ Commission 11 adds a provider-neutral billing and capacity model around the exis
 |---|---|---|
 | DOMAIN | `src/domain/production_infrastructure.rs` | Billing profile and parameterized workload assumptions |
 | DOMAIN | `src/domain/causal_trace.rs` | Serializable request-level causal event contract |
-| DOMAIN | `src/domain/simulation.rs` | Trace collection on `SimulationReport` |
+| DOMAIN | `src/domain/simulation/mod.rs` | Trace collection on `SimulationReport` |
 | CORE | `src/core/simulation/production_study/{types.rs,runner.rs}` | Bill calculation, population generation, sensitivity and transition reconstruction |
 | CORE | `src/core/simulation/engine.rs`, `engine_request_arrival.rs`, `engine_execution_complete.rs`, `events.rs` | Keep event handling below the module-size cap and instrument request/mechanism events |
 | UI | `src/ui/simulation_cli.rs` | `--commission11-study` and JSON output |

@@ -228,3 +228,101 @@ export function buildCmsExplorerAndFooterSection(): string {
         </div>
       </footer>`;
 }
+
+export function buildCmsContactChatRuntimeSource(): string {
+  return `  const [chatThreadId, setChatThreadId] = useState<string>(() => {
+    if (!liveSlug) return "";
+    try { return sessionStorage.getItem("galxai_chat_tid_" + liveSlug) || ""; } catch { return ""; }
+  });
+  const [chatVisitorToken, setChatVisitorToken] = useState<string>(() => {
+    if (!liveSlug) return "";
+    try { return sessionStorage.getItem("galxai_chat_tok_" + liveSlug) || ""; } catch { return ""; }
+  });
+
+  useEffect(() => {
+    if (!liveSlug || !chatThreadId) return;
+    let cancelled = false;
+    const base = "/v1/cms/sites/" + encodeURIComponent(liveSlug);
+    const qs = chatVisitorToken ? "?visitor_token=" + encodeURIComponent(chatVisitorToken) : "";
+    void fetch(base + "/chat/threads/" + encodeURIComponent(chatThreadId) + qs)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d) => {
+        if (cancelled || !d || !Array.isArray(d.messages)) return;
+        const mapped = d.messages
+          .filter((m: any) => m && !m.is_internal)
+          .map((m: any) => ({
+            id: String(m.message_id || ""),
+            from: m.sender_role === "owner" ? "owner" : "visitor",
+            text: String(m.body || ""),
+          }));
+        if (mapped.length > 0) setChatMsgs(mapped);
+      })
+      .catch(() => {});
+    if (typeof EventSource === "undefined") {
+      return () => { cancelled = true; };
+    }
+    const esUrl = base + "/chat/events?thread_id=" + encodeURIComponent(chatThreadId) + (chatVisitorToken ? "&visitor_token=" + encodeURIComponent(chatVisitorToken) : "");
+    const es = new EventSource(esUrl);
+    es.addEventListener("message", (ev: any) => {
+      try {
+        const m = JSON.parse(String(ev.data || "{}"));
+        if (!m || !m.message_id || m.is_internal) return;
+        setChatMsgs((prev) =>
+          prev.some((x) => x.id === m.message_id)
+            ? prev
+            : [...prev, { id: String(m.message_id), from: m.sender_role === "owner" ? "owner" : "visitor", text: String(m.body || "") }],
+        );
+      } catch {}
+    });
+    return () => {
+      cancelled = true;
+      try { es.close(); } catch {}
+    };
+  }, [liveSlug, chatThreadId, chatVisitorToken]);
+
+  const sendContactMessage = async (rawText: string) => {
+    const t = rawText.trim();
+    if (!t) return;
+    const optId = "tmp_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+    setChatMsgs((prev) => [...prev, { id: optId, from: "visitor", text: t }]);
+    if (!liveSlug) return;
+    try {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (chatVisitorToken) headers["x-visitor-token"] = chatVisitorToken;
+      const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/chat/messages", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          thread_id: chatThreadId || undefined,
+          visitor_token: chatVisitorToken || undefined,
+          topic: chatTopic,
+          source_page: activePage ? activePage.slug : "contact",
+          body: t,
+        }),
+      });
+      if (!res.ok) return;
+      const d = await res.json();
+      const tid = d && d.thread && d.thread.thread_id ? String(d.thread.thread_id) : "";
+      const tok = d && d.visitor_token ? String(d.visitor_token) : chatVisitorToken;
+      if (tid) {
+        setChatThreadId(tid);
+        try { sessionStorage.setItem("galxai_chat_tid_" + liveSlug, tid); } catch {}
+      }
+      if (tok) {
+        setChatVisitorToken(tok);
+        try { sessionStorage.setItem("galxai_chat_tok_" + liveSlug, tok); } catch {}
+      }
+      setChatMsgs((prev) => {
+        const next = prev.map((m) =>
+          m.id === optId && d && d.message && d.message.message_id
+            ? { id: String(d.message.message_id), from: "visitor", text: String(d.message.body || t) }
+            : m,
+        );
+        if (d && d.auto_reply && d.auto_reply.message_id && !next.some((x) => x.id === d.auto_reply.message_id)) {
+          next.push({ id: String(d.auto_reply.message_id), from: "owner", text: String(d.auto_reply.body || "") });
+        }
+        return next;
+      });
+    } catch {}
+  };`;
+}

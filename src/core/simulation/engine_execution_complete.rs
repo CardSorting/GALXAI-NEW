@@ -337,7 +337,7 @@
                             "CAS path serialized the payload before content hashing.",
                         );
                         push_causal(&mut causal_trace, req, current_tick, CausalOperation::ContentHash, OperationTreatment::Added, payload_bytes.len() as u64, None, "CAS path hashed payload bytes; CPU and memory costs remain included in aggregate accounting.");
-                        let hash_cpu = ((payload_bytes.len() as u64 + 1023) / 1024).max(1);
+                        let hash_cpu = (payload_bytes.len() as u64).div_ceil(1024).max(1);
                         resource_mgr.record_cpu_units(hash_cpu);
                         let writes_before = cas.storage_writes;
                         cas.store_cas(&req.tenant_id, payload_bytes, current_tick);

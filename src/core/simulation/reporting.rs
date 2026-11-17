@@ -191,7 +191,7 @@ pub(super) fn build_report(
     request_count: usize,
     mut ops: OperationAccounting,
     executions: ExecutionAccounting,
-    latencies: &mut Vec<u64>,
+    latencies: &mut [u64],
     current_tick: u64,
     resource_mgr: &mut VirtualResourceManager,
     cost_model: &SyntheticCostModel,

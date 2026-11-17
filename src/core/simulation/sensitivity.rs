@@ -182,8 +182,10 @@ impl SensitivityEngine {
         );
 
         for &cap_mb in capacities_mb {
-            let mut limits = ResourceLimits::default();
-            limits.max_memory_bytes = (cap_mb as u64) * 1024 * 1024;
+            let limits = ResourceLimits {
+                max_memory_bytes: (cap_mb as u64) * 1024 * 1024,
+                ..Default::default()
+            };
 
             let opt = SimulationEngine::run_experiment(
                 "sweep_cache",
@@ -243,8 +245,10 @@ impl SensitivityEngine {
         );
 
         for &slots in concurrency_limits {
-            let mut limits = ResourceLimits::default();
-            limits.max_concurrent_executions = slots;
+            let limits = ResourceLimits {
+                max_concurrent_executions: slots,
+                ..Default::default()
+            };
 
             let opt = SimulationEngine::run_experiment(
                 "sweep_concurrency",
@@ -432,7 +436,7 @@ impl SensitivityEngine {
 
         for &w_size in window_sizes {
             let opt = SimulationEngine::run_experiment(
-                &format!("sweep_window_{}", w_size),
+                &format!("sweep_window_{w_size}"),
                 ExecutionStrategy::PredictiveHysteresis,
                 workload,
                 seed,
@@ -491,7 +495,7 @@ impl SensitivityEngine {
 
         for &th in thresholds {
             let opt = SimulationEngine::run_experiment(
-                &format!("sweep_conf_{:.2}", th),
+                &format!("sweep_conf_{th:.2}"),
                 ExecutionStrategy::PredictiveHysteresis,
                 workload,
                 seed,
@@ -545,7 +549,7 @@ impl SensitivityEngine {
 
         for &h in hurdles {
             let opt = SimulationEngine::run_experiment(
-                &format!("sweep_hurdle_{:.1}", h),
+                &format!("sweep_hurdle_{h:.1}"),
                 ExecutionStrategy::PredictiveHysteresis,
                 workload,
                 seed,

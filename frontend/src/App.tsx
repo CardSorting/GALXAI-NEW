@@ -243,6 +243,7 @@ function AppShell() {
                     <ShardsPoolsView
                       shards={ws.shards}
                       pools={ws.pools}
+                      connectionMode={ws.settings.connectionMode}
                       onRegisterShard={async (req: ShardRegistrationRequest) => {
                         await ws.client.registerShard(req);
                         await ws.refreshAll();

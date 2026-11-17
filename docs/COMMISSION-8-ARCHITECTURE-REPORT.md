@@ -11,7 +11,7 @@ The work stays in local simulation code. It adds no live provider calls, product
 
 | Zone | Files | Responsibility |
 | --- | --- | --- |
-| `DOMAIN` | `src/domain/predictive.rs`, `src/domain/simulation.rs` | Workload features, probability reports, mechanism decisions, transition metrics, sensitivity DTOs, and synthetic cost profiles. |
+| `DOMAIN` | `src/domain/predictive/mod.rs`, `src/domain/simulation/mod.rs` | Workload features, probability reports, mechanism decisions, transition metrics, sensitivity DTOs, and synthetic cost profiles. |
 | `CORE` | `src/core/simulation/classifier.rs` | Bounded observation window and feature extraction for reuse, locality, concentration, payload repetition, tenant mix, burstiness, concurrency, payload size, and faults. |
 | `CORE` | `economic_predictor.rs`, `adaptive.rs` | Explainable per-mechanism estimates and the existing Commission 7 heuristic baseline. |
 | `CORE` | `hysteresis.rs`, `workload_transition.rs` | Drift detection, confidence and cooldown controls, switching hurdles, and deterministic workload changes. |

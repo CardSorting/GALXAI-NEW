@@ -3,7 +3,7 @@
 
 - **Status**: Accepted for the offline study harness; not production authorization
 - **Date**: 2026-11-11
-- **Implementation**: [`production_candidate/runner.rs`](../../src/core/simulation/production_candidate/runner.rs), [`capacity_study/runner.rs`](../../src/core/simulation/capacity_study/runner.rs), [`ExecutionStrategy`](../../src/domain/simulation.rs)
+- **Implementation**: [`production_candidate/runner.rs`](../../src/core/simulation/production_candidate/runner.rs), [`capacity_study/runner.rs`](../../src/core/simulation/capacity_study/runner.rs), [`ExecutionStrategy`](../../src/domain/simulation/mod.rs)
 
 ## Status
 

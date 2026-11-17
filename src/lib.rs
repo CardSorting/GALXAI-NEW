@@ -92,7 +92,8 @@ pub fn build_production_fabric_with_redis(
         (D1Ledger::new(), R2ObjectStore::new())
     };
     let vault = CredentialVault::new(master_secret);
-    let shard_registry = ShardRegistry::new(ledger.clone(), vault);
+    let shard_registry = ShardRegistry::new(ledger.clone(), vault)
+        .with_allow_loopback_endpoints(allow_loopback_http);
     let router = FederationRouter::new(ledger.clone());
     let (stream_hub, queue, cms_bridge, cms_ops) = if let Some(url) = redis_url {
         let redis = Arc::new(infrastructure::RedisBus::connect_url(url)?);
@@ -136,7 +137,7 @@ pub fn build_production_fabric_with_redis(
     Ok(fabric)
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CloudflareBackendConfig {
     pub account_id: String,
     pub api_token: String,
@@ -153,6 +154,32 @@ pub struct CloudflareBackendConfig {
     /// When set alongside `internal_secret`, replaces Redis completely with Cloudflare Durable Object SQLite CAS & leases.
     pub coordination_url: Option<String>,
     pub internal_secret: Option<String>,
+}
+
+impl std::fmt::Debug for CloudflareBackendConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudflareBackendConfig")
+            .field("account_id", &self.account_id)
+            .field("api_token", &"[REDACTED]")
+            .field("d1_database_id", &self.d1_database_id)
+            .field("queue_id", &self.queue_id)
+            .field("r2_bucket", &self.r2_bucket)
+            .field(
+                "r2_access_key_id",
+                &self.r2_access_key_id.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "r2_secret_access_key",
+                &self.r2_secret_access_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("stream_hub_url", &self.stream_hub_url)
+            .field("coordination_url", &self.coordination_url)
+            .field(
+                "internal_secret",
+                &self.internal_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Builds a 100% Cloudflare-native production `HeavensFabric` wired to Cloudflare D1,
@@ -215,10 +242,13 @@ pub fn build_production_fabric_with_cloudflare(
     };
 
     let vault = CredentialVault::new(master_secret);
-    let shard_registry = ShardRegistry::new(ledger.clone(), vault);
+    let shard_registry = ShardRegistry::new(ledger.clone(), vault)
+        .with_allow_loopback_endpoints(allow_loopback_http);
     let router = FederationRouter::new(ledger.clone());
     let stream_hub = match cf.stream_hub_url.as_deref() {
-        Some(url) => StreamHubDO::with_cloudflare_publish_url(url),
+        Some(url) => {
+            StreamHubDO::with_cloudflare_publish_url_and_secret(url, cf.internal_secret.clone())
+        }
         None => StreamHubDO::new(),
     };
     let providers = ProviderAdapterRegistry::with_heav3ns_runtime(allow_loopback_http);

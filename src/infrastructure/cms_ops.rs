@@ -207,7 +207,7 @@ impl CmsOpsStore {
                 .get_ver_sync(&Self::redis_state_key(slug), &Self::redis_ver_key(slug))
                 .ok();
             if let (Some(entry), Some(ver)) = (cached.as_ref(), rv) {
-                if ver > 0 && entry.state.state_version >= ver {
+                if ver > 0 && entry.state.state_version == ver {
                     return Ok(Arc::clone(&entry.state));
                 }
             }
@@ -641,6 +641,7 @@ impl CmsOpsStore {
         Self::resolve_session(state, token).map(|(_, user)| user)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn authorize_and_audit(
         &self,
         slug: &str,

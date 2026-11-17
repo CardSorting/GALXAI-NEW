@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use heav3ns_micro::parser::DeterministicSecretRedactor;
-use uuid::Uuid;
 
 use crate::domain::interfaces::ICmsBridge;
 use crate::domain::types::{
@@ -187,23 +186,8 @@ impl ICmsBridge for Heav3nsPressBridge {
             ));
         }
 
-        let app_id = match req.app_id {
-            Some(id) if !id.trim().is_empty() => {
-                let trimmed = id.trim();
-                if trimmed.len() > 120
-                    || trimmed.contains('/')
-                    || trimmed.contains('\\')
-                    || trimmed.contains("..")
-                    || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-                {
-                    return Err(FabricError::BadRequest(
-                        "CMS app_id contains invalid characters".to_string(),
-                    ));
-                }
-                trimmed.to_string()
-            }
-            _ => format!("cms_{}", Uuid::new_v4().simple()),
-        };
+        let app_id =
+            crate::infrastructure::press_bridge_coherence::validate_or_generate_app_id(req.app_id)?;
 
         let _publish_guard = self
             .publish_lock
@@ -597,8 +581,9 @@ impl ICmsBridge for Heav3nsPressBridge {
         visitor_fingerprint: &str,
         referrer: Option<&str>,
         channel: Option<&str>,
+        viewer_tenant_id: Option<&str>,
     ) -> Result<(), FabricError> {
-        let app = self.get_published_by_slug(slug, None)?;
+        let app = self.get_published_by_slug(slug, viewer_tenant_id)?;
         self.analytics.record_visit(
             &app.app_id,
             slug,
@@ -615,8 +600,9 @@ impl ICmsBridge for Heav3nsPressBridge {
         link_id: &str,
         visitor_fingerprint: &str,
         channel: Option<&str>,
+        viewer_tenant_id: Option<&str>,
     ) -> Result<String, FabricError> {
-        let app = self.get_published_by_slug(slug, None)?;
+        let app = self.get_published_by_slug(slug, viewer_tenant_id)?;
         let links = extract_bio_links_from_pages(&app.pages);
         let target = links
             .into_iter()
@@ -759,8 +745,12 @@ impl ICmsBridge for Heav3nsPressBridge {
         Ok(())
     }
 
-    fn get_owner_chat_presence(&self, slug: &str) -> Result<bool, FabricError> {
-        let app = self.get_published_by_slug(slug, None)?;
+    fn get_owner_chat_presence(
+        &self,
+        slug: &str,
+        viewer_tenant_id: Option<&str>,
+    ) -> Result<bool, FabricError> {
+        let app = self.get_published_by_slug(slug, viewer_tenant_id)?;
         Ok(self.chat.is_online(&app.app_id))
     }
 
@@ -771,8 +761,9 @@ impl ICmsBridge for Heav3nsPressBridge {
         visitor_secret: Option<&str>,
         rating: u8,
         comment: Option<&str>,
+        viewer_tenant_id: Option<&str>,
     ) -> Result<CmsChatThread, FabricError> {
-        let app = self.get_published_by_slug(slug, None)?;
+        let app = self.get_published_by_slug(slug, viewer_tenant_id)?;
         self.chat
             .set_csat_rating(&app, slug, thread_id, visitor_secret, rating, comment)
     }

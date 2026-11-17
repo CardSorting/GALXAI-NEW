@@ -17,10 +17,10 @@ Use this map when changing implementation, configuration, behavior, or operation
 | `src/ledger.rs`, `src/infrastructure/ledger_*.rs`, outbox or claims | [API and delivery reference](knowledgebase/04-api-reference-and-delivery-modes.md), ADR-0002, ADR-0005, PM-002, PB-004 |
 | `src/storage.rs`, manifests, event segments | [API and delivery reference](knowledgebase/04-api-reference-and-delivery-modes.md), ADR-0004, security reference |
 | `src/providers.rs`, `src/infrastructure/endpoint_safety.rs`, or provider error handling | [API reference](knowledgebase/04-api-reference-and-delivery-modes.md), provider playbooks, [Security Best Practices](SECURITY_BEST_PRACTICES.md) |
-| `src/infrastructure/**`, `cloudflare/**` | [Cloudflare-Native Architecture](CLOUDFLARE_NATIVE_ARCHITECTURE.md), [API reference](knowledgebase/04-api-reference-and-delivery-modes.md) |
+| `src/infrastructure/**`, `cloudflare/**`, `docker/**` | [Cloudflare-Native Architecture](CLOUDFLARE_NATIVE_ARCHITECTURE.md), [API reference](knowledgebase/04-api-reference-and-delivery-modes.md) |
 | `src/api.rs`, `src/main.rs`, `src/ui/**` | [API reference](knowledgebase/04-api-reference-and-delivery-modes.md), [Getting Started](GETTING_STARTED.md), README examples |
-| `src/plumbing/**`, Joyzoning rules, headers | [Constitution](CONSTITUTION.md), [Codebase Standards](CODEBASE_STANDARDS.md), ADR-0006, [joy-check playbook](playbooks/PB-005-joy-zoning-audit-and-joyride-cache-operations.md) |
-| `tests/**` or acceptance criteria | [Maintainer Guide](MAINTAINER.md), affected behavior page, corresponding post-mortem or playbook |
+| `src/plumbing/**`, `vendor/heav3ns-joy/**`, Joyzoning rules, headers | [Constitution](CONSTITUTION.md), [Codebase Standards](CODEBASE_STANDARDS.md), ADR-0006, [joy-check playbook](playbooks/PB-005-joy-zoning-audit-and-joyride-cache-operations.md) |
+| `tests/**`, `frontend/tests/**`, or acceptance criteria | [Maintainer Guide](MAINTAINER.md), affected behavior page, corresponding post-mortem or playbook |
 | `bin/**`, CLI commands, package scripts | README, [Getting Started](GETTING_STARTED.md), [Maintainer Guide](MAINTAINER.md), [CI Integration](CI_INTEGRATION.md) |
 | `stability.config.json`, `spider.spec.json` | [Project Map](PROJECT_MAP.md), [Codebase Standards](CODEBASE_STANDARDS.md), ADR-0006 |
 | `spec/**`, `workflows/**` | [Documentation Guide](DOCS_GUIDE.md), [Constitution](CONSTITUTION.md), affected implementation and index |

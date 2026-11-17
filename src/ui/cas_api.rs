@@ -96,7 +96,15 @@ async fn get_cas_blob_handler(
         )));
     }
 
-    match fabric.r2.get_cas_blob(&tenant_id, &hash) {
+    let fabric_c = fabric.clone();
+    let tid_c = tenant_id.clone();
+    let hash_c = hash.clone();
+    let res = tokio::task::spawn_blocking(move || fabric_c.r2.get_cas_blob(&tid_c, &hash_c))
+        .await
+        .map_err(|e| FabricError::Internal(e.to_string()))
+        .and_then(|r| r);
+
+    match res {
         Ok(bytes) => (
             StatusCode::OK,
             [
@@ -126,7 +134,7 @@ async fn post_cas_blob_handler(
     };
 
     // Calculate actual payload SHA-256 digest
-    let payload_hash = crate::crypto::sha256_hex(&body);
+    let payload_hash = crate::plumbing::crypto::sha256_hex(&body);
 
     // Verify integrity BEFORE persisting into R2
     if let Some(ref expected) = expected_checksum {
@@ -137,14 +145,22 @@ async fn post_cas_blob_handler(
         }
     }
 
-    let (key, hash) = fabric.r2.put_cas_blob(&tenant_id, body.to_vec());
+    let len = body.len();
+    let raw = body.to_vec();
+    let fabric_c = fabric.clone();
+    let tid_c = tenant_id.clone();
+    let (key, hash) =
+        match tokio::task::spawn_blocking(move || fabric_c.r2.put_cas_blob(&tid_c, raw)).await {
+            Ok(pair) => pair,
+            Err(e) => return map_error(FabricError::Internal(e.to_string())),
+        };
 
     (
         StatusCode::CREATED,
         Json(json!({
             "key": key,
             "hash": hash,
-            "bytes": body.len(),
+            "bytes": len,
         })),
     )
         .into_response()
@@ -166,7 +182,15 @@ async fn delete_cas_blob_handler(
         )));
     }
 
-    match fabric.r2.delete_cas_blob(&tenant_id, &hash) {
+    let fabric_c = fabric.clone();
+    let tid_c = tenant_id.clone();
+    let hash_c = hash.clone();
+    let res = tokio::task::spawn_blocking(move || fabric_c.r2.delete_cas_blob(&tid_c, &hash_c))
+        .await
+        .map_err(|e| FabricError::Internal(e.to_string()))
+        .and_then(|r| r);
+
+    match res {
         Ok(true) => (StatusCode::NO_CONTENT, ()).into_response(),
         Ok(false) => (
             StatusCode::NOT_FOUND,
@@ -196,7 +220,14 @@ async fn head_cas_blob_handler(
         return StatusCode::BAD_REQUEST.into_response();
     }
 
-    if fabric.r2.cas_blob_exists(&tenant_id, &hash) {
+    let fabric_c = fabric.clone();
+    let tid_c = tenant_id.clone();
+    let hash_c = hash.clone();
+    let exists = tokio::task::spawn_blocking(move || fabric_c.r2.cas_blob_exists(&tid_c, &hash_c))
+        .await
+        .unwrap_or(false);
+
+    if exists {
         let normalized = hash.to_ascii_lowercase();
         (
             StatusCode::OK,

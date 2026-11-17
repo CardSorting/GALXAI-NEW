@@ -67,12 +67,22 @@ fn encode_query_component(raw: &str) -> String {
 
 /// HTTP client for GALXAI's `CmsCoordinationDO` SQLite Durable Object endpoint
 /// (`/internal/coordination/:namespace/*`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CloudflareCoordinationClient {
     http: reqwest::Client,
     base_url: String,
     namespace: String,
     internal_secret: String,
+}
+
+impl std::fmt::Debug for CloudflareCoordinationClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudflareCoordinationClient")
+            .field("base_url", &self.base_url)
+            .field("namespace", &self.namespace)
+            .field("internal_secret", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl CloudflareCoordinationClient {

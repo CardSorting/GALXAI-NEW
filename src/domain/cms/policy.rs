@@ -72,8 +72,7 @@ pub fn validate_cms_slug(raw: &str) -> Result<String, FabricError> {
     }
     if slug.starts_with('-') || slug.ends_with('-') || slug.contains("--") {
         return Err(FabricError::BadRequest(format!(
-            "CMS slug '{}' cannot start/end with '-' or contain '--'",
-            slug
+            "CMS slug '{slug}' cannot start/end with '-' or contain '--'",
         )));
     }
     if !slug
@@ -81,8 +80,7 @@ pub fn validate_cms_slug(raw: &str) -> Result<String, FabricError> {
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
     {
         return Err(FabricError::BadRequest(format!(
-            "CMS slug '{}' may only contain lowercase ASCII letters, digits, and '-'",
-            slug
+            "CMS slug '{slug}' may only contain lowercase ASCII letters, digits, and '-'",
         )));
     }
     const RESERVED: &[&str] = &[
@@ -90,8 +88,7 @@ pub fn validate_cms_slug(raw: &str) -> Result<String, FabricError> {
     ];
     if RESERVED.contains(&slug.as_str()) {
         return Err(FabricError::BadRequest(format!(
-            "CMS slug '{}' is reserved by system",
-            slug
+            "CMS slug '{slug}' is reserved by system",
         )));
     }
     Ok(slug)
@@ -134,8 +131,7 @@ pub fn validate_custom_domain(raw: &str) -> Result<String, FabricError> {
     }
     if domain == PARENT_CMS_DOMAIN || domain.ends_with(&format!(".{PARENT_CMS_DOMAIN}")) {
         return Err(FabricError::BadRequest(format!(
-            "custom_domain '{}' cannot be under {PARENT_CMS_DOMAIN}; use slug for *.{PARENT_CMS_DOMAIN}",
-            domain
+            "custom_domain '{domain}' cannot be under {PARENT_CMS_DOMAIN}; use slug for *.{PARENT_CMS_DOMAIN}",
         )));
     }
     if domain == "localhost"
@@ -144,15 +140,13 @@ pub fn validate_custom_domain(raw: &str) -> Result<String, FabricError> {
         || domain.ends_with(".internal")
     {
         return Err(FabricError::BadRequest(format!(
-            "custom_domain '{}' is a reserved local/internal hostname",
-            domain
+            "custom_domain '{domain}' is a reserved local/internal hostname",
         )));
     }
     let labels: Vec<&str> = domain.split('.').collect();
     if labels.len() < 2 {
         return Err(FabricError::BadRequest(format!(
-            "custom_domain '{}' must include a valid domain and TLD",
-            domain
+            "custom_domain '{domain}' must include a valid domain and TLD",
         )));
     }
     for label in &labels {
@@ -165,16 +159,14 @@ pub fn validate_custom_domain(raw: &str) -> Result<String, FabricError> {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         {
             return Err(FabricError::BadRequest(format!(
-                "custom_domain '{}' contains an invalid DNS label '{}'",
-                domain, label
+                "custom_domain '{domain}' contains an invalid DNS label '{label}'",
             )));
         }
     }
     let tld = labels.last().unwrap_or(&"");
     if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_lowercase()) {
         return Err(FabricError::BadRequest(format!(
-            "custom_domain '{}' must end with a valid alphabetic TLD",
-            domain
+            "custom_domain '{domain}' must end with a valid alphabetic TLD",
         )));
     }
     Ok(domain)

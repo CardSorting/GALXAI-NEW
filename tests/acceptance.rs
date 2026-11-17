@@ -1863,7 +1863,7 @@ fn test_18_documentation_knowledgebase_wiki_adrs_postmortems_playbooks_integrity
         "src/domain/errors.rs",
         "src/domain/identity.rs",
         "src/domain/pool.rs",
-        "src/domain/run.rs",
+        "src/domain/run/mod.rs",
         "src/domain/shard.rs",
         "src/domain/specifications.rs",
         "src/core/mod.rs",
@@ -3933,7 +3933,7 @@ async fn test_40_cas_http_gateway_integrity_validation_and_bad_request_rejection
     let app = build_router(fabric);
 
     let test_bytes = b"Cryptographic content for integrity validation: 987654321".to_vec();
-    let correct_hash = galxai::crypto::sha256_hex(&test_bytes);
+    let correct_hash = galxai::plumbing::crypto::sha256_hex(&test_bytes);
     let bad_hash = "1111111111111111111111111111111111111111111111111111111111111111";
 
     // 1. Upload with matching x-content-sha256 header -> 201 Created
@@ -4980,7 +4980,7 @@ async fn test_48_cas_adversarial_suite_empty_payloads_conflicting_headers_and_de
     assert_eq!(resp_conflicting.status(), StatusCode::BAD_REQUEST);
 
     // 4. Upload with RFC 3230 comma-separated multiple digest algorithms -> 201 Created
-    let actual_hash = galxai::crypto::sha256_hex(&test_bytes);
+    let actual_hash = galxai::plumbing::crypto::sha256_hex(&test_bytes);
     let req_multi_algo = Request::builder()
         .method("POST")
         .uri("/v1/cas")
@@ -4996,7 +4996,7 @@ async fn test_48_cas_adversarial_suite_empty_payloads_conflicting_headers_and_de
 
     // 5. Upload with mismatched digest -> 400 Bad Request AND unverified bytes NOT stored in R2
     let bad_payload = b"Payload that should not be stored".to_vec();
-    let bad_payload_hash = galxai::crypto::sha256_hex(&bad_payload);
+    let bad_payload_hash = galxai::plumbing::crypto::sha256_hex(&bad_payload);
     let req_mismatch = Request::builder()
         .method("POST")
         .uri("/v1/cas")
@@ -7178,7 +7178,7 @@ fn test_83_commission11_population_and_hypothetical_spend_bounds_are_explicit() 
 
 #[test]
 fn test_84_commission12_provider_queue_is_bounded_deterministic_and_retries_are_charged() {
-    use galxai::{simulate_provider_execution, ProviderExecutionProfile, ProviderRequest};
+    use galxai::{simulate_provider_execution, CandidateProviderRequest, ProviderExecutionProfile};
 
     let mut profile = ProviderExecutionProfile {
         max_concurrency: 2,
@@ -7194,7 +7194,7 @@ fn test_84_commission12_provider_queue_is_bounded_deterministic_and_retries_are_
         retry_backoff_ms: 50,
     };
     let requests: Vec<_> = (0..8)
-        .map(|index| ProviderRequest {
+        .map(|index| CandidateProviderRequest {
             request_id: format!("req_{index}"),
             tenant_pseudonym: format!("tenant_{}", index % 2),
             arrival_ms: 0,

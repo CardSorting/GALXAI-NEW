@@ -41,6 +41,7 @@ use crate::domain::simulation::{
 
 pub struct SimulationEngine;
 
+#[allow(clippy::too_many_arguments)]
 fn push_causal(
     trace: &mut Vec<CausalTraceRecord>,
     request: &crate::domain::simulation::SyntheticRequest,
@@ -66,6 +67,7 @@ fn push_causal(
 
 impl SimulationEngine {
     /// Run with explicit predictive observation and stability parameters.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_experiment_with_requests_config(
         scenario_name: &str,
         strategy: ExecutionStrategy,
@@ -96,6 +98,7 @@ impl SimulationEngine {
     }
 
     /// Run one shared simulation whose mechanisms are admitted per tenant.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_shared_tenant_strategy_experiment(
         scenario_name: &str,
         workload: WorkloadPattern,
@@ -124,6 +127,7 @@ impl SimulationEngine {
         .0
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_experiment_with_tenant_overrides_config(
         scenario_name: &str,
         strategy: ExecutionStrategy,

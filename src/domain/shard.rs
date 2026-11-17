@@ -37,6 +37,7 @@ pub enum Capability {
     ToolsAndCode,
     Streaming,
     Vision,
+    LongContext,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

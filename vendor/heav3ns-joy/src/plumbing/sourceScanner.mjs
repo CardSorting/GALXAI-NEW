@@ -13,6 +13,64 @@ import {
 
 export { stripCommentsAndStrings, scanCodeTokens, extractBypassDirectives };
 
+function splitTopLevelRustGroup(inner) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function collectRustUseTree(prefix, expr, line, isReExport, imports) {
+  const clean = expr.trim().replace(/\s+/g, " ");
+  if (!clean) return;
+  const openBrace = clean.indexOf("{");
+  if (openBrace !== -1 && clean.endsWith("}")) {
+    const subPrefixRaw = clean.slice(0, openBrace).replace(/::\s*$/, "").trim();
+    const nextPrefix = prefix ? (subPrefixRaw ? `${prefix}::${subPrefixRaw}` : prefix) : subPrefixRaw;
+    const inner = clean.slice(openBrace + 1, -1);
+    const items = splitTopLevelRustGroup(inner);
+    const leafSymbols = [];
+    for (const item of items) {
+      if (item.includes("{") || item.includes("::")) {
+        collectRustUseTree(nextPrefix, item, line, isReExport, imports);
+      } else {
+        const sym = item.split(/\s+as\s+/)[0].trim();
+        if (sym === "self") {
+          imports.push({ specifier: nextPrefix, isTypeOnly: false, isReExport, symbols: ["self"], line });
+        } else if (sym) {
+          leafSymbols.push(sym);
+        }
+      }
+    }
+    if (leafSymbols.length > 0 && nextPrefix) {
+      imports.push({ specifier: nextPrefix, isTypeOnly: false, isReExport, symbols: leafSymbols, line });
+    }
+    return;
+  }
+  const full = prefix ? `${prefix}::${clean}` : clean;
+  const noAlias = full.split(/\s+as\s+/)[0].trim();
+  const lastSep = noAlias.lastIndexOf("::");
+  const sym = lastSep !== -1 ? noAlias.slice(lastSep + 2).trim() : "";
+  imports.push({
+    specifier: noAlias,
+    isTypeOnly: false,
+    isReExport,
+    symbols: sym && sym !== "*" ? [sym] : ["*"],
+    line
+  });
+}
+
 /**
  * Extracts import records across JS/TS, Python, Go, and Rust files.
  * Supports static `import ... from`, side-effect `import "..."`, barrel re-exports
@@ -209,34 +267,52 @@ export function extractImports(source, extension) {
   }
 
   if (ext === ".rs") {
-    lines.forEach((rawLine, idx) => {
-      const lineText = rawLine.replace(/\/\/.*$/, "").trim();
-      const useMatch = lineText.match(/^(?:pub\s+)?use\s+([^;]+);/);
-      if (useMatch) {
-        const isReExport = /^pub\s+use\s+/.test(lineText);
-        const rawPath = useMatch[1].trim();
-        const braceIdx = rawPath.indexOf("::{");
-        if (braceIdx !== -1 && rawPath.endsWith("}")) {
-          const baseSpec = rawPath.slice(0, braceIdx);
-          const symbols = rawPath
-            .slice(braceIdx + 3, -1)
-            .split(",")
-            .map((s) => s.trim().split(/\s+as\s+/)[0].trim())
-            .filter(Boolean);
-          imports.push({ specifier: baseSpec, isTypeOnly: false, isReExport, symbols, line: idx + 1 });
-        } else {
-          const lastSep = rawPath.lastIndexOf("::");
-          const sym = lastSep !== -1 ? rawPath.slice(lastSep + 2).split(/\s+as\s+/)[0].trim() : "";
-          imports.push({
-            specifier: rawPath,
-            isTypeOnly: false,
-            isReExport,
-            symbols: sym && sym !== "*" ? [sym] : ["*"],
-            line: idx + 1
-          });
+    let pendingUse = "";
+    let pendingStartLine = 0;
+    let inBlockComment = false;
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      let lineText = lines[idx];
+      if (inBlockComment) {
+        const endIdx = lineText.indexOf("*/");
+        if (endIdx === -1) continue;
+        lineText = lineText.slice(endIdx + 2);
+        inBlockComment = false;
+      }
+      lineText = lineText.replace(/\/\*[\s\S]*?\*\//g, "");
+      const openBlock = lineText.indexOf("/*");
+      if (openBlock !== -1) {
+        lineText = lineText.slice(0, openBlock);
+        inBlockComment = true;
+      }
+      lineText = lineText
+        .replace(/"(?:\\.|[^"\\])*"/g, '""')
+        .replace(/\/\/.*$/, "")
+        .trim();
+      if (!lineText) continue;
+
+      if (!pendingUse) {
+        if (/^(?:pub(?:\([^)]*\))?\s+)?use\b/.test(lineText)) {
+          pendingUse = lineText;
+          pendingStartLine = idx + 1;
+        }
+      } else {
+        pendingUse += ` ${lineText}`;
+      }
+
+      if (pendingUse) {
+        const semiIdx = pendingUse.indexOf(";");
+        if (semiIdx !== -1) {
+          const stmt = pendingUse.slice(0, semiIdx + 1).trim();
+          const useMatch = stmt.match(/^(pub(?:\([^)]*\))?\s+)?use\s+([^;]+);/);
+          if (useMatch) {
+            const isReExport = Boolean(useMatch[1]);
+            collectRustUseTree("", useMatch[2], pendingStartLine, isReExport, imports);
+          }
+          pendingUse = "";
+          pendingStartLine = 0;
         }
       }
-    });
+    }
     return imports;
   }
 
@@ -343,16 +419,25 @@ export function extractExportsAndClasses(source, extension) {
   }
 
   if (ext === ".rs") {
-    for (const m of clean.matchAll(/\bpub\s+(trait|struct|enum|fn|type|const)\s+([A-Za-z0-9_]+)/g)) {
-      const kind = m[1];
-      const name = m[2];
-      if (!exportedSymbols.includes(name)) {
-        exportedSymbols.push(name);
-        if (kind === "trait" || kind === "type") {
-          abstractExportCount += 1;
-        } else if (kind === "struct") {
-          exportedClasses.push(name);
+    let braceDepth = 0;
+    for (const rawLine of clean.split(/\r?\n/)) {
+      if (braceDepth === 0) {
+        for (const m of rawLine.matchAll(/\bpub\s+(?:async\s+)?(trait|struct|enum|fn|type|const)\s+([A-Za-z0-9_]+)/g)) {
+          const kind = m[1];
+          const name = m[2];
+          if (!exportedSymbols.includes(name)) {
+            exportedSymbols.push(name);
+            if (kind === "trait" || kind === "type") {
+              abstractExportCount += 1;
+            } else if (kind === "struct") {
+              exportedClasses.push(name);
+            }
+          }
         }
+      }
+      for (const ch of rawLine) {
+        if (ch === "{") braceDepth += 1;
+        else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
       }
     }
     const structMatches = clean.match(/\bstruct\s+[A-Za-z0-9_]+/g) || [];

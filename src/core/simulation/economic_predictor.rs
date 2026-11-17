@@ -51,7 +51,7 @@ impl EconomicPredictor {
             cost_model.database_write_cost as f64 / SyntheticCostModel::UNIT_SCALE as f64;
         let storage_write_unit =
             cost_model.storage_write_cost as f64 / SyntheticCostModel::UNIT_SCALE as f64;
-        let response_kb = ((req.expected_tokens as u64 * 4 + 1023) / 1024) as f64;
+        let response_kb = (req.expected_tokens as u64 * 4).div_ceil(1024) as f64;
         let response_egress_unit = response_kb * cost_model.network_egress_cost_per_kb as f64
             / SyntheticCostModel::UNIT_SCALE as f64;
         let expected_avoided = p_hit
@@ -63,7 +63,7 @@ impl EconomicPredictor {
         let val_cost =
             (cost_model.cache_validation_cost as f64) / (SyntheticCostModel::UNIT_SCALE as f64);
         let cache_bytes = req.payload_bytes as u64 + req.expected_tokens as u64 * 4;
-        let payload_kb = ((cache_bytes + 1023) / 1024).max(1);
+        let payload_kb = cache_bytes.div_ceil(1024).max(1);
         let est_retention_ticks = 100u64;
         let memory_retention_cost = ((payload_kb
             * cost_model.memory_retention_cost_per_kb_tick
@@ -87,24 +87,21 @@ impl EconomicPredictor {
             (
                 OptimizationAdmissionDecision::Enabled,
                 format!(
-                    "Positive expected ROI: E[hit]={:.2}, E[avoided]={:.2}, overhead={:.2}, net={:.2}",
-                    p_hit, expected_avoided, expected_overhead, expected_net_value
+                    "Positive expected ROI: E[hit]={p_hit:.2}, E[avoided]={expected_avoided:.2}, overhead={expected_overhead:.2}, net={expected_net_value:.2}",
                 ),
             )
         } else if confidence < 0.40 && features.total_requests < 15 {
             (
                 OptimizationAdmissionDecision::Probe,
                 format!(
-                    "Low confidence ({:.2}): probing cache admission for bounded observation",
-                    confidence
+                    "Low confidence ({confidence:.2}): probing cache admission for bounded observation",
                 ),
             )
         } else {
             (
                 OptimizationAdmissionDecision::Disabled,
                 format!(
-                    "Direct Execution superior: E[hit]={:.2}, E[avoided]={:.2} < overhead={:.2}",
-                    p_hit, expected_avoided, expected_overhead
+                    "Direct Execution superior: E[hit]={p_hit:.2}, E[avoided]={expected_avoided:.2} < overhead={expected_overhead:.2}",
                 ),
             )
         };
@@ -150,7 +147,7 @@ impl EconomicPredictor {
             cost_model.database_write_cost as f64 / SyntheticCostModel::UNIT_SCALE as f64;
         let storage_write_unit =
             cost_model.storage_write_cost as f64 / SyntheticCostModel::UNIT_SCALE as f64;
-        let response_kb = ((req.expected_tokens as u64 * 4 + 1023) / 1024) as f64;
+        let response_kb = (req.expected_tokens as u64 * 4).div_ceil(1024) as f64;
         let response_egress_unit = response_kb * cost_model.network_egress_cost_per_kb as f64
             / SyntheticCostModel::UNIT_SCALE as f64;
         let expected_avoided = p_join
@@ -173,16 +170,14 @@ impl EconomicPredictor {
             (
                 OptimizationAdmissionDecision::Enabled,
                 format!(
-                    "Single-flight profitable: E[join]={:.2}, E[avoided]={:.2}, overhead={:.2}, net={:.2}",
-                    p_join, expected_avoided, expected_overhead, expected_net_value
+                    "Single-flight profitable: E[join]={p_join:.2}, E[avoided]={expected_avoided:.2}, overhead={expected_overhead:.2}, net={expected_net_value:.2}",
                 ),
             )
         } else {
             (
                 OptimizationAdmissionDecision::Disabled,
                 format!(
-                    "Direct concurrency: E[join]={:.2} insufficient to justify coordination overhead={:.2}",
-                    p_join, expected_overhead
+                    "Direct concurrency: E[join]={p_join:.2} insufficient to justify coordination overhead={expected_overhead:.2}",
                 ),
             )
         };
@@ -242,16 +237,14 @@ impl EconomicPredictor {
             (
                 OptimizationAdmissionDecision::Enabled,
                 format!(
-                    "Write buffering profitable: E[coalesce]={:.2}, E[avoided]={:.2}, overhead={:.2}, net={:.2}",
-                    p_coalesce, expected_avoided, expected_overhead, expected_net_value
+                    "Write buffering profitable: E[coalesce]={p_coalesce:.2}, E[avoided]={expected_avoided:.2}, overhead={expected_overhead:.2}, net={expected_net_value:.2}",
                 ),
             )
         } else {
             (
                 OptimizationAdmissionDecision::Disabled,
                 format!(
-                    "Immediate persistence preferred: E[coalesce]={:.2} does not cover buffering overhead={:.2}",
-                    p_coalesce, expected_overhead
+                    "Immediate persistence preferred: E[coalesce]={p_coalesce:.2} does not cover buffering overhead={expected_overhead:.2}",
                 ),
             )
         };
@@ -293,12 +286,12 @@ impl EconomicPredictor {
 
         let storage_write_cost =
             (cost_model.storage_write_cost as f64) / (SyntheticCostModel::UNIT_SCALE as f64);
-        let egress_cost = (((payload_bytes as u64 + 1023) / 1024
+        let egress_cost = (((payload_bytes as u64).div_ceil(1024)
             * cost_model.network_egress_cost_per_kb) as f64)
             / (SyntheticCostModel::UNIT_SCALE as f64);
         let expected_avoided = p_dup * (storage_write_cost + egress_cost);
 
-        let payload_kb = ((payload_bytes as u64 + 1023) / 1024).max(1);
+        let payload_kb = (payload_bytes as u64).div_ceil(1024).max(1);
         let hash_cost = ((payload_kb * cost_model.hashing_cost_per_kb) as f64)
             / (SyntheticCostModel::UNIT_SCALE as f64);
         let ser_cost = ((payload_kb * cost_model.serialization_cost_per_kb) as f64)
@@ -314,16 +307,14 @@ impl EconomicPredictor {
             (
                 OptimizationAdmissionDecision::Enabled,
                 format!(
-                    "CAS deduplication profitable: E[dup]={:.2}, E[avoided]={:.2}, overhead={:.2}, net={:.2}",
-                    p_dup, expected_avoided, expected_overhead, expected_net_value
+                    "CAS deduplication profitable: E[dup]={p_dup:.2}, E[avoided]={expected_avoided:.2}, overhead={expected_overhead:.2}, net={expected_net_value:.2}",
                 ),
             )
         } else {
             (
                 OptimizationAdmissionDecision::Disabled,
                 format!(
-                    "Ordinary upload superior: E[dup]={:.2} does not offset hashing overhead={:.2}",
-                    p_dup, expected_overhead
+                    "Ordinary upload superior: E[dup]={p_dup:.2} does not offset hashing overhead={expected_overhead:.2}",
                 ),
             )
         };

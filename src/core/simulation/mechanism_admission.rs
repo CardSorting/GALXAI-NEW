@@ -19,6 +19,7 @@ pub(super) enum JoyRideDecisionUse {
     CacheAdmission,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn joyride_enabled(
     strategy: ExecutionStrategy,
     purpose: JoyRideDecisionUse,

@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use heav3ns_micro::domain::types::provider_registry::WireDialect;
-use heav3ns_micro::parser::DeterministicSecretRedactor;
 use heav3ns_micro::provider::{parse_sse_stream, ProviderError as MicroProviderError};
 use serde_json::{json, Value};
 
@@ -17,7 +16,7 @@ use crate::domain::interfaces::TextDeltaCallback;
 use crate::domain::types::{ChatMessage, FabricError, ProviderKind, UsageRecord};
 use crate::infrastructure::sse_dialects::{
     build_streaming_payload, extract_non_stream_json, flush_sse_event, process_sse_line,
-    resolve_streaming_url, StreamingToolSlot,
+    resolve_streaming_url, sanitize_provider_error_text, StreamingToolSlot,
 };
 
 const MAX_STREAM_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -140,7 +139,8 @@ pub(crate) async fn execute_streaming_sse(
 
         let body = read_bounded_text(resp, MAX_STREAM_BODY_BYTES, provider, api_key).await?;
         let trimmed = body.trim_start();
-        if trimmed.starts_with("data:") || trimmed.starts_with("event:") {
+        if trimmed.starts_with("data:") || trimmed.starts_with("event:") || trimmed.starts_with(':')
+        {
             let parsed =
                 parse_sse_stream(&body, provider_id).map_err(|e| FabricError::ProviderError {
                     provider,
@@ -179,6 +179,28 @@ pub(crate) async fn execute_streaming_sse(
                 rate_limited: false,
                 timeout: false,
             })?;
+        if let Some(err_obj) = json_body.get("error").filter(|e| !e.is_null()) {
+            let msg = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or(&body);
+            let err_type = err_obj
+                .get("type")
+                .or_else(|| err_obj.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let rate_limited = err_type.contains("rate_limit")
+                || err_type.contains("overloaded")
+                || err_obj.get("status").and_then(Value::as_u64) == Some(429)
+                || msg.contains("429");
+            return Err(FabricError::ProviderError {
+                provider,
+                message: sanitize_provider_error_text(api_key, msg),
+                rate_limited,
+                timeout: false,
+            });
+        }
         let (full_text, tool_calls, usage_opt) = extract_non_stream_json(&json_body, dialect);
         if !full_text.is_empty() {
             on_delta(&full_text);
@@ -344,7 +366,7 @@ async fn consume_sse_chunks(
                 "type": "function",
                 "function": {
                     "name": s.name,
-                    "arguments": s.arguments,
+                    "arguments": if s.arguments.is_empty() { "{}" } else { s.arguments.as_str() },
                 }
             })
         })
@@ -368,25 +390,6 @@ fn estimate_usage(messages: &[ChatMessage], full_text: &str) -> UsageRecord {
         prompt_tokens,
         completion_tokens,
         total_tokens: prompt_tokens + completion_tokens,
-    }
-}
-
-pub(crate) fn sanitize_provider_error_text(api_key: &str, raw: &str) -> String {
-    let redacted = DeterministicSecretRedactor::redact(raw);
-    let key_scrubbed = if !api_key.trim().is_empty() {
-        redacted.replace(api_key.trim(), "[REDACTED_KEY]")
-    } else {
-        redacted
-    };
-    const MAX_LEN: usize = 512;
-    if key_scrubbed.len() > MAX_LEN {
-        let mut end = MAX_LEN;
-        while end > 0 && !key_scrubbed.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}...[truncated]", &key_scrubbed[..end])
-    } else {
-        key_scrubbed
     }
 }
 

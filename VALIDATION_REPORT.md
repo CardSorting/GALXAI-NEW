@@ -1,40 +1,47 @@
 <!-- [LAYER: UI] -->
 # Validation Report
 
-This report records local verification evidence for the working tree based on `2b6f294`; it is not a production-readiness claim. The complete Rust verification below predates the latest documentation-only refresh. The refresh did not modify Rust source, and its targeted documentation and architecture checks are recorded separately.
+This report records local verification evidence for the working tree above baseline `eae07d4`; it is not a production-readiness claim. All suites and checks below correspond to **Zenith Commission Cycle 3**.
 
 ## Run details
 
 | Item | Result |
 |---|---|
-| Date | 2026-11-11 |
+| Date | 2026-11-16 |
 | Command | `npm run verify` |
-| Rust tests | Passed: 12 unit tests and 84 acceptance tests (96 total) |
 | Rust formatting | `cargo fmt --all -- --check` passed |
-| Clippy | Completed with 58 library warnings and 4 acceptance-test warnings; warnings are advisory while the existing backlog is reduced |
-| Joyzoning strict audit | Passed: 255 files scanned, zero blocking violations, 57 non-blocking advisories |
-| Documentation integrity at full run | Passed: 42 required documents and 136 Markdown files checked, plus tagged config/script headers, links, indexes, and CI wiring |
-| Portable Trinity | Passed: queue, BufferedDb, AgentSwarm, and formation ledger self-checks |
-| Joyzoning doctor | Grade B (79% build health); reports 10 medium architecture opportunities for follow-up |
+| Rust tests | Passed: 31 unit tests (28 lib + 3 bin) and 145 integration/acceptance tests across 32 binaries (176 total, 0 failed) |
+| Clippy | `cargo clippy --all-targets --all-features -- -D warnings` passed (0 warnings) |
+| Joyzoning strict audit | Passed: 568 files scanned (1,041 edges), zero blocking violations, `CyclePenalty=0`, zero `SPI-106`/`SPI-203`/`SPI-204`/`SPI-104` warnings, 1 audited `[SPI-203]` bypass (`tests/acceptance.rs`), 12 `[INFO]` `SPI-207` advisories (down from 44 -> 12) |
+| Documentation integrity | Passed: `npm run docs:check` verified 42 required documents, 167 Markdown files, 12 tagged config/script files, links, taxonomies, and CI wiring |
+| Portable Trinity | Passed: 9 `selftest` checks (`queue`, `bufferedDb`, `bufferedDbSyncValidation`, `bufferedDbFifoOrder`, `nestedTransaction`, `transactionRollback`, `checkpointRollback`, `agentSwarm`, `formationLedger`) |
+| Joyzoning doctor | Grade A+ (97% SOVEREIGN, Stability Index 100% / Entropy 0.0006) |
 
-## Documentation refresh follow-up
+## Companion crates, Edge, Frontend & E2E verification
 
 | Check | Result |
 |---|---|
-| `npm run docs:check` | Passed: 42 required documents, 139 Markdown files, and 8 tagged config/script files; links, indexes, sections, and CI wiring verified |
-| `node bin/joy-check.mjs . --theme strict` | Passed: 258 files scanned, zero blocking violations, 57 non-blocking advisories |
-| `git diff --check` | Passed |
-| Rust tests / full `npm run verify` | Not rerun after this documentation-only refresh |
+| `./frontend/node_modules/.bin/tsc -p cloudflare/tsconfig.json --noEmit` | Passed (0 TypeScript errors) |
+| `npm run verify:frontend` | Passed: `tsc --noEmit`, `41 passed, 0 failed` (`node --test tests/*.test.ts`), and `vite build` |
+| `npm run verify:press` | Passed: 46 unit tests + 35 integration tests across 4 binaries (81 total, 0 failed) |
+| `cd HEAV3NS-MICRO && cargo test` | Passed: 129 unit tests (0 failed) |
+| `node frontend/tests/browser-e2e.mjs` | Passed: desktop, mobile `< md`, `File.text()` + image, Visual Edit, dialogs, Code Wrap, and live SSE |
+| `npm run test:local` | Passed: `local-test:mock`, `local-test:heav3ns-micro+persistence`, and `restart-recovery` |
 
 ## Interpretation
 
-The last complete verification passed formatting, Rust tests, architecture, documentation, and portable-runtime checks. Clippy findings and Joyzoning advisories remain visible follow-up work; neither is represented as a clean result. The latest documentation refresh independently passes the docs integrity checker and strict Joyzoning audit. The doctor report identifies coupling and module-boundary opportunities that should be reviewed when their implementation areas change.
+Formatting, all 176 GALXAI Rust tests, strict `-D warnings` Clippy diagnostics, strict Joyzoning conformance (0 blocking violations, `CyclePenalty=0`), documentation integrity, Portable Trinity ACID/queue/swarm self-checks, Cloudflare Worker typechecking, frontend unit/build checks, `HEAV3NS-PRESS` (81 tests), `HEAV3NS-MICRO` (129 tests), headless browser E2E, and local persistence/restart E2E all pass on the finalized tree.
 
 Commission reports and simulation outputs describe modeled workloads unless a report explicitly cites independently verified production measurements. Passing these checks does not validate production deployment, performance, security certification, or realized cost savings.
 
 ## Reproduce
 
 ```bash
+cargo clippy --all-targets --all-features -- -D warnings
+./frontend/node_modules/.bin/tsc -p cloudflare/tsconfig.json --noEmit
+npm run verify:frontend
 npm run verify
-node bin/joy-check.mjs . --doctor
+npm run verify:press && (cd HEAV3NS-MICRO && cargo test)
+node frontend/tests/browser-e2e.mjs
+npm run test:local
 ```

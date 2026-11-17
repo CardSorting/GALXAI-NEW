@@ -55,7 +55,7 @@ impl WorkloadClassifier {
 
     /// Observe a new request arrival and record its characteristics.
     pub fn observe_arrival(&mut self, req: &SyntheticRequest, is_in_flight: bool) {
-        self.overhead.observation_cpu_units += 1 + ((req.prompt.len() as u64 + 1023) / 1024);
+        self.overhead.observation_cpu_units += 1 + (req.prompt.len() as u64).div_ceil(1024);
         self.overhead.policy_evaluations += 1;
 
         if let Some(previous_tick) = self.last_observation_tick {
@@ -433,7 +433,7 @@ impl WorkloadClassifier {
                 best_prob = prob;
                 best_pattern = pattern;
             }
-            probabilities.insert(format!("{:?}", pattern), prob);
+            probabilities.insert(format!("{pattern:?}"), prob);
         }
 
         ProbabilisticClassification {

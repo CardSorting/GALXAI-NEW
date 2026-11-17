@@ -5,7 +5,7 @@ This article links the strategy implementations to the findings in Commissions 7
 
 ## Strategy implementations
 
-`ExecutionStrategy` in [`src/domain/simulation.rs`](../../src/domain/simulation.rs) defines the mechanisms used by the simulation engine:
+`ExecutionStrategy` in [`src/domain/simulation/mod.rs`](../../src/domain/simulation/mod.rs) defines the mechanisms used by the simulation engine:
 
 | Strategy | Implemented behavior in the study engine | Best-supported use case | Observed boundary |
 |---|---|---|---|

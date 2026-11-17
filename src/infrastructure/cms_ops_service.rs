@@ -305,8 +305,32 @@ impl CmsOpsStore {
                         "return item quantity must be positive".to_string(),
                     ));
                 }
+                let matching_lines: Vec<_> = ord
+                    .items
+                    .iter()
+                    .filter(|li| {
+                        li.product_id == ri.product_id
+                            && (ri.variant_id.is_none() || li.variant_id == ri.variant_id)
+                    })
+                    .collect();
+                if matching_lines.is_empty() {
+                    return Err(FabricError::BadRequest(format!(
+                        "product '{}' (variant {:?}) not in order",
+                        ri.product_id, ri.variant_id
+                    )));
+                }
+                if ri.variant_id.is_none() && matching_lines.len() > 1 {
+                    return Err(FabricError::BadRequest(format!(
+                        "variant_id is required when returning multi-variant product '{}'",
+                        ri.product_id
+                    )));
+                }
+                let resolved_vid = ri
+                    .variant_id
+                    .clone()
+                    .or_else(|| matching_lines.first().and_then(|l| l.variant_id.clone()));
                 let entry = merged_reqs
-                    .entry((ri.product_id.clone(), ri.variant_id.clone()))
+                    .entry((ri.product_id.clone(), resolved_vid))
                     .or_insert(0);
                 *entry = entry.saturating_add(ri.quantity);
             }
@@ -669,6 +693,12 @@ impl CmsOpsStore {
         if code.is_empty() || req.value <= 0 {
             return Err(FabricError::BadRequest(
                 "valid alphanumeric promotion code and positive value required".to_string(),
+            ));
+        }
+        if req.usage_limit == Some(0) || req.max_discount_cents.is_some_and(|c| c <= 0) {
+            return Err(FabricError::BadRequest(
+                "promotion usage_limit and max_discount_cents must be positive when specified"
+                    .to_string(),
             ));
         }
         if matches!(req.kind, crate::domain::types::PromotionKind::PercentBps) && req.value > 10_000

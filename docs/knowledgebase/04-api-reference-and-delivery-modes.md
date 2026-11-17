@@ -41,7 +41,7 @@ The local model supports two complementary delivery modes built on a **single ex
 
 Registers and encrypts a customer-owned provider API key with capability evidence.
 
-**Request Body ([`ShardRegistrationRequest`](../../src/domain/run.rs#L131-L141))**:
+**Request Body ([`ShardRegistrationRequest`](../../src/domain/run/mod.rs))**:
 ```json
 {
   "shard_id": "shard_a1_openai",
@@ -51,7 +51,7 @@ Registers and encrypts a customer-owned provider API key with capability evidenc
   "model_evidence": [
     {
       "model_id": "gpt-4o",
-      "capabilities": ["reasoning", "low_latency", "tools_and_code", "streaming"],
+      "capabilities": ["reasoning", "low_latency", "tools_and_code", "streaming", "vision", "long_context"],
       "verified_at": "2026-11-07T02:00:00Z",
       "expires_at": null
     }
@@ -77,7 +77,7 @@ Returns `200 OK` with a JSON array of all `Shard` objects owned by the authentic
 
 Creates or updates a workload pool referencing one or more tenant-owned shards.
 
-**Request Body ([`PoolRegistrationRequest`](../../src/domain/run.rs#L148-L160))**:
+**Request Body ([`PoolRegistrationRequest`](../../src/domain/run/mod.rs))**:
 ```json
 {
   "pool_id": "pool_reasoning",
@@ -108,7 +108,7 @@ Validates, routes, reserves a shard lease, commits the transactional outbox, and
 - `Authorization: Bearer <tenant-token>`
 - `Idempotency-Key: <unique-key>` *(Optional, recommended for duplicate submission protection)*
 
-**Request Body ([`RunSubmissionRequest`](../../src/domain/run.rs#L171-L182))**:
+**Request Body ([`RunSubmissionRequest`](../../src/domain/run/mod.rs))**:
 ```json
 {
   "model": "gpt-4o",
@@ -125,7 +125,7 @@ Validates, routes, reserves a shard lease, commits the transactional outbox, and
 }
 ```
 
-**Response (`202 Accepted` — [`RunSubmissionResponse`](../../src/domain/run.rs#L185-L192))**:
+**Response (`202 Accepted` — [`RunSubmissionResponse`](../../src/domain/run/mod.rs))**:
 ```json
 {
   "run_id": "run_019a...",
@@ -141,13 +141,13 @@ Validates, routes, reserves a shard lease, commits the transactional outbox, and
 
 ### 3.6 List Tenant Execution Runs — `GET /v1/runs`
 
-Returns `200 OK` with a chronologically sorted JSON array of [`ExecutionRun`](../../src/domain/run.rs#L102-L119) records owned by the tenant.
+Returns `200 OK` with a chronologically sorted JSON array of [`ExecutionRun`](../../src/domain/run/mod.rs) records owned by the tenant.
 
 ---
 
 ### 3.7 Get Execution Run Status — `GET /v1/runs/:run_id`
 
-Returns `200 OK` with the current [`ExecutionRun`](../../src/domain/run.rs#L102-L119) state, including `status`, `pool_id`, `shard_id`, `lease_id`, `attempt_id`, `result_manifest_key`, `usage`, and timestamps.
+Returns `200 OK` with the current [`ExecutionRun`](../../src/domain/run/mod.rs) state, including `status`, `pool_id`, `shard_id`, `lease_id`, `attempt_id`, `result_manifest_key`, `usage`, and timestamps.
 
 ---
 
@@ -183,7 +183,7 @@ data: {"result_url":"/v1/runs/run_019a.../result"}
 
 Fetches `tenants/{tenant_id}/runs/{run_id}/result.json` from the in-memory `R2ObjectStore` model and transitions the run status from `SUCCEEDED` to `DELIVERED`.
 
-**Response (`200 OK` — [`NormalizedResult`](../../src/domain/run.rs#L203-L213))**:
+**Response (`200 OK` — [`NormalizedResult`](../../src/domain/run/mod.rs))**:
 ```json
 {
   "run_id": "run_019a...",
@@ -206,13 +206,13 @@ Fetches `tenants/{tenant_id}/runs/{run_id}/result.json` from the in-memory `R2Ob
 
 ### 3.10 Retrieve R2 Result Manifest — `GET /v1/runs/:run_id/manifest`
 
-Returns `200 OK` with the cryptographic [`ResultManifest`](../../src/domain/run.rs#L216-L229), including `input_checksum_sha256`, `result_checksum_sha256`, and ordered `event_segment_keys`.
+Returns `200 OK` with the cryptographic [`ResultManifest`](../../src/domain/run/mod.rs), including `input_checksum_sha256`, `result_checksum_sha256`, and ordered `event_segment_keys`.
 
 ---
 
 ### 3.11 Retrieve Tenant Usage Attribution — `GET /v1/usage`
 
-Returns `200 OK` with a JSON array of [`AttributionRecord`](../../src/domain/run.rs#L88-L98) entries (`attribution_id`, `tenant_id`, `run_id`, `pool_id`, `shard_id`, `provider`, `model`, `usage`, `recorded_at`).
+Returns `200 OK` with a JSON array of [`AttributionRecord`](../../src/domain/run/mod.rs) entries (`attribution_id`, `tenant_id`, `run_id`, `pool_id`, `shard_id`, `provider`, `model`, `usage`, `recorded_at`).
 
 ---
 
@@ -238,7 +238,7 @@ Returns `200 OK` with a JSON array of [`AttributionRecord`](../../src/domain/run
 
 - **App Lifecycle & Publishing**: `POST`/`GET /v1/cms/apps`, `GET`/`DELETE /v1/cms/apps/:app_id`, `POST /v1/cms/apps/:app_id/micro`, `POST`/`DELETE /v1/cms/apps/:app_id/publish`, and `GET /v1/cms/apps/:app_id/analytics` (`Cache-Control: no-store`).
 - **Site & Discovery Routes**: `GET /v1/cms/sites/:slug`, `/preview`, `/pages/:page_slug`, `/feed.json`, `/sitemap.xml`, `/robots.txt`, `/atom.xml`, `/rss.xml`, `/llms.txt`, and `/v1/cms/resolve/:host` (all SSR HTML surfaces emit `X-Content-Type-Options: nosniff` + `Referrer-Policy`, and proxy `x-forwarded-host`/`proto` headers require `GALXAI_TRUST_FORWARDED_HOST=1`).
-- **In-Person Sharing & Visitor Analytics**: `GET /v1/cms/sites/:slug/bio`, `GET /v1/cms/sites/:slug/go/:link_id` (`302 Found`, `no-store`), `GET /v1/cms/sites/:slug/qr.svg` (`Cache-Control: private, no-store`, `ETag` + `Vary`), `GET /v1/cms/sites/:slug/contact.vcf` (`vCard 3.0` with escaped URLs), and `GET /v1/cms/sites/:slug/admin` (`no-store`). See [**KB-07**](07-cms-link-in-bio-qr-nfc-and-analytics.md) for full details.
+- **In-Person Sharing & Visitor Analytics**: `GET /v1/cms/sites/:slug/bio`, `GET /v1/cms/sites/:slug/go/:link_id` (`302 Found`, `no-store`), `GET /v1/cms/sites/:slug/qr.svg` (`Cache-Control: private, no-store`, `ETag` + `Vary`), `GET /v1/cms/sites/:slug/contact.vcf` (`vCard 3.0` with escaped URLs), and `GET /v1/cms/sites/:slug/admin` (owner Bearer or staff portal token RBAC-gated with `401`/`403`, `no-store`). See [**KB-07**](07-cms-link-in-bio-qr-nfc-and-analytics.md) for full details.
 - **Live Messenger Chat (Visitor & Owner Inbox)**:
   - **Visitor**: `POST /v1/cms/sites/:slug/chat/messages` (`>= 16`-char `visitor_token`), `POST /v1/cms/sites/:slug/chat/typing`, `GET /v1/cms/sites/:slug/chat/presence`, `GET /v1/cms/sites/:slug/chat/threads/:thread_id`, `POST .../seen`, `POST .../csat`, and `GET /v1/cms/sites/:slug/chat/events` (`text/event-stream`).
   - **Owner (Tenant Bearer)**: `GET /v1/cms/apps/:app_id/chat/threads`, `POST /v1/cms/apps/:app_id/chat/presence`, `GET /v1/cms/apps/:app_id/chat/threads/:thread_id`, `POST .../reply` (supports `is_internal` private notes), `POST .../suggest` (site-grounded AI draft), `POST .../typing`, `POST .../seen`, `POST .../status`, `POST .../tags`, and `GET /v1/cms/apps/:app_id/chat/events` (`text/event-stream`). See [**KB-08**](08-cms-live-messenger-chat-and-owner-inbox.md) for full details.

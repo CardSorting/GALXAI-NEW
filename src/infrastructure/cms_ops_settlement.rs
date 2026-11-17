@@ -144,16 +144,26 @@ impl CmsOpsStore {
         Ok(released)
     }
 
-    /// Sweeps expired stock reservations across all cached/active sites (used by background cron).
+    /// Sweeps expired stock reservations across all cached/active and persisted sites.
     pub(crate) fn expire_all_reservations_impl(&self) -> Result<(usize, usize), FabricError> {
-        let slugs: Vec<String> = {
+        let mut slug_set: std::collections::BTreeSet<String> = {
             let guard = self.states.read();
             guard.keys().cloned().collect()
         };
+        for key in self.r2.list_keys_with_prefix("cms/ops/") {
+            if let Some(rest) = key
+                .strip_prefix("cms/ops/")
+                .and_then(|s| s.strip_suffix("/state.json"))
+            {
+                if !rest.is_empty() && !rest.contains('/') {
+                    slug_set.insert(rest.to_string());
+                }
+            }
+        }
         let mut sites_swept = 0usize;
         let mut total_released = 0usize;
         let now = Utc::now();
-        for slug in slugs {
+        for slug in slug_set {
             let site_lock = self.site_lock(&slug);
             let _guard = site_lock
                 .lock()
@@ -231,19 +241,21 @@ impl CmsOpsStore {
                 .iter()
                 .any(|r| r.order_id == order_id && r.active);
             if had_expired && !has_active && ord.status == OrderStatus::Pending {
+                let mut per_product_qty: std::collections::BTreeMap<String, i64> =
+                    std::collections::BTreeMap::new();
                 for line in &ord.items {
+                    *per_product_qty.entry(line.product_id.clone()).or_insert(0) += line.quantity;
+                }
+                for (pid, needed) in &per_product_qty {
                     let avail = state
                         .inventory
                         .iter()
-                        .find(|l| {
-                            l.product_id == line.product_id && l.warehouse_id == ord.warehouse_id
-                        })
+                        .find(|l| l.product_id == *pid && l.warehouse_id == ord.warehouse_id)
                         .map(InventoryLevel::available)
                         .unwrap_or(0);
-                    if avail < line.quantity {
+                    if avail < *needed {
                         return Err(FabricError::Conflict(format!(
-                            "reservation expired for '{}' and insufficient stock ({avail} < {}) remains to capture",
-                            line.sku, line.quantity
+                            "reservation expired for '{pid}' and insufficient stock ({avail} < {needed}) remains to capture",
                         )));
                     }
                 }
@@ -265,7 +277,17 @@ impl CmsOpsStore {
                         created_at: Utc::now(),
                     });
                 }
+                for pid in per_product_qty.keys() {
+                    Self::sync_search_projection_for_product(&mut state, pid);
+                }
             }
+        }
+        for res in state
+            .reservations
+            .iter_mut()
+            .filter(|r| r.order_id == order_id && r.active)
+        {
+            res.expires_at = None;
         }
         state.payments[p_idx].status = PaymentStatus::Captured;
         let updated = state.payments[p_idx].clone();
@@ -325,11 +347,85 @@ impl CmsOpsStore {
         let now = Utc::now();
         let succeeded = req.outcome.eq_ignore_ascii_case("succeeded")
             || req.outcome.eq_ignore_ascii_case("captured");
+        let expected_currency = state.orders[o_idx]
+            .items
+            .first()
+            .and_then(|li| {
+                state
+                    .products
+                    .iter()
+                    .find(|p| p.product_id == li.product_id)
+                    .map(|p| {
+                        p.published_snapshot
+                            .as_ref()
+                            .map(|s| s.currency.as_str())
+                            .unwrap_or(p.currency.as_str())
+                    })
+            })
+            .unwrap_or("USD")
+            .to_string();
+        let amount_mismatch = req
+            .amount_cents
+            .is_some_and(|amt| amt != state.orders[o_idx].total_cents);
+        let currency_mismatch = req
+            .currency
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .is_some_and(|c| !c.eq_ignore_ascii_case(&expected_currency));
+        if succeeded && (amount_mismatch || currency_mismatch) {
+            state.exceptions.insert(
+                0,
+                OperationalException {
+                    exception_id: format!("exc_{}", Uuid::new_v4().simple()),
+                    entity_type: "order".to_string(),
+                    entity_id: req.order_id.clone(),
+                    category: "webhook_amount_mismatch".to_string(),
+                    severity: "high".to_string(),
+                    detected_at: now,
+                    attempt_history: vec![clean_ev.clone()],
+                    owner_user_id: None,
+                    required_action:
+                        "Investigate webhook amount/currency discrepancy before settlement"
+                            .to_string(),
+                    dependencies: vec![req.order_id.clone()],
+                    status: ExceptionStatus::Open,
+                    evidence: vec![format!(
+                        "expected {} {}, got amount={:?} currency={:?}",
+                        state.orders[o_idx].total_cents,
+                        expected_currency,
+                        req.amount_cents,
+                        req.currency
+                    )],
+                    resolution_note: None,
+                    updated_at: now,
+                },
+            );
+            Self::push_audit(
+                &mut state,
+                None,
+                "payments.webhook",
+                "order",
+                Some(&req.order_id),
+                AuditOutcome::Denied,
+                Some("webhook amount or currency mismatch".to_string()),
+            );
+            let updated = state.orders[o_idx].clone();
+            self.save_state(slug, state)?;
+            return Ok(updated);
+        }
         let ord_status = state.orders[o_idx].status;
         let pay_status = state.orders[o_idx].payment_status;
         let terminal_conflict = (succeeded
             && matches!(ord_status, OrderStatus::Cancelled | OrderStatus::Refunded))
-            || (!succeeded && pay_status == PaymentStatus::Captured);
+            || (!succeeded
+                && (matches!(
+                    pay_status,
+                    PaymentStatus::Captured
+                        | PaymentStatus::PartiallyRefunded
+                        | PaymentStatus::Refunded
+                        | PaymentStatus::Voided
+                ) || !matches!(ord_status, OrderStatus::Pending)));
         if terminal_conflict {
             state.exceptions.insert(
                 0,
@@ -402,7 +498,34 @@ impl CmsOpsStore {
                             created_at: now,
                         });
                     }
+                    for pid in per_product_qty.keys() {
+                        Self::sync_search_projection_for_product(&mut state, pid);
+                    }
                 }
+            }
+            for res in state
+                .reservations
+                .iter_mut()
+                .filter(|r| r.order_id == req.order_id && r.active)
+            {
+                res.expires_at = None;
+            }
+            state.orders[o_idx].payment_status = PaymentStatus::Captured;
+            for pay in state
+                .payments
+                .iter_mut()
+                .filter(|p| p.order_id == req.order_id)
+            {
+                pay.status = PaymentStatus::Captured;
+            }
+            for chk in state
+                .checkouts
+                .iter_mut()
+                .filter(|c| c.order_id.as_deref() == Some(req.order_id.as_str()))
+            {
+                chk.payment_status = PaymentStatus::Captured;
+                chk.status = crate::domain::types::CheckoutStatus::Completed;
+                chk.updated_at = now;
             }
             if !can_re_reserve {
                 state.exceptions.insert(
@@ -429,16 +552,8 @@ impl CmsOpsStore {
                     },
                 );
             } else {
-                state.orders[o_idx].payment_status = PaymentStatus::Captured;
                 if state.orders[o_idx].status == OrderStatus::Pending {
                     state.orders[o_idx].status = OrderStatus::Confirmed;
-                }
-                for pay in state
-                    .payments
-                    .iter_mut()
-                    .filter(|p| p.order_id == req.order_id)
-                {
-                    pay.status = PaymentStatus::Captured;
                 }
                 for exc in state
                     .exceptions
@@ -455,10 +570,35 @@ impl CmsOpsStore {
             }
         } else {
             state.orders[o_idx].payment_status = PaymentStatus::Failed;
+            for pay in state
+                .payments
+                .iter_mut()
+                .filter(|p| p.order_id == req.order_id)
+            {
+                pay.status = PaymentStatus::Failed;
+            }
+            for chk in state
+                .checkouts
+                .iter_mut()
+                .filter(|c| c.order_id.as_deref() == Some(req.order_id.as_str()))
+            {
+                chk.payment_status = PaymentStatus::Failed;
+                chk.updated_at = now;
+            }
             if state.orders[o_idx].status == OrderStatus::Pending {
                 state.orders[o_idx].status = OrderStatus::Cancelled;
                 Self::release_order_reservations(&mut state, &req.order_id, "webhook", now);
                 Self::release_order_promo(&mut state, o_idx);
+            }
+            for exc in state
+                .exceptions
+                .iter_mut()
+                .filter(|e| e.entity_id == req.order_id && e.category == "payment_timeout")
+            {
+                exc.status = ExceptionStatus::Resolved;
+                exc.resolution_note =
+                    Some(format!("Payment failed via webhook ({})", req.provider_ref));
+                exc.updated_at = now;
             }
         }
         state.orders[o_idx].updated_at = now;
@@ -580,8 +720,7 @@ impl CmsOpsStore {
         };
         if exc.status == ExceptionStatus::Resolved {
             return Err(FabricError::Conflict(format!(
-                "exception '{}' is already resolved",
-                exception_id
+                "exception '{exception_id}' is already resolved",
             )));
         }
         exc.status = req.status;

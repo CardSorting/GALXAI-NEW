@@ -671,6 +671,7 @@ async fn visitor_csat_handler(
     Path((slug, thread_id)): Path<(String, String)>,
     Json(req): Json<CsatRatingRequest>,
 ) -> Response {
+    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
     let visitor_token = extract_visitor_token(&headers, req.visitor_token.as_deref());
     match fabric.cms_bridge.rate_chat_thread(
         &slug,
@@ -678,6 +679,7 @@ async fn visitor_csat_handler(
         visitor_token.as_deref(),
         req.rating,
         req.comment.as_deref(),
+        viewer_tenant.as_deref(),
     ) {
         Ok(thread) => {
             fabric.broadcast_cms_chat_signal(CmsChatSignal::Csat {
@@ -724,9 +726,14 @@ async fn owner_presence_handler(
 
 async fn visitor_presence_handler(
     State(fabric): State<HeavensFabric>,
+    headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    match fabric.cms_bridge.get_owner_chat_presence(&slug) {
+    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    match fabric
+        .cms_bridge
+        .get_owner_chat_presence(&slug, viewer_tenant.as_deref())
+    {
         Ok(online) => (
             StatusCode::OK,
             [(header::CACHE_CONTROL, "no-store")],

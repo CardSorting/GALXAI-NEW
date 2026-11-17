@@ -296,6 +296,7 @@ async fn get_site_preview_html_handler(
                         &visitor_fingerprint(&headers),
                         referrer_header(&headers),
                         None,
+                        viewer_tenant.as_deref(),
                     );
                     StatusCode::OK
                 }
@@ -339,6 +340,7 @@ async fn get_site_page_preview_html_handler(
                     &visitor_fingerprint(&headers),
                     referrer_header(&headers),
                     None,
+                    viewer_tenant.as_deref(),
                 );
                 StatusCode::OK
             } else {
@@ -381,6 +383,7 @@ async fn get_site_bio_html_handler(
                 &visitor_fingerprint(&headers),
                 referrer_header(&headers),
                 via_q.via.as_deref(),
+                viewer_tenant.as_deref(),
             );
             let base_href = format!("/v1/cms/sites/{slug}/preview");
             let accept_lang = headers
@@ -408,11 +411,13 @@ async fn track_bio_link_redirect_handler(
     Path((slug, link_id)): Path<(String, String)>,
     Query(via_q): Query<ViaQuery>,
 ) -> Response {
+    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
     match fabric.cms_bridge.record_bio_link_click(
         &slug,
         &link_id,
         &visitor_fingerprint(&headers),
         via_q.via.as_deref(),
+        viewer_tenant.as_deref(),
     ) {
         Ok(target_url) => (
             StatusCode::FOUND,
@@ -431,17 +436,52 @@ async fn get_site_admin_analytics_html_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_tenant(&headers, &fabric);
+    let portal_tok = headers
+        .get("x-portal-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let viewer_tid_ref = viewer_tenant.as_ref().ok().map(String::as_str);
+    if viewer_tid_ref.is_none() && portal_tok.is_none() {
+        return map_error(FabricError::Unauthorized);
+    }
     let app = match fabric
         .cms_bridge
-        .get_published_by_slug(&slug, viewer_tenant.as_deref())
+        .get_published_by_slug(&slug, viewer_tid_ref)
     {
         Ok(a) => a,
         Err(e) => return map_error(e),
     };
+    let is_owning_tenant = viewer_tid_ref.is_some_and(|tid| tid == app.tenant_id);
+    if !is_owning_tenant {
+        let Some(ref ptok) = portal_tok else {
+            return map_error(FabricError::Forbidden(
+                "admin analytics require owning tenant or authorized staff".to_string(),
+            ));
+        };
+        let me = match fabric.cms_ops.get_auth_me(&app.app_id, ptok) {
+            Ok(u) => u,
+            Err(e) => return map_error(e),
+        };
+        let staff_ok = crate::domain::cms::authorize_staff(
+            &me.user,
+            crate::domain::cms::CmsPermission::CatalogRead,
+        )
+        .or_else(|_| {
+            crate::domain::cms::authorize_staff(
+                &me.user,
+                crate::domain::cms::CmsPermission::AuditRead,
+            )
+        });
+        if let Err(e) = staff_ok {
+            return map_error(e);
+        }
+    }
     match fabric
         .cms_bridge
-        .get_site_analytics_by_slug(&slug, viewer_tenant.as_deref())
+        .get_site_analytics_by_slug(&slug, Some(app.tenant_id.as_str()))
     {
         Ok(analytics) => ssr_html_response(
             StatusCode::OK,
@@ -576,7 +616,8 @@ async fn get_site_bio_qr_svg_handler(
             StatusCode::NOT_MODIFIED,
             [
                 (header::ETAG, etag),
-                (header::CACHE_CONTROL, "public, max-age=60".to_string()),
+                (header::CACHE_CONTROL, "private, no-store".to_string()),
+                (header::VARY, "Host, X-Forwarded-Host".to_string()),
             ],
         )
             .into_response();
@@ -591,7 +632,7 @@ async fn get_site_bio_qr_svg_handler(
                 "image/svg+xml; charset=utf-8".to_string(),
             ),
             (header::CACHE_CONTROL, "private, no-store".to_string()),
-            (header::VARY, "Host".to_string()),
+            (header::VARY, "Host, X-Forwarded-Host".to_string()),
             (header::ETAG, etag),
         ],
         svg,

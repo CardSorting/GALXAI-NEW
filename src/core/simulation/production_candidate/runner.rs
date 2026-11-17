@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::core::simulation::engine::SimulationEngine;
 use crate::core::simulation::production_candidate::economics::candidate_cost;
 use crate::core::simulation::production_candidate::provider::{
-    simulate_provider_execution, ProviderRequest,
+    simulate_provider_execution, CandidateProviderRequest,
 };
 use crate::core::simulation::production_study::materialize_population;
 use crate::core::simulation::workload::WorkloadGenerator;
@@ -481,6 +481,7 @@ fn scenario_specs() -> Vec<ScenarioSpec> {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_candidate(
     scenario: &str,
     strategy: ExecutionStrategy,
@@ -519,7 +520,7 @@ fn run_candidate(
         .filter(|event| event.operation == CausalOperation::ProviderAttempt)
         .filter_map(|event| {
             let request = request_map.get(event.request_id.as_str())?;
-            Some(ProviderRequest {
+            Some(CandidateProviderRequest {
                 request_id: event.request_id.clone(),
                 tenant_pseudonym: pseudonym(&event.tenant_id),
                 arrival_ms: event.tick.saturating_mul(10),
@@ -674,18 +675,17 @@ fn sanitize_replay_records(records: Vec<NormalizedReplayRecord>) -> Vec<Normaliz
             record.identity_digest =
                 format!("id_{:016x}", stable_fingerprint(&record.identity_digest));
             let freshness = record.freshness_class.to_ascii_lowercase();
-            record.freshness_class = if freshness == "immutable" || freshness == "versioned" {
-                freshness
-            } else if freshness.starts_with("bounded_")
+            let bounded = freshness.starts_with("bounded_")
                 && freshness.len() <= 32
                 && freshness
                     .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-            {
-                freshness
-            } else {
-                "unknown".into()
-            };
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+            record.freshness_class =
+                if freshness == "immutable" || freshness == "versioned" || bounded {
+                    freshness
+                } else {
+                    "unknown".into()
+                };
             record.workload_label = "normalized_replay".into();
             record
         })

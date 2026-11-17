@@ -176,6 +176,13 @@ export class BufferedDb {
     this.#ensureStarted();
     const startedAt = performance.now();
     for (const op of ops) {
+      if (
+        op.values &&
+        (op.type === "insert" ||
+          (op.type === "upsert" && normalizeWhere(op.where).length === 0))
+      ) {
+        this.#store.validateRow?.(String(op.table), op.values);
+      }
       if (agentId) op.agentId = agentId;
       this.#detectMetadata(op);
     }
@@ -298,13 +305,29 @@ export class BufferedDb {
       return;
     }
     if (op.type === "update" && values) {
-      for (const row of store.rows(table)) if (matches(row, conditions)) store.putRow(table, applyValues(row, values));
+      for (const row of store.rows(table)) {
+        if (!matches(row, conditions)) continue;
+        const nextRow = applyValues(row, values);
+        const oldKey = store.validateRow ? store.validateRow(table, row) : row.id;
+        const nextKey = store.validateRow ? store.validateRow(table, nextRow) : nextRow.id;
+        if (oldKey !== nextKey) store.deleteRow(table, row);
+        store.putRow(table, nextRow);
+      }
       return;
     }
     if (op.type === "upsert" && values) {
       const rows = store.rows(table);
       const index = findUpsertIndex(rows, op, values, conditions);
-      store.putRow(table, applyValues(index >= 0 ? rows[index] : {}, values));
+      if (index >= 0) {
+        const oldRow = rows[index];
+        const nextRow = applyValues(oldRow, values);
+        const oldKey = store.validateRow ? store.validateRow(table, oldRow) : oldRow.id;
+        const nextKey = store.validateRow ? store.validateRow(table, nextRow) : nextRow.id;
+        if (oldKey !== nextKey) store.deleteRow(table, oldRow);
+        store.putRow(table, nextRow);
+      } else {
+        store.putRow(table, applyValues({}, values));
+      }
     }
   }
 

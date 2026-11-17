@@ -18,7 +18,7 @@ provider, database, or object-storage calls.
 | Area | Implementation |
 | --- | --- |
 | Composition contracts and decision records | `src/domain/composition/` |
-| Mechanism configuration and pair/triple attribution | `src/domain/simulation.rs`, `src/core/simulation/mechanism_attribution.rs` |
+| Mechanism configuration and pair/triple attribution | `src/domain/simulation/mod.rs`, `src/core/simulation/mechanism_attribution.rs` |
 | A–J composition matrix, transitions, and tenant studies | `src/core/simulation/composition_study.rs` |
 | Window evidence, scoring, overhead, and transition metrics | `src/core/simulation/composition_policy.rs` |
 | BroccoliDB replay and CAS retrieval/GC traces | `src/core/simulation/correctness.rs`, `src/core/simulation/cas_sim.rs` |

@@ -417,6 +417,13 @@ async function main() {
     if (!fs.existsSync(devVars) && fs.existsSync(devVarsExample)) {
       fs.copyFileSync(devVarsExample, devVars);
     }
+    let devVarsSecret = null;
+    try {
+      const m = fs.readFileSync(devVars, "utf8").match(/^GALXAI_INTERNAL_SECRET=(.+)$/m);
+      if (m) devVarsSecret = m[1].trim();
+    } catch {
+      // ignore missing .dev.vars
+    }
     const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), "galxai-wrangler-test-"));
     const mig = spawnSync(
       "sh",
@@ -447,6 +454,7 @@ async function main() {
             GALXAI_TRUST_FORWARDED_HOST: "1",
             GALXAI_INTERNAL_SECRET:
               process.env.GALXAI_INTERNAL_SECRET ||
+              devVarsSecret ||
               "galxai-local-dev-internal-secret-0000000000000000000000000000",
           },
           stdio: ["ignore", "pipe", "pipe"],

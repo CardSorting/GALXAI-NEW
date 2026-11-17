@@ -9,6 +9,12 @@ import {
 import { toPublishedState } from "./cms-publish.ts";
 import type { BuilderApp, CmsAppRecord } from "@/types/galxai";
 
+function parseTimestampMs(raw: string | undefined): number {
+  if (!raw) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 /**
  * Merges remote CMS records into `prev`, adding missing backend apps and
  * reconciling newer non-streaming updates (`rec.updated_at > existing.updated_at`)
@@ -27,7 +33,12 @@ export function mergeRemoteCmsApps(
     if (existing.status === "Streaming" || existing.status === "Queued") {
       return existing;
     }
-    const isNewer = rec.updated_at > existing.updated_at;
+    const remoteTs = parseTimestampMs(rec.updated_at);
+    const localTs = parseTimestampMs(existing.updated_at);
+    const isNewer =
+      remoteTs > 0 && localTs > 0
+        ? remoteTs > localTs
+        : rec.updated_at > existing.updated_at;
     const pubDiffers =
       (rec.published?.is_published ?? false) !==
         (existing.published?.isPublished ?? false) ||
@@ -42,6 +53,7 @@ export function mergeRemoteCmsApps(
       name: hydrated.name,
       description: hydrated.description,
       files: hydrated.files,
+      versions: existing.versions.length > 0 ? existing.versions : hydrated.versions,
       published: toPublishedState(rec),
       updated_at: rec.updated_at,
     };
@@ -220,4 +232,63 @@ export function renameAppInList(
     onSyncedFiles?.(files);
     return { ...a, name, files, updated_at: now };
   });
+}
+
+/** Switches an app's active version and restores deep-cloned files from that snapshot. */
+export function selectVersionInAppList(
+  prev: BuilderApp[],
+  appId: string,
+  version: number,
+): BuilderApp[] {
+  return prev.map((a) => {
+    if (a.id !== appId) return a;
+    const found = a.versions.find((v) => v.version === version);
+    if (!found) return a;
+    return {
+      ...a,
+      activeVersion: version,
+      files: found.files.map((f) => ({ ...f })),
+      updated_at: new Date().toISOString(),
+    };
+  });
+}
+
+export function setAppRoutingInList(
+  prev: BuilderApp[],
+  appId: string,
+  model: string,
+  poolId: string | null,
+): BuilderApp[] {
+  const now = new Date().toISOString();
+  return prev.map((a) =>
+    a.id === appId ? { ...a, model, pool_id: poolId, updated_at: now } : a,
+  );
+}
+
+export function toggleVersionBookmarkInList(
+  prev: BuilderApp[],
+  appId: string,
+  version: number,
+): BuilderApp[] {
+  return prev.map((a) =>
+    a.id === appId
+      ? {
+          ...a,
+          versions: a.versions.map((v) =>
+            v.version === version ? { ...v, bookmarked: !v.bookmarked } : v,
+          ),
+        }
+      : a,
+  );
+}
+
+export function setAppKnowledgeInList(
+  prev: BuilderApp[],
+  appId: string,
+  knowledge: string,
+): BuilderApp[] {
+  const now = new Date().toISOString();
+  return prev.map((a) =>
+    a.id === appId ? { ...a, knowledge, updated_at: now } : a,
+  );
 }

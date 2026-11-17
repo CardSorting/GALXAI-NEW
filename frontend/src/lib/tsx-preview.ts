@@ -2,6 +2,7 @@
 import type { AppFile } from "@/types/galxai";
 import { extractMicroThemeFromFiles } from "./micro-cms-sync.ts";
 import { PREVIEW_OFFLINE_CSS } from "./preview-css.ts";
+import { stripTypeScriptSyntax } from "./tsx-strip.ts";
 
 function escapeHtmlAttr(input: string): string {
   return input
@@ -11,71 +12,13 @@ function escapeHtmlAttr(input: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function stripTopLevelTypeDeclarations(source: string): string {
-  const lines = source.split("\n");
-  const out: string[] = [];
-  let skipping: "interface" | "type" | null = null;
-  let braceDepth = 0;
-
-  for (const line of lines) {
-    if (!skipping) {
-      if (/^\s*(?:export\s+)?interface\s+\w+/.test(line)) {
-        skipping = "interface";
-        braceDepth = (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0);
-        if (braceDepth <= 0 && line.includes("}")) skipping = null;
-        continue;
-      }
-      if (/^\s*(?:export\s+)?type\s+\w+(?:<[^>]*>)?\s*=/.test(line)) {
-        skipping = "type";
-        braceDepth = (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0);
-        if (braceDepth <= 0 && line.trimEnd().endsWith(";")) skipping = null;
-        continue;
-      }
-      out.push(line);
-      continue;
-    }
-
-    braceDepth += (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0);
-    if (skipping === "interface" && braceDepth <= 0) {
-      skipping = null;
-    } else if (skipping === "type" && braceDepth <= 0 && line.trimEnd().endsWith(";")) {
-      skipping = null;
-    }
-  }
-  return out.join("\n");
-}
-
 /**
  * Lightweight, zero-dependency TSX -> JS transpiler for the sandboxed preview iframe.
  * Strips TypeScript-only syntax (`import`, `export`, `interface`, `type`, type annotations)
  * and transforms JSX tags into `__h(tag, props, ...children)` calls.
  */
 export function transpileTsxToJs(source: string): string {
-  let code = stripTopLevelTypeDeclarations(source)
-    // Remove import statements
-    .replace(/^\s*import\s+(?:type\s+)?[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, "")
-    .replace(/^\s*import\s+["'][^"']+["'];?\s*$/gm, "")
-    // Strip `export default` / `export `
-    .replace(/\bexport\s+default\s+/g, "")
-    .replace(/\bexport\s+(?=(?:const|let|var|function|async\s+function)\b)/g, "")
-    // Strip generic type arguments on hooks
-    .replace(/\b(useState|useEffect|useMemo|useRef)<[^>]+>\(/g, "$1(")
-    // Strip variable type annotations: `const foo: Type =`
-    .replace(/\b(const|let|var)\s+(\w+)\s*:\s*[^=;\n]+=/g, "$1 $2 =")
-    // Strip function return type annotations before `{`
-    .replace(/\)\s*:\s*[A-Za-z0-9_$.<>\[\]|&\s]+\s*\{/g, ") {")
-    // Strip parameter type annotations inside `(...)`
-    .replace(/\(([^()]*)\)\s*(?=\{|=>)/g, (full, params: string) => {
-      if (!params.includes(":")) return full;
-      const cleaned = params
-        .split(",")
-        .map((p) => p.replace(/:\s*[^=]+(?==|$)/, "").trim())
-        .join(", ");
-      return full.replace(`(${params})`, `(${cleaned})`);
-    });
-
-  code = transformJsxInCode(code);
-  return code;
+  return transformJsxInCode(stripTypeScriptSyntax(source));
 }
 
 function transformJsxInCode(input: string): string {
@@ -95,7 +38,7 @@ function transformJsxInCode(input: string): string {
         continue;
       }
       if (quote === "`" && ch === "$" && input[i + 1] === "{") {
-        i++;
+        i += 2;
         out += "{";
         out += readBalancedBraces();
         continue;
@@ -420,6 +363,7 @@ export function buildPreviewHtml(
 
   const siteSlugAttr = publishedSlug ? ` data-galxai-site-slug="${escapeHtmlAttr(publishedSlug)}"` : "";
 
+  const safeCss = css.replace(/<\/style/gi, "<\\/style");
   return `<!doctype html>
 <html lang="${escapeHtmlAttr(resolvedLocale)}" dir="${resolvedDir}" data-galxai-preview-locale="${escapeHtmlAttr(resolvedLocale)}"${siteSlugAttr}>
 <head>
@@ -435,7 +379,7 @@ export function buildPreviewHtml(
     ${PREVIEW_OFFLINE_CSS}
   </style>
   <style>
-    ${css}
+    ${safeCss}
   </style>
 </head>
 <body class="min-h-screen bg-slate-50 text-slate-900 antialiased">

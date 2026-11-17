@@ -4,13 +4,13 @@
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
-use crate::crypto::sha256_hex;
 use crate::domain::interfaces::ID1Ledger;
 use crate::domain::types::{
     Capability, EncryptedCredential, ExecutionRun, FabricError, ModelEvidence, ProviderKind,
     RunStatus, SelectionPolicy, Shard, ShardAvailability, UsageRecord, WorkloadPool,
 };
 use crate::ledger::{D1Ledger, LedgerWalEntry};
+use crate::plumbing::crypto::sha256_hex;
 
 impl ID1Ledger for D1Ledger {
     fn register_tenant_token(&self, tenant_id: &str, token: &str) {
@@ -66,7 +66,10 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
     use serde_json::json;
     match entry {
         LedgerWalEntry::RegisterTenantToken { tenant_id, token } => {
-            let hash = sha256_hex(token.as_bytes());
+            let hash = token
+                .strip_prefix("sha256:")
+                .map(ToString::to_string)
+                .unwrap_or_else(|| sha256_hex(token.as_bytes()));
             vec![(
                 "INSERT OR REPLACE INTO tenant_tokens (token_hash, tenant_id) VALUES (?1, ?2)"
                     .to_string(),
@@ -120,22 +123,37 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
                 ],
             )]
         }
-        LedgerWalEntry::CreateRun { run } => vec![(
-            "INSERT OR IGNORE INTO execution_runs (run_id, tenant_id, idempotency_key, model, provider, pool_id, shard_id, lease_id, attempt_id, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)".to_string(),
+        LedgerWalEntry::CreateRun { run } => {
+            let req_caps = serde_json::to_string(&run.required_capabilities)
+                .unwrap_or_else(|_| "[]".to_string());
             vec![
-                json!(run.run_id),
-                json!(run.tenant_id),
-                json!(run.idempotency_key),
-                json!(run.model),
-                json!(run.provider),
-                json!(run.pool_id),
-                json!(run.shard_id),
-                json!(run.lease_id),
-                json!(run.attempt_id),
-                json!(run.status),
-                json!(run.created_at.to_rfc3339()),
-            ],
-        )],
+                (
+                    "INSERT OR IGNORE INTO execution_runs (run_id, tenant_id, idempotency_key, model, provider, pool_id, shard_id, lease_id, attempt_id, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)".to_string(),
+                    vec![
+                        json!(run.run_id),
+                        json!(run.tenant_id),
+                        json!(run.idempotency_key),
+                        json!(run.model),
+                        json!(run.provider),
+                        json!(run.pool_id),
+                        json!(run.shard_id),
+                        json!(run.lease_id),
+                        json!(run.attempt_id),
+                        json!(run.status),
+                        json!(run.created_at.to_rfc3339()),
+                    ],
+                ),
+                (
+                    "UPDATE execution_runs SET requested_provider = ?2, required_capabilities_json = ?3, requested_pool_id = ?4 WHERE run_id = ?1".to_string(),
+                    vec![
+                        json!(run.run_id),
+                        json!(run.requested_provider),
+                        json!(req_caps),
+                        json!(run.requested_pool_id),
+                    ],
+                ),
+            ]
+        }
         LedgerWalEntry::TransitionRunStatus {
             run_id,
             status,
@@ -238,19 +256,25 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
                 vec![json!(run_id)],
             ),
         ],
-        LedgerWalEntry::SetTenantTier { assignment } => vec![(
-            "INSERT OR REPLACE INTO account_tier_assignments (tenant_id, account_id, tier_id, custom_max_shards, custom_daily_run_limit, custom_daily_token_limit) VALUES (?1, ?2, ?3, ?4, ?5, ?6)".to_string(),
-            vec![
-                json!(assignment.tenant_id),
-                json!(assignment.account_id),
-                json!(assignment.tier.as_str()),
-                json!(assignment.custom_max_shards),
-                json!(assignment.custom_daily_run_limit),
-                json!(assignment.custom_daily_token_limit),
-            ],
-        )],
+        LedgerWalEntry::SetTenantTier { assignment } => vec![
+            (
+                "INSERT INTO account_tier_assignments (tenant_id, account_id, tier_id, custom_max_shards, custom_daily_run_limit, custom_daily_token_limit) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(tenant_id) DO UPDATE SET account_id = COALESCE(excluded.account_id, account_tier_assignments.account_id), tier_id = excluded.tier_id, custom_max_shards = excluded.custom_max_shards, custom_daily_run_limit = excluded.custom_daily_run_limit, custom_daily_token_limit = excluded.custom_daily_token_limit, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')".to_string(),
+                vec![
+                    json!(assignment.tenant_id),
+                    json!(assignment.account_id),
+                    json!(assignment.tier.as_str()),
+                    json!(assignment.custom_max_shards),
+                    json!(assignment.custom_daily_run_limit),
+                    json!(assignment.custom_daily_token_limit),
+                ],
+            ),
+            (
+                "UPDATE tenants SET plan_tier = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE tenant_id = ?1".to_string(),
+                vec![json!(assignment.tenant_id), json!(assignment.tier.as_str())],
+            ),
+        ],
         LedgerWalEntry::SetShardQuota { quota } => vec![(
-            "INSERT INTO shard_quotas (tenant_id, shard_id, window_date, daily_run_limit, daily_token_limit, runs_used, tokens_used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(tenant_id, shard_id) DO UPDATE SET daily_run_limit = excluded.daily_run_limit, daily_token_limit = excluded.daily_token_limit, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')".to_string(),
+            "INSERT INTO shard_quotas (tenant_id, shard_id, window_date, daily_run_limit, daily_token_limit, runs_used, tokens_used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(tenant_id, shard_id) DO UPDATE SET window_date = excluded.window_date, daily_run_limit = excluded.daily_run_limit, daily_token_limit = excluded.daily_token_limit, runs_used = excluded.runs_used, tokens_used = excluded.tokens_used, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')".to_string(),
             vec![
                 json!(quota.tenant_id),
                 json!(quota.shard_id),
@@ -421,6 +445,16 @@ pub(super) fn parse_run_row(row: &serde_json::Value) -> Option<ExecutionRun> {
         .get("provider")
         .filter(|v| !v.is_null())
         .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let requested_provider: Option<ProviderKind> = match row.get("requested_provider") {
+        Some(v) if v.is_null() => None,
+        Some(v) => serde_json::from_value(v.clone()).ok(),
+        None => provider,
+    };
+    let required_capabilities: Vec<Capability> = row
+        .get("required_capabilities_json")
+        .and_then(|v| v.as_str())
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
     let created_at = row
         .get("created_at")
         .and_then(|v| v.as_str())
@@ -447,6 +481,10 @@ pub(super) fn parse_run_row(row: &serde_json::Value) -> Option<ExecutionRun> {
             .get("pool_id")
             .and_then(|v| v.as_str())
             .map(ToString::to_string),
+        requested_pool_id: row
+            .get("requested_pool_id")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string),
         shard_id: row
             .get("shard_id")
             .and_then(|v| v.as_str())
@@ -456,9 +494,9 @@ pub(super) fn parse_run_row(row: &serde_json::Value) -> Option<ExecutionRun> {
             .and_then(|v| v.as_str())
             .map(ToString::to_string),
         provider,
-        requested_provider: provider,
+        requested_provider,
         model,
-        required_capabilities: Vec::new(),
+        required_capabilities,
         status,
         attempt_id: row
             .get("attempt_id")

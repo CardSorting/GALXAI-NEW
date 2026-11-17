@@ -22,13 +22,13 @@ Forensic reconnaissance confirms that GALX does **not** depend on an external Br
 | Legacy Subsystem | Native Rust Subsystem | Architectural Zone | Status & Implementation Reality |
 | :--- | :--- | :--- | :--- |
 | **BroccoliDatabaseKernel** | [`D1Ledger`](../src/ledger.rs) / `LedgerState` | `[LAYER: INFRASTRUCTURE]` | **Active.** In-memory relational ledger with typed indexes (`idempotency_index`, `runs`, `shards`, `pools`). |
-| **BroccoliDbTable** | Typed State Maps & Domain Aggregates | `[LAYER: DOMAIN]` / `[LAYER: INFRASTRUCTURE]` | **Active.** Strongly typed DDD structures ([`ExecutionRun`](../src/domain/run.rs), [`Shard`](../src/domain/shard.rs), [`WorkloadPool`](../src/domain/pool.rs)). |
+| **BroccoliDbTable** | Typed State Maps & Domain Aggregates | `[LAYER: DOMAIN]` / `[LAYER: INFRASTRUCTURE]` | **Active.** Strongly typed DDD structures ([`ExecutionRun`](../src/domain/run/mod.rs), [`Shard`](../src/domain/shard.rs), [`WorkloadPool`](../src/domain/pool.rs)). |
 | **BroccoliCASStorageService** | [`R2ObjectStore`](../src/storage.rs) | `[LAYER: INFRASTRUCTURE]` | **Active.** Path-addressed object store (`tenants/{t}/runs/{r}/...`) with SHA-256 result manifest checksums. |
-| **BroccoliWriteAheadLog** | Transactional Outbox ([`OutboxDispatchEntry`](../src/domain/run.rs)) | `[LAYER: DOMAIN]` / `[LAYER: INFRASTRUCTURE]` | **Active.** Guarantees at-least-once dispatch without two-phase commit risks; crash recovery via `flush_pending_outbox`. |
+| **BroccoliWriteAheadLog** | Transactional Outbox ([`OutboxDispatchEntry`](../src/domain/run/mod.rs)) | `[LAYER: DOMAIN]` / `[LAYER: INFRASTRUCTURE]` | **Active.** Guarantees at-least-once dispatch without two-phase commit risks; crash recovery via `flush_pending_outbox`. |
 | **BroccoliQueue** | [`DispatchQueue`](../src/execution.rs) + `PoolCoordinatorDO` | `[LAYER: CORE]` | **Active.** In-memory FIFO queue for run references (`tenant_id`, `run_id`) paired with actor-style concurrency leases. |
 | **JoyRideCache** | [`JoyRideEngine`](../src/core/joyride/engine.rs) | `[LAYER: CORE]` | **Newly Activated.** 5-tier bounded cache substrate with 11-point fingerprinting, LRU priority eviction, secret filtering, and explainability. |
 | **TokenCompressionService** | [`TokenCompressionService`](../src/core/joyride/compression.rs) | `[LAYER: CORE]` | **Newly Implemented.** Intelligent message normalization, whitespace compression, and token budget estimation. |
-| **Economic Attribution** | [`InfrastructureEfficiencyMetrics`](../src/domain/run.rs) | `[LAYER: DOMAIN]` / `[LAYER: CORE]` | **Newly Implemented.** Real-time tracking of avoided operations, saved bytes, saved tokens, and dollar cost savings. |
+| **Economic Attribution** | [`InfrastructureEfficiencyMetrics`](../src/domain/run/mod.rs) | `[LAYER: DOMAIN]` / `[LAYER: CORE]` | **Newly Implemented.** Real-time tracking of avoided operations, saved bytes, saved tokens, and dollar cost savings. |
 
 ### 1.2 Capability Classification
 

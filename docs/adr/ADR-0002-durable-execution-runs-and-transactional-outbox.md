@@ -4,7 +4,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-11-07
-- **Implementation**: [`src/domain/run.rs`](../../src/domain/run.rs), [`src/ledger.rs`](../../src/ledger.rs), [`src/execution.rs`](../../src/execution.rs)
+- **Implementation**: [`src/domain/run/mod.rs`](../../src/domain/run/mod.rs), [`src/ledger.rs`](../../src/ledger.rs), [`src/execution.rs`](../../src/execution.rs)
 
 ---
 
@@ -26,10 +26,10 @@ For a future inference gateway, coupling execution to the caller's HTTP connecti
 ## Decision
 
 1. **First-Class `ExecutionRun` Aggregate**:
-   - Every local `POST /v1/runs` request creates an [`ExecutionRun`](../../src/domain/run.rs#L102-L119) in the volatile ledger model, governed by the 14-state [`RunStatus`](../../src/domain/run.rs#L14-L29) state machine.
+   - Every local `POST /v1/runs` request creates an [`ExecutionRun`](../../src/domain/run/mod.rs) in the volatile ledger model, governed by the 14-state [`RunStatus`](../../src/domain/run/mod.rs) state machine.
    - Duplicate submissions with the same `(tenant_id, idempotency_key)` return the existing `ExecutionRun` via [`D1Ledger::create_or_get_idempotent_run`](../../src/ledger.rs#L140-L188) without re-allocating a lease or re-enqueuing.
 2. **Transactional Outbox (`OutboxDispatchEntry`)**:
-   - [`D1Ledger::commit_reservation_and_outbox`](../../src/ledger.rs#L226-L270) commits the `RunStatus::Reserved` state, shard lease metadata, and an [`OutboxDispatchEntry`](../../src/domain/run.rs#L122-L128) in a single atomic state mutation.
+   - [`D1Ledger::commit_reservation_and_outbox`](../../src/ledger.rs#L226-L270) commits the `RunStatus::Reserved` state, shard lease metadata, and an [`OutboxDispatchEntry`](../../src/domain/run/mod.rs) in a single atomic state mutation.
    - [`D1Ledger::mark_outbox_dispatched`](../../src/ledger.rs#L272-L305) claims the outbox entry (`dispatched = true`) and transitions the run to `RunStatus::Dispatched` before placing [`QueueMessage { tenant_id, run_id }`](../../src/execution.rs#L16-L19) onto `DispatchQueue`.
    - [`HeavensFabric::flush_pending_outbox`](../../src/execution.rs#L254-L271) recovers any uncommitted outbox entries on restart.
 3. **Atomic Execution Claim (`claim_execution`)**:

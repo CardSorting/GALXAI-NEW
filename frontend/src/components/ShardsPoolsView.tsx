@@ -8,6 +8,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils";
 import type {
+  AppSettings,
   Capability,
   PoolRegistrationRequest,
   ProviderKind,
@@ -19,6 +20,7 @@ import type {
 interface ShardsPoolsViewProps {
   shards: ShardRecord[];
   pools: WorkloadPool[];
+  connectionMode?: AppSettings["connectionMode"];
   onRegisterShard: (req: ShardRegistrationRequest) => Promise<void>;
   onRegisterPool: (req: PoolRegistrationRequest) => Promise<void>;
 }
@@ -29,11 +31,13 @@ const ALL_CAPS: Capability[] = [
   "LowLatency",
   "ToolsAndCode",
   "Streaming",
+  "LongContext",
 ];
 
 export function ShardsPoolsView({
   shards,
   pools,
+  connectionMode = "auto",
   onRegisterShard,
   onRegisterPool,
 }: ShardsPoolsViewProps) {
@@ -437,11 +441,18 @@ export function ShardsPoolsView({
             <label className="space-y-1 text-xs">
               <span className="text-muted-foreground">Provider</span>
               <select
-                value={provider}
+                value={
+                  connectionMode === "live" && provider === "Local"
+                    ? "OpenAI"
+                    : provider
+                }
                 onChange={(e) => setProvider(e.target.value as ProviderKind)}
                 className="w-full rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
               >
-                {PROVIDERS.map((p) => (
+                {(connectionMode === "live"
+                  ? (["OpenAI", "Anthropic", "Gemini", "Mock"] as ProviderKind[])
+                  : PROVIDERS
+                ).map((p) => (
                   <option key={p} value={p}>
                     {p}
                   </option>

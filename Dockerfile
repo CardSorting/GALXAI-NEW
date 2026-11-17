@@ -25,6 +25,7 @@ COPY --from=builder /app/target/release/galxai /usr/local/bin/galxai
 
 ENV GALXAI_BIND=0.0.0.0:8080
 ENV GALXAI_DATA_DIR=/var/lib/galxai/data
+ENV GALXAI_RUNTIME=heav3ns
 
 RUN mkdir -p /var/lib/galxai/data && chown -R galxai:galxai /var/lib/galxai
 USER galxai

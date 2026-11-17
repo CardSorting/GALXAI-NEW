@@ -6,10 +6,10 @@ use uuid::Uuid;
 
 use crate::domain::types::{
     authorize_role_change, authorize_staff, normalize_email, permissions_for_role,
-    validate_display_name, AccountKind, AuditOutcome, AuthSessionView, ChangePasswordRequest,
-    CmsCustomer, CmsPermission, CmsRole, FabricError, LoginPortalRequest, OpsSiteState,
-    PortalSession, PortalUser, RegisterPortalUserRequest, RevokeUserSessionsResponse,
-    UpdateUserRoleRequest, UserStatus,
+    sync_customer_profile_on_role_change, validate_display_name, AccountKind, AuditOutcome,
+    AuthSessionView, ChangePasswordRequest, CmsCustomer, CmsPermission, CmsRole, FabricError,
+    LoginPortalRequest, OpsSiteState, PortalSession, PortalUser, RegisterPortalUserRequest,
+    RevokeUserSessionsResponse, UpdateUserRoleRequest, UserStatus,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 use crate::plumbing::crypto::{
@@ -640,6 +640,14 @@ impl CmsOpsStore {
         if let Some(team) = req.team {
             state.users[idx].team = Some(team.trim().to_string()).filter(|s| !s.is_empty());
         }
+        let mut updated_user = state.users[idx].clone();
+        sync_customer_profile_on_role_change(
+            &mut state.customers,
+            &mut updated_user,
+            new_role,
+            Utc::now(),
+        );
+        state.users[idx] = updated_user;
         state.sessions.retain(|s| s.user_id != target_user_id);
         let updated = state.users[idx].clone();
         Self::push_audit(

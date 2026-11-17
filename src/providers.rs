@@ -21,13 +21,25 @@ use crate::domain::types::{ChatMessage, FabricError, ProviderKind, UsageRecord};
 use crate::infrastructure::CloudflareAiGateway;
 use crate::plumbing::sync::SharedState;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProviderRequest {
     pub provider: ProviderKind,
     pub model: String,
     pub api_key: String,
     pub input: Vec<ChatMessage>,
     pub stream: bool,
+}
+
+impl std::fmt::Debug for ProviderRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderRequest")
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .field("api_key", &"[REDACTED]")
+            .field("input_len", &self.input.len())
+            .field("stream", &self.stream)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -398,14 +410,15 @@ impl ProviderAdapterRegistry {
 
         if let Some(ref cb) = on_delta {
             if req.stream && canonicalize_provider_id(provider_id) != "openai-codex" {
-                let effective_dialect = http_provider.wire_dialect();
+                let (effective_dialect, wire_model) =
+                    http_provider.resolve_wire_for_model(&req.model);
                 let streamed = crate::infrastructure::sse_stream::execute_streaming_sse(
                     req.provider,
                     provider_id,
                     &endpoint,
                     effective_dialect,
                     &req.api_key,
-                    &req.model,
+                    &wire_model,
                     &req.input,
                     max_tokens,
                     temperature,
@@ -559,23 +572,48 @@ impl ProviderAdapterRegistry {
             ..AgentConfig::default()
         };
 
-        let mut prompt_parts = Vec::new();
+        let mut system_parts = Vec::new();
+        let mut dialog_parts: Vec<(&str, &str)> = Vec::new();
         for m in &req.input {
             let role_lc = m.role.trim().to_ascii_lowercase();
             if role_lc == "system" || role_lc == "developer" {
-                agent_cfg.system_prompt = m.content.clone();
+                if !m.content.trim().is_empty() {
+                    system_parts.push(m.content.as_str());
+                }
             } else {
-                prompt_parts.push(m.content.clone());
+                let label = match role_lc.as_str() {
+                    "assistant" | "model" => "Assistant",
+                    "tool" => "Tool",
+                    _ => "User",
+                };
+                dialog_parts.push((label, m.content.as_str()));
             }
         }
-        let prompt = prompt_parts.join("\n\n");
+        if !system_parts.is_empty() {
+            agent_cfg.system_prompt = system_parts.join("\n\n");
+        }
+        let prompt = if dialog_parts.len() <= 1 {
+            dialog_parts
+                .into_iter()
+                .map(|(_, c)| c)
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        } else {
+            dialog_parts
+                .into_iter()
+                .map(|(role, content)| format!("{role}: {content}"))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
 
         let posture = match provider_config.get("posture").map(|s| s.trim()) {
             Some("accept_edits") | Some("workspace_write") => ExecutionPosture::AcceptEdits,
             _ => ExecutionPosture::Plan,
         };
 
-        let engine = AgentEngine::new(&workspace_dir, agent_cfg, Arc::new(http_provider));
+        let engine = AgentEngine::new(&workspace_dir, agent_cfg, Arc::new(http_provider))
+            .without_swarm_delegation()
+            .without_shell_execution();
         engine.set_posture(posture);
         let streamed_response = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut tick_input = EngineTickInput::new(prompt).with_posture(posture);
@@ -605,20 +643,47 @@ impl ProviderAdapterRegistry {
             timeout: true,
         })?;
 
-        if tick.outcome == EngineTickOutcome::Failed {
+        if tick.outcome != EngineTickOutcome::Completed {
             let mut redacted = DeterministicSecretRedactor::redact(&tick.response);
             if !req.api_key.is_empty() {
                 redacted = redacted.replace(&req.api_key, "[REDACTED]");
             }
+            let lc = redacted.to_ascii_lowercase();
+            let rate_limited = lc.contains("429") || lc.contains("rate limit");
+            let is_timeout = lc.contains("timed out") || lc.contains("timeout");
+            let outcome_msg = if redacted.trim().is_empty() {
+                format!("agent execution did not complete: {:?}", tick.outcome)
+            } else {
+                redacted
+            };
             return Err(FabricError::ProviderError {
                 provider: req.provider,
-                message: redacted,
-                rate_limited: false,
-                timeout: false,
+                message: outcome_msg,
+                rate_limited,
+                timeout: is_timeout,
             });
         }
 
         let full_text = tick.response;
+        let tool_calls: Vec<serde_json::Value> = tick
+            .tool_results
+            .iter()
+            .map(|tr| {
+                serde_json::json!({
+                    "id": tr.call_id.clone().unwrap_or_else(|| tr.name.clone()),
+                    "type": "function",
+                    "function": {
+                        "name": tr.name,
+                        "arguments": tr.args
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| "{}".to_string()),
+                    },
+                    "success": tr.success,
+                    "denied": tr.denied.unwrap_or(false),
+                })
+            })
+            .collect();
         if let Some(cb) = on_delta {
             if !full_text.is_empty() && !streamed_response.load(std::sync::atomic::Ordering::SeqCst)
             {
@@ -649,10 +714,13 @@ impl ProviderAdapterRegistry {
         if !full_text.is_empty() {
             chunks.push(ProviderStreamChunk::DeltaText(full_text.clone()));
         }
+        for tc in &tool_calls {
+            chunks.push(ProviderStreamChunk::ToolCall(tc.clone()));
+        }
         Ok(ProviderExecutionOutcome {
             chunks,
             full_text,
-            tool_calls: Vec::new(),
+            tool_calls,
             usage: UsageRecord {
                 prompt_tokens,
                 completion_tokens,

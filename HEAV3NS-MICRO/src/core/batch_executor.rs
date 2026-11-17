@@ -49,8 +49,12 @@ impl ToolRegistry {
             .collect();
 
         let mut scored: Vec<(usize, &'static str, &'static str)> = Vec::new();
+        let forbid_shell = self.forbid_shell.load(std::sync::atomic::Ordering::Relaxed);
         for spec in self.list_specs() {
-            if spec.is_core || (forbid_swarm && spec.name == "engage_swarm") {
+            if spec.is_core
+                || (forbid_swarm && spec.name == "engage_swarm")
+                || (forbid_shell && spec.name == "run_command")
+            {
                 continue;
             }
             let hay_name = spec.name.to_ascii_lowercase();

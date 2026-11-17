@@ -33,17 +33,22 @@ export interface StreamCallbacks {
 import { LocalFabricSimulator } from "./local-fabric-simulator.ts";
 import { CmsClientOps } from "./cms-client.ts";
 import {
+  fromWireProvider,
   normalizeWireCacheStats,
   normalizeWireCasBlob,
   normalizeWireCompression,
   normalizeWirePool,
   normalizeWireShard,
   normalizeWireUsage,
+  parseSseFrames,
+  readSseStream,
   toWireCapabilities,
   toWirePoolRegistration,
   toWireProvider,
   toWireShardRegistration,
 } from "./galxai-wire.ts";
+
+export { parseSseFrames };
 
 const simulator = new LocalFabricSimulator();
 
@@ -477,57 +482,74 @@ export class GalxaiClient {
     let settled = false;
 
     for (let attempt = 0; attempt < 20 && !settled; attempt++) {
-      const res = await fetch(this.url(`/v1/runs/${session.run_id}/events`), {
-        headers: this.headers(
-          lastEventId > 0 ? { "Last-Event-ID": String(lastEventId) } : undefined,
-        ),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!res.ok) {
-        throw new Error(`SSE stream failed with HTTP ${res.status}`);
+      const ac = new AbortController();
+      const timeoutId = setTimeout(() => ac.abort(new Error("SSE stream timeout after 45000ms")), 45_000);
+      let streamErr: unknown = null;
+      try {
+        const res = await fetch(this.url(`/v1/runs/${session.run_id}/events`), {
+          headers: this.headers(
+            lastEventId > 0 ? { "Last-Event-ID": String(lastEventId) } : undefined,
+          ),
+          signal: ac.signal,
+        });
+        if (!res.ok) {
+          throw new Error(`SSE stream failed with HTTP ${res.status}`);
+        }
+        await readSseStream(
+          res,
+          (frame) => {
+            if (frame.id <= lastEventId) return;
+            lastEventId = frame.id;
+            session.events.push(frame);
+            callbacks.onEvent(frame);
+            const nestedData =
+              frame.data.data && typeof frame.data.data === "object"
+                ? (frame.data.data as Record<string, unknown>)
+                : undefined;
+            const delta =
+              typeof frame.data.text === "string"
+                ? frame.data.text
+                : typeof frame.data.delta === "string"
+                  ? frame.data.delta
+                  : typeof frame.data.token === "string"
+                    ? frame.data.token
+                    : typeof nestedData?.text === "string"
+                      ? nestedData.text
+                      : "";
+            if (delta) {
+              accumulated += delta;
+              callbacks.onToken(delta, accumulated);
+            }
+            if (frame.event === "run.failed" || frame.event === "run.unknown") {
+              const errMsg =
+                typeof frame.data.error === "string"
+                  ? frame.data.error
+                  : typeof nestedData?.error === "string"
+                    ? nestedData.error
+                    : "Live run failed on GALXAI server.";
+              streamErr = new Error(errMsg);
+              ac.abort();
+              return;
+            }
+            if (
+              frame.event === "run.settled" ||
+              frame.event === "completed" ||
+              frame.event === "run.completed"
+            ) {
+              settled = true;
+              ac.abort();
+            }
+          },
+          () => settled || streamErr !== null,
+        );
+      } catch (err) {
+        if (!settled && streamErr === null && !ac.signal.aborted) {
+          throw err;
+        }
+      } finally {
+        clearTimeout(timeoutId);
       }
-      const text = await res.text();
-      const parsed = parseSseFrames(text);
-      for (const frame of parsed) {
-        if (frame.id <= lastEventId) continue;
-        lastEventId = frame.id;
-        session.events.push(frame);
-        callbacks.onEvent(frame);
-        const nestedData =
-          frame.data.data && typeof frame.data.data === "object"
-            ? (frame.data.data as Record<string, unknown>)
-            : undefined;
-        const delta =
-          typeof frame.data.text === "string"
-            ? frame.data.text
-            : typeof frame.data.delta === "string"
-              ? frame.data.delta
-              : typeof frame.data.token === "string"
-                ? frame.data.token
-                : typeof nestedData?.text === "string"
-                  ? nestedData.text
-                  : "";
-        if (delta) {
-          accumulated += delta;
-          callbacks.onToken(delta, accumulated);
-        }
-        if (frame.event === "run.failed" || frame.event === "run.unknown") {
-          const errMsg =
-            typeof frame.data.error === "string"
-              ? frame.data.error
-              : typeof nestedData?.error === "string"
-                ? nestedData.error
-                : "Live run failed on GALXAI server.";
-          throw new Error(errMsg);
-        }
-        if (
-          frame.event === "run.settled" ||
-          frame.event === "completed" ||
-          frame.event === "run.completed"
-        ) {
-          settled = true;
-        }
-      }
+      if (streamErr) throw streamErr;
 
       if (!settled) {
         const statusRes = await this.tryLive<{ status?: string; run_status?: string }>(
@@ -557,34 +579,40 @@ export class GalxaiClient {
     );
 
     const finalText = resultRes?.output_text ?? accumulated;
-    const result: ExecutionResult = resultRes ?? {
-      run_id: session.run_id,
-      model: req.model,
-      provider: "OpenAI",
-      shard_id: "live_shard",
-      pool_id: req.pool_id ?? "live_pool",
-      output_text: finalText,
-      usage: {
-        prompt_tokens: Math.max(1, Math.round(session.prompt.length / 4)),
-        completion_tokens: Math.max(1, Math.round(finalText.length / 4)),
-        total_tokens:
-          Math.max(1, Math.round(session.prompt.length / 4)) +
-          Math.max(1, Math.round(finalText.length / 4)),
-      },
-      latency_ms: Math.round(performance.now() - startedAt),
-      cache_hit: false,
-    };
-    const manifest: RunManifest = manifestRes ?? {
-      run_id: session.run_id,
-      tenant_id: this.settings.tenantId,
-      model: result.model,
-      provider: result.provider,
-      shard_id: result.shard_id,
-      pool_id: result.pool_id,
-      result_checksum_sha256: await sha256Hex(finalText),
-      usage: result.usage,
-      created_at: new Date().toISOString(),
-    };
+    const rawProvider = resultRes?.provider ?? req.provider ?? "OpenAI";
+    const resolvedProvider = fromWireProvider(rawProvider);
+    const result: ExecutionResult = resultRes
+      ? { ...resultRes, provider: resolvedProvider }
+      : {
+          run_id: session.run_id,
+          model: req.model,
+          provider: resolvedProvider,
+          shard_id: "live_shard",
+          pool_id: req.pool_id ?? "live_pool",
+          output_text: finalText,
+          usage: {
+            prompt_tokens: Math.max(1, Math.round(session.prompt.length / 4)),
+            completion_tokens: Math.max(1, Math.round(finalText.length / 4)),
+            total_tokens:
+              Math.max(1, Math.round(session.prompt.length / 4)) +
+              Math.max(1, Math.round(finalText.length / 4)),
+          },
+          latency_ms: Math.round(performance.now() - startedAt),
+          cache_hit: false,
+        };
+    const manifest: RunManifest = manifestRes
+      ? { ...manifestRes, provider: fromWireProvider(manifestRes.provider) }
+      : {
+          run_id: session.run_id,
+          tenant_id: this.settings.tenantId,
+          model: result.model,
+          provider: result.provider,
+          shard_id: result.shard_id,
+          pool_id: result.pool_id,
+          result_checksum_sha256: await sha256Hex(finalText),
+          usage: result.usage,
+          created_at: new Date().toISOString(),
+        };
 
     session.status = "Succeeded";
     session.output_text = finalText;
@@ -731,42 +759,6 @@ export class GalxaiClient {
   ): (() => void) => this.cms.subscribeOwnerChatEvents(appId, onEvent);
 
   deleteCmsApp = (appId: string): Promise<void> => this.cms.deleteCmsApp(appId);
-}
-
-export function parseSseFrames(raw: string): RunEvent[] {
-  const blocks = raw.split(/\n\n+/);
-  const events: RunEvent[] = [];
-  for (const block of blocks) {
-    const trimmed = block.trim();
-    if (!trimmed) continue;
-    let id = events.length + 1;
-    let event = "message";
-    let dataStr = "{}";
-    for (const line of trimmed.split("\n")) {
-      if (line.startsWith("id:")) {
-        const parsedId = Number(line.slice(3).trim());
-        if (Number.isFinite(parsedId)) id = parsedId;
-      } else if (line.startsWith("event:")) {
-        event = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        dataStr = line.slice(5).trim();
-      }
-    }
-    let data: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(dataStr);
-      data = typeof parsed === "object" && parsed !== null ? parsed : { value: parsed };
-    } catch {
-      data = { raw: dataStr };
-    }
-    events.push({
-      id,
-      event,
-      data,
-      created_at: new Date().toISOString(),
-    });
-  }
-  return events;
 }
 
 function sleep(ms: number) {

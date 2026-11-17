@@ -7,6 +7,7 @@ import type {
   ModelEvidence,
   PoolRegistrationRequest,
   ProviderKind,
+  RunEvent,
   SelectionPolicy,
   ShardRecord,
   ShardRegistrationRequest,
@@ -20,6 +21,7 @@ const CAP_TO_WIRE: Record<string, string> = {
   ToolsAndCode: "tools_and_code",
   Streaming: "streaming",
   Vision: "vision",
+  LongContext: "long_context",
 };
 
 const CAP_FROM_WIRE: Record<string, Capability> = {
@@ -288,4 +290,93 @@ export function normalizeWireCasBlob(
     created_at:
       typeof r.created_at === "string" ? r.created_at : new Date().toISOString(),
   };
+}
+
+export function parseSseFrames(raw: string, initialIdOffset = 0): RunEvent[] {
+  const blocks = raw.replace(/\r\n/g, "\n").split(/\n\n+/);
+  const events: RunEvent[] = [];
+  for (const block of blocks) {
+    const trimmed = block.trim();
+    if (!trimmed) continue;
+    let id = initialIdOffset + events.length + 1;
+    let event = "message";
+    const dataLines: string[] = [];
+    for (const line of trimmed.split("\n")) {
+      if (line.startsWith(":")) continue;
+      if (line.startsWith("id:")) {
+        const parsedId = Number(line.slice(3).trim());
+        if (Number.isFinite(parsedId)) id = parsedId;
+      } else if (line.startsWith("event:")) {
+        event = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0 && event === "message") continue;
+    const dataStr = dataLines.length > 0 ? dataLines.join("\n") : "{}";
+    let data: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(dataStr);
+      data = typeof parsed === "object" && parsed !== null ? parsed : { value: parsed };
+    } catch {
+      data = { raw: dataStr };
+    }
+    events.push({
+      id,
+      event,
+      data,
+      created_at: new Date().toISOString(),
+    });
+  }
+  return events;
+}
+
+export async function readSseStream(
+  res: Response,
+  onFrame: (frame: RunEvent) => void,
+  shouldStop?: () => boolean,
+): Promise<void> {
+  let nextSeq = 0;
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const text = await res.text();
+    for (const ev of parseSseFrames(text, nextSeq)) {
+      nextSeq += 1;
+      onFrame(ev);
+      if (shouldStop?.()) break;
+    }
+    return;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const emitCompleteBlocks = (flushAll: boolean) => {
+    const normalized = buf.replace(/\r\n/g, "\n");
+    const parts = normalized.split("\n\n");
+    buf = flushAll ? "" : (parts.pop() ?? "");
+    for (const part of parts) {
+      if (!part.trim()) continue;
+      const frames = parseSseFrames(part, nextSeq);
+      nextSeq += frames.length;
+      for (const frame of frames) {
+        onFrame(frame);
+        if (shouldStop?.()) return true;
+      }
+    }
+    return false;
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      if (emitCompleteBlocks(false)) {
+        await reader.cancel().catch(() => undefined);
+        return;
+      }
+    }
+    buf += decoder.decode();
+    emitCompleteBlocks(true);
+  } finally {
+    reader.releaseLock();
+  }
 }

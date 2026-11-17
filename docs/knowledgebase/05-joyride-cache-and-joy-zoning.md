@@ -20,12 +20,12 @@
 
 ### 1.2 Automated Smell & Boundary Checks (`validate_joy_zoning`)
 
-[`validate_joy_zoning`](../../src/plumbing/joy_zoning.rs#L188-L295) validates source files against five rules:
+[`validate_joy_zoning`](../../src/plumbing/joy_zoning.rs) validates source files against five rules:
 1. **Mandatory Header Tag**: Every zoned file must declare `// [LAYER: TYPE]` (or `<!-- [LAYER: TYPE] -->` for Markdown) within the first 10,000 characters.
 2. **Principle of Geographic Alignment (PGA)**: Files inside `src/domain/`, `src/core/`, `src/infrastructure/`, `src/plumbing/`, or `src/ui/` must have a `[LAYER: ...]` tag matching their directory path.
-3. **Unidirectional Dependency Enforcement**: `ArchitecturalLayer::can_import` blocks upward imports (e.g., `Plumbing` importing `Domain`, `Domain` importing `Infrastructure`/`Core`/`Ui`, or `Core`/`Infrastructure` importing `Ui`).
+3. **Unidirectional Dependency Enforcement**: `ArchitecturalLayer::can_import` blocks upward imports (e.g., `Plumbing` importing `Domain`, `Domain` importing `Infrastructure`/`Core`/`Ui`, or `Core`/`Infrastructure` importing `Ui`). Cross-module Rust/TS dependencies maintain `CyclePenalty=0` under `node bin/joy-check.mjs . --theme strict` (with 1-way splits across [`sse_dialects.rs`](../../src/infrastructure/sse_dialects.rs) -> [`sse_stream.rs`](../../src/infrastructure/sse_stream.rs), [`ops_commerce.rs`](../../src/domain/cms/ops_commerce/mod.rs) <- [`ops_commerce_ext.rs`](../../src/domain/cms/ops_commerce_ext/mod.rs), and [`cms_nav.rs`](../../src/ui/cms_nav.rs)). `vendor/heav3ns-joy` also parses nested `tsconfig.json` `@/*` aliases (`NodeWorkspaceScanner.mjs`), multi-line Rust `use` trees (`sourceScanner.mjs`), and hardened `BufferedDb`/mutex/WAL transaction rollback in [`bin/joy-trinity.mjs`](../../bin/joy-trinity.mjs).
 4. **Pure Domain Enforcement**: Rejects any use of `tokio::`, `axum::`, `std::fs::`, `std::net::`, `RwLock`, `Mutex`, or `broadcast::` inside `[LAYER: DOMAIN]` files, and flags domain files exceeding 500 lines with >3 public types.
-5. **Lock Poison Smell Detection**: Flags unguarded `RwLock` read/write `.unwrap()` calls in favor of [`SharedState<T>`](../../src/plumbing/sync.rs#L16-L19).
+5. **Lock Poison Smell Detection**: Flags unguarded `RwLock` read/write `.unwrap()` calls in favor of [`SharedState<T>`](../../src/plumbing/sync.rs).
 
 ---
 
@@ -83,6 +83,6 @@ The commission simulation engine also models completed-result reuse and concurre
 - `JoyRideSingleFlightOnly` combines the two; Commission 13's sequential repetitive case shows no added capacity benefit from single-flight over JoyRide alone.
 - Direct bypass remains necessary when requests are cold, high churn, side-effecting, or fail freshness/safety checks.
 
-In the live runtime (`src/core/joyride/engine.rs`), pressure eviction (`trim_pressure`, `evict_task_under_pressure`, `evict_kind_under_pressure`, `evict_under_pressure`) sorts candidate entries in a single O(N log N) pass prioritizing stale and TTL-expired items first, and invalidates transient pre-dispatch run rejections (`invalidate_idempotent_run`) without pinning failed idempotency keys.
+In the live runtime (`src/core/joyride/engine.rs`), `ExecutionIdentityV1` isolates cache keys by requested `pool_id` and `Capability::LongContext`; `FederationRouter::verify_cache_hit_admission` blocks stale/revoked or quota-exhausted shards before serving hits (while settling `0` billable tokens against quota without bypassing daily run counts); pressure eviction (`trim_pressure`, `evict_task_under_pressure`, `evict_kind_under_pressure`, `evict_under_pressure`) sorts candidate entries in a single O(N log N) pass prioritizing stale and TTL-expired items first and invalidates transient pre-dispatch run rejections (`invalidate_idempotent_run`) without pinning failed idempotency keys; and [`R2ObjectStore`](../../src/storage.rs) bounds in-memory object caching (`MAX_CACHE_ENTRIES = 4096`, `MAX_CACHE_BYTES = 64 MiB`, `STARTUP_PRELOAD_MAX_BYTES = 32 MiB`) with atomic local `put_if_absent` creation (`O_EXCL`).
 
 The Commission 12 selector and Commission 13 capacity selector use different offline rules. Their thresholds are not live runtime policy. See [KB-06](06-execution-strategies-and-candidate-study.md) for the exact logic and the 7-to-39 competing-completion finding.

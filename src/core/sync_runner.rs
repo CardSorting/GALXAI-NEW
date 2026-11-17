@@ -120,6 +120,8 @@ impl HeavensFabric {
         let lease_id = run.lease_id.clone().ok_or_else(|| {
             FabricError::BadRequest("missing lease_id on reserved run".to_string())
         })?;
+        let mut lease_guard =
+            crate::execution::RunLeaseGuard::new(self, tenant_id, &pool_id, run_id, &lease_id);
         let provider = run.provider.unwrap_or(ProviderKind::OpenAI);
 
         // 2. Fetch input from R2 and decrypt tenant credential
@@ -175,7 +177,7 @@ impl HeavensFabric {
         let req_for_id = RunSubmissionRequest {
             model: run.model.clone(),
             provider: run.requested_provider,
-            pool_id: run.pool_id.clone(),
+            pool_id: run.requested_pool_id.clone(),
             required_capabilities: run.required_capabilities.clone(),
             input: input.clone(),
             stream: true,
@@ -229,11 +231,12 @@ impl HeavensFabric {
                         RunStatus::Succeeded,
                     )?;
                     let manifest_key = R2ObjectStore::manifest_key(tenant_id, run_id);
-                    let settled_run = self.ledger.commit_terminal_success(
+                    let settled_run = self.ledger.commit_terminal_success_with_billable_tokens(
                         tenant_id,
                         run_id,
                         manifest_key,
                         manifest.usage,
+                        Some(0),
                     )?;
                     let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
                     let _ = coord.release_lease(tenant_id, &lease_id);
@@ -323,11 +326,12 @@ impl HeavensFabric {
                     RunStatus::Succeeded,
                 )?;
                 let manifest_key = R2ObjectStore::manifest_key(tenant_id, run_id);
-                let settled_run = self.ledger.commit_terminal_success(
+                let settled_run = self.ledger.commit_terminal_success_with_billable_tokens(
                     tenant_id,
                     run_id,
                     manifest_key,
                     manifest.usage,
+                    Some(0),
                 )?;
                 let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
                 let _ = coord.release_lease(tenant_id, &lease_id);
@@ -537,6 +541,7 @@ impl HeavensFabric {
         // 9. Release reservation lease in PoolCoordinatorDO
         let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
         coord.release_lease(tenant_id, &lease_id)?;
+        lease_guard.disarm();
 
         // 10. Publish completion event to live subscribers and evict StreamHub channel
         self.stream_hub.publish(tenant_id, run_id, completed_ev);

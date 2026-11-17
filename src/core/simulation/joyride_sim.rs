@@ -83,10 +83,7 @@ impl JoyRideSimulator {
         self.lookups += 1;
         let map_key = (req.tenant_id.clone(), req.execution_identity.clone());
 
-        let entry = match self.entries.get_mut(&map_key) {
-            Some(e) => e,
-            None => return None,
-        };
+        let entry = self.entries.get_mut(&map_key)?;
 
         // Check TTL expiration
         if current_tick >= entry.expires_tick {

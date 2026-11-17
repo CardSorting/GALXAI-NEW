@@ -6,10 +6,19 @@ use tokio::sync::mpsc;
 
 use crate::domain::types::FabricError;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RedisEndpoint {
     pub host_port: String,
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for RedisEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedisEndpoint")
+            .field("host_port", &self.host_port)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl RedisEndpoint {
@@ -18,6 +27,11 @@ impl RedisEndpoint {
         if trimmed.contains('\r') || trimmed.contains('\n') {
             return Err(FabricError::BadRequest(
                 "Invalid Redis URL: control characters not allowed".to_string(),
+            ));
+        }
+        if trimmed.starts_with("rediss://") {
+            return Err(FabricError::BadRequest(
+                "rediss:// TLS Redis endpoints are not supported by RESP2 TCP client".to_string(),
             ));
         }
         let rest = trimmed.strip_prefix("redis://").unwrap_or(trimmed);
@@ -71,14 +85,22 @@ pub fn encode_resp_command(args: &[&[u8]]) -> Vec<u8> {
     out
 }
 
+const MAX_RESP_LINE_BYTES: u64 = 65_536;
+
 async fn read_crlf_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<String, String> {
     let mut line = String::new();
     let n = reader
+        .take(MAX_RESP_LINE_BYTES)
         .read_line(&mut line)
         .await
         .map_err(|e| format!("RESP read error: {e}"))?;
     if n == 0 {
         return Err("RESP EOF".to_string());
+    }
+    if n as u64 >= MAX_RESP_LINE_BYTES && !line.ends_with('\n') {
+        return Err(format!(
+            "RESP line exceeds {MAX_RESP_LINE_BYTES}-byte limit"
+        ));
     }
     while line.ends_with('\n') || line.ends_with('\r') {
         line.pop();
@@ -158,11 +180,21 @@ fn parse_resp_len(rest: &str) -> Result<Option<usize>, String> {
 
 /// Pure-Rust RESP2 Redis client for multi-replica queue dispatch, distributed lease locking,
 /// atomic CAS state replication, and SSE/cache-invalidation pub/sub.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RedisBus {
     endpoint: RedisEndpoint,
     connect_timeout: Duration,
+    async_conn: std::sync::Arc<tokio::sync::Mutex<Option<BufReader<TcpStream>>>>,
     sync_conn: std::sync::Arc<std::sync::Mutex<Option<std::io::BufReader<std::net::TcpStream>>>>,
+}
+
+impl std::fmt::Debug for RedisBus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedisBus")
+            .field("endpoint", &self.endpoint)
+            .field("connect_timeout", &self.connect_timeout)
+            .finish()
+    }
 }
 
 impl RedisBus {
@@ -171,6 +203,7 @@ impl RedisBus {
         Ok(Self {
             endpoint,
             connect_timeout: Duration::from_secs(5),
+            async_conn: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
             sync_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
     }
@@ -187,6 +220,7 @@ impl RedisBus {
         .await
         .map_err(|_| FabricError::BadRequest("Redis connect timeout".to_string()))?
         .map_err(|e| FabricError::BadRequest(format!("Redis connect failed: {e}")))?;
+        let _ = stream.set_nodelay(true);
 
         let mut reader = BufReader::new(stream);
         if let Some(ref pass) = self.endpoint.password {
@@ -207,13 +241,54 @@ impl RedisBus {
     }
 
     async fn execute(&self, args: &[&[u8]]) -> Result<RespValue, FabricError> {
+        let cmd = encode_resp_command(args);
+        let mut guard = self.async_conn.lock().await;
+        for attempt in 0..2 {
+            if guard.is_none() {
+                *guard = Some(self.open_stream().await?);
+            }
+            let Some(reader) = guard.as_mut() else {
+                unreachable!();
+            };
+            let io_res: Result<RespValue, FabricError> = async {
+                tokio::time::timeout(self.connect_timeout, reader.get_mut().write_all(&cmd))
+                    .await
+                    .map_err(|_| FabricError::BadRequest("Redis write timeout".to_string()))?
+                    .map_err(|e| FabricError::BadRequest(format!("Redis write failed: {e}")))?;
+                tokio::time::timeout(self.connect_timeout, read_resp_value(reader))
+                    .await
+                    .map_err(|_| FabricError::BadRequest("Redis read timeout".to_string()))?
+                    .map_err(FabricError::BadRequest)
+            }
+            .await;
+            match io_res {
+                Ok(RespValue::Error(err)) => {
+                    return Err(FabricError::BadRequest(format!("Redis error: {err}")));
+                }
+                Ok(val) => return Ok(val),
+                Err(err) => {
+                    *guard = None;
+                    if attempt == 1 {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Err(FabricError::BadRequest("Redis execute failed".to_string()))
+    }
+
+    async fn execute_with_read_timeout(
+        &self,
+        args: &[&[u8]],
+        read_timeout: Duration,
+    ) -> Result<RespValue, FabricError> {
         let mut reader = self.open_stream().await?;
         let cmd = encode_resp_command(args);
         tokio::time::timeout(self.connect_timeout, reader.get_mut().write_all(&cmd))
             .await
             .map_err(|_| FabricError::BadRequest("Redis write timeout".to_string()))?
             .map_err(|e| FabricError::BadRequest(format!("Redis write failed: {e}")))?;
-        let resp = tokio::time::timeout(self.connect_timeout, read_resp_value(&mut reader))
+        let resp = tokio::time::timeout(read_timeout, read_resp_value(&mut reader))
             .await
             .map_err(|_| FabricError::BadRequest("Redis read timeout".to_string()))?
             .map_err(FabricError::BadRequest)?;
@@ -245,9 +320,15 @@ impl RedisBus {
         key: &str,
         timeout_secs: u64,
     ) -> Result<Option<Vec<u8>>, FabricError> {
-        let timeout_str = timeout_secs.to_string();
+        let bounded_secs = timeout_secs.max(1);
+        let timeout_str = bounded_secs.to_string();
+        let read_timeout =
+            Duration::from_secs(bounded_secs.saturating_add(5)).max(self.connect_timeout);
         match self
-            .execute(&[b"BLPOP", key.as_bytes(), timeout_str.as_bytes()])
+            .execute_with_read_timeout(
+                &[b"BLPOP", key.as_bytes(), timeout_str.as_bytes()],
+                read_timeout,
+            )
             .await?
         {
             RespValue::Array(Some(mut items)) if items.len() == 2 => match items.pop() {
@@ -323,15 +404,28 @@ impl RedisBus {
 
     fn open_sync_stream(&self) -> Result<std::io::BufReader<std::net::TcpStream>, FabricError> {
         use std::io::Write;
-        use std::net::TcpStream;
+        use std::net::{TcpStream, ToSocketAddrs};
 
-        let addr = self.endpoint.host_port.parse::<std::net::SocketAddr>().ok();
-        let stream = if let Some(sa) = addr {
-            TcpStream::connect_timeout(&sa, self.connect_timeout)
-        } else {
-            TcpStream::connect(&self.endpoint.host_port)
-        }
-        .map_err(|e| FabricError::BadRequest(format!("Redis sync connect failed: {e}")))?;
+        let sa = self
+            .endpoint
+            .host_port
+            .parse::<std::net::SocketAddr>()
+            .ok()
+            .or_else(|| {
+                self.endpoint
+                    .host_port
+                    .to_socket_addrs()
+                    .ok()
+                    .and_then(|mut it| it.next())
+            })
+            .ok_or_else(|| {
+                FabricError::BadRequest(format!(
+                    "Redis sync connect failed: unable to resolve {}",
+                    self.endpoint.host_port
+                ))
+            })?;
+        let stream = TcpStream::connect_timeout(&sa, self.connect_timeout)
+            .map_err(|e| FabricError::BadRequest(format!("Redis sync connect failed: {e}")))?;
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(self.connect_timeout));
         let _ = stream.set_write_timeout(Some(self.connect_timeout));
@@ -395,6 +489,7 @@ impl RedisBus {
     /// writes `state_key`, updates `ver_key` to `next_ver`, and publishes on `channel`
     /// inside a single Lua `EVAL` round-trip. Returns `Ok(true)` if committed or
     /// `Ok(false)` on version conflict.
+    #[allow(clippy::too_many_arguments)]
     pub fn cas_publish_state_sync(
         &self,
         state_key: &str,
@@ -512,9 +607,34 @@ impl RedisBus {
             .map_err(|e| FabricError::BadRequest(format!("Redis PSUBSCRIBE write: {e}")))?;
 
         loop {
-            let val = read_resp_value(&mut reader)
-                .await
-                .map_err(FabricError::BadRequest)?;
+            let val =
+                match tokio::time::timeout(Duration::from_secs(30), read_resp_value(&mut reader))
+                    .await
+                {
+                    Ok(res) => res.map_err(FabricError::BadRequest)?,
+                    Err(_) => {
+                        let ping = encode_resp_command(&[b"PING"]);
+                        tokio::time::timeout(
+                            self.connect_timeout,
+                            reader.get_mut().write_all(&ping),
+                        )
+                        .await
+                        .map_err(|_| {
+                            FabricError::BadRequest("Redis pubsub PING write timeout".to_string())
+                        })?
+                        .map_err(|e| {
+                            FabricError::BadRequest(format!("Redis pubsub PING write: {e}"))
+                        })?;
+                        tokio::time::timeout(self.connect_timeout, read_resp_value(&mut reader))
+                            .await
+                            .map_err(|_| {
+                                FabricError::BadRequest(
+                                    "Redis pubsub PING read timeout".to_string(),
+                                )
+                            })?
+                            .map_err(FabricError::BadRequest)?
+                    }
+                };
             if let RespValue::Array(Some(items)) = val {
                 if items.len() == 4 {
                     if let (
@@ -575,6 +695,11 @@ fn read_resp_sync<R: std::io::BufRead>(reader: &mut R) -> Result<RespValue, Fabr
             reader
                 .read_exact(&mut buf)
                 .map_err(|e| FabricError::BadRequest(format!("RESP sync bulk read: {e}")))?;
+            if &buf[ulen..] != b"\r\n" {
+                return Err(FabricError::BadRequest(
+                    "RESP bulk string missing CRLF terminator".to_string(),
+                ));
+            }
             buf.truncate(ulen);
             Ok(RespValue::BulkString(Some(buf)))
         }

@@ -180,14 +180,28 @@ async function drain(name, options) {
   const timeoutMs = options["timeout-ms"] ?? 60_000;
   return withQueue(options, async (queue) => {
     const worker = queue.process(name, handler, { concurrency: options.concurrency ?? 4 });
-    await worker.start();
-    const deadline = Date.now() + timeoutMs;
-    const pending = () => {
-      const counts = queue.getQueue(name)?.counts ?? {};
-      return (counts.waiting ?? 0) + (counts.delayed ?? 0) + (counts.active ?? 0);
+    let stopLoop = false;
+    const onStop = () => {
+      stopLoop = true;
     };
-    while (pending() > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
-    return { drained: pending() === 0, counts: queue.getQueue(name)?.counts ?? {} };
+    process.on("SIGINT", onStop);
+    process.on("SIGTERM", onStop);
+    await worker.start();
+    try {
+      const deadline = Date.now() + timeoutMs;
+      const pending = () => {
+        const counts = queue.getQueue(name)?.counts ?? {};
+        return (counts.waiting ?? 0) + (counts.delayed ?? 0) + (counts.active ?? 0);
+      };
+      while (!stopLoop && pending() > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return { drained: pending() === 0, counts: queue.getQueue(name)?.counts ?? {} };
+    } finally {
+      process.removeListener("SIGINT", onStop);
+      process.removeListener("SIGTERM", onStop);
+      await worker.stop?.().catch(() => undefined);
+    }
   });
 }
 
@@ -359,6 +373,38 @@ async function selftest() {
     await broccoli.db.push({ type: "upsert", table: "t", values: { id: "a", n: 1 }, conflictTarget: "id" });
     await broccoli.db.flush();
     checks.bufferedDb = (await broccoli.db.selectOne("t", { column: "id", value: "a" }))?.n === 1;
+    let missingIdRejected = false;
+    try {
+      await broccoli.db.push({ type: "insert", table: "t", values: { n: 2 } });
+    } catch {
+      missingIdRejected = true;
+    }
+    checks.bufferedDbSyncValidation = missingIdRejected;
+    await broccoli.db.pushBatch([
+      { type: "insert", table: "fifo", values: { id: "k1", step: "ui", n: 1 }, layer: "ui" },
+      { type: "update", table: "fifo", values: { step: "domain", n: 2 }, where: { column: "id", value: "k1" }, layer: "domain" },
+    ]);
+    await broccoli.db.flush();
+    checks.bufferedDbFifoOrder = (await broccoli.db.selectOne("fifo", { column: "id", value: "k1" }))?.n === 2;
+    const nestedOut = await broccoli.kernel.transaction(async () =>
+      broccoli.kernel.transaction(async () => "ok")
+    );
+    checks.nestedTransaction = nestedOut === "ok";
+    const baselineChk = await broccoli.kernel.checkpoint("selftest_base");
+    try {
+      await broccoli.kernel.transaction(async () => {
+        broccoli.kernel.getTable("t").put("a", { id: "a", n: 999 });
+        broccoli.kernel.getTable("ephemeral_tx").put("x", { id: "x" });
+        throw new Error("boom");
+      });
+    } catch {
+      // expected rollback
+    }
+    checks.transactionRollback =
+      broccoli.kernel.getTable("t").get("a")?.n === 1 && !broccoli.kernel.tables.has("ephemeral_tx");
+    broccoli.kernel.getTable("post_chk").put("p1", { id: "p1" });
+    await broccoli.kernel.rollback(baselineChk.checkpointId);
+    checks.checkpointRollback = !broccoli.kernel.tables.has("post_chk");
     checks.agentSwarm = classifyTaskForLegion({ taskDescription: "fix the failing test in src/a.ts" }).assignments.length >= 1;
     const { ledger } = createAgentSwarm({ db: broccoli.db, persistConfig: false });
     await ledger.create({ objective: "selftest", task: "fix the failing test in src/a.ts", id: "selftest" });

@@ -170,6 +170,7 @@ pub trait ICmsBridge: Send + Sync {
         visitor_fingerprint: &str,
         referrer: Option<&str>,
         channel: Option<&str>,
+        viewer_tenant_id: Option<&str>,
     ) -> Result<(), FabricError>;
 
     fn record_bio_link_click(
@@ -178,6 +179,7 @@ pub trait ICmsBridge: Send + Sync {
         link_id: &str,
         visitor_fingerprint: &str,
         channel: Option<&str>,
+        viewer_tenant_id: Option<&str>,
     ) -> Result<String, FabricError>;
 
     fn get_site_analytics(
@@ -256,7 +258,11 @@ pub trait ICmsBridge: Send + Sync {
         online: bool,
     ) -> Result<(), FabricError>;
 
-    fn get_owner_chat_presence(&self, slug: &str) -> Result<bool, FabricError>;
+    fn get_owner_chat_presence(
+        &self,
+        slug: &str,
+        viewer_tenant_id: Option<&str>,
+    ) -> Result<bool, FabricError>;
 
     fn rate_chat_thread(
         &self,
@@ -265,6 +271,7 @@ pub trait ICmsBridge: Send + Sync {
         visitor_secret: Option<&str>,
         rating: u8,
         comment: Option<&str>,
+        viewer_tenant_id: Option<&str>,
     ) -> Result<crate::domain::types::CmsChatThread, FabricError>;
 
     /// Starts optional cross-replica cache invalidation listener (`PSUBSCRIBE`), returning `true`
@@ -492,6 +499,7 @@ pub trait ICmsOpsBridge: Send + Sync {
         req: crate::domain::types::AddCartItemRequest,
     ) -> Result<crate::domain::types::CmsCart, FabricError>;
 
+    #[allow(clippy::too_many_arguments)]
     fn set_cart_item_quantity(
         &self,
         slug: &str,
@@ -620,6 +628,7 @@ pub trait ICmsOpsBridge: Send + Sync {
         app_id: &str,
         ctx: crate::domain::types::OfferResolutionContext,
     ) -> Result<crate::domain::types::ResolvedOffer, FabricError>;
+    #[allow(clippy::too_many_arguments)]
     fn revalidate_cart(
         &self,
         slug: &str,

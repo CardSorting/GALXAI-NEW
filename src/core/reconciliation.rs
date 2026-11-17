@@ -24,6 +24,7 @@ impl HeavensFabric {
     ///   * Otherwise, transitions the run to `Unknown` and releases its pool reservation lease so we never
     ///     blindly re-submit a paid provider inference request that may have already been accepted upstream.
     pub fn recover_stalled_runs(&self) -> Result<Vec<ExecutionRun>, FabricError> {
+        let _ = self.router.sweep_all_expired_leases(600);
         let _ = self.flush_pending_outbox()?;
         let non_terminal = self.ledger.list_non_terminal_runs();
         let mut recovered = Vec::new();
@@ -80,6 +81,17 @@ impl HeavensFabric {
                             manifest_key,
                             manifest.usage,
                         )?;
+                        let terminal_ev = RunEvent {
+                            id: self.stream_hub.next_sequence(tenant_id, run_id),
+                            event: "run.completed".to_string(),
+                            data: serde_json::json!({
+                                "result_url": format!("/v1/runs/{run_id}/result"),
+                                "recovered": true,
+                            }),
+                            created_at: chrono::Utc::now(),
+                        };
+                        let _ = self.r2.store_event_segment(tenant_id, run_id, &terminal_ev);
+                        self.stream_hub.publish(tenant_id, run_id, terminal_ev);
                         self.stream_hub.close_run(tenant_id, run_id);
                         recovered.push(settled);
                     } else {
@@ -92,6 +104,17 @@ impl HeavensFabric {
                                     .to_string(),
                             ),
                         )?;
+                        let unknown_ev = RunEvent {
+                            id: self.stream_hub.next_sequence(tenant_id, run_id),
+                            event: "run.unknown".to_string(),
+                            data: serde_json::json!({
+                                "error": "runner restarted during in-flight execution; awaiting reconciliation",
+                                "status": "Unknown",
+                            }),
+                            created_at: chrono::Utc::now(),
+                        };
+                        let _ = self.r2.store_event_segment(tenant_id, run_id, &unknown_ev);
+                        self.stream_hub.publish(tenant_id, run_id, unknown_ev);
                         self.stream_hub.close_run(tenant_id, run_id);
                         recovered.push(unknown_run);
                     }
@@ -223,7 +246,7 @@ impl HeavensFabric {
                     let req_for_id = RunSubmissionRequest {
                         model: res.model.clone(),
                         provider: run.requested_provider,
-                        pool_id: run.pool_id.clone(),
+                        pool_id: run.requested_pool_id.clone(),
                         required_capabilities: run.required_capabilities.clone(),
                         input: input_messages,
                         stream: true,
@@ -263,15 +286,42 @@ impl HeavensFabric {
                 let mut m = self.efficiency_metrics.write();
                 m.storage_operations_avoided += 1;
             }
+            let completed_ev = RunEvent {
+                id: self.stream_hub.next_sequence(tenant_id, run_id),
+                event: "run.completed".to_string(),
+                data: serde_json::json!({
+                    "result_url": format!("/v1/runs/{run_id}/result"),
+                    "reconciled": true,
+                }),
+                created_at: chrono::Utc::now(),
+            };
+            let _ = self
+                .r2
+                .store_event_segment(tenant_id, run_id, &completed_ev);
+            self.stream_hub.publish(tenant_id, run_id, completed_ev);
+            self.stream_hub.close_run(tenant_id, run_id);
 
             Ok(settled)
         } else {
-            self.ledger.transition_run_status(
+            let failed = self.ledger.transition_run_status(
                 tenant_id,
                 run_id,
                 RunStatus::Failed,
                 Some("reconciled as failed: provider confirmed no completion".to_string()),
-            )
+            )?;
+            let failed_ev = RunEvent {
+                id: self.stream_hub.next_sequence(tenant_id, run_id),
+                event: "run.failed".to_string(),
+                data: serde_json::json!({
+                    "error": "reconciled as failed: provider confirmed no completion",
+                    "status": "Failed",
+                }),
+                created_at: chrono::Utc::now(),
+            };
+            let _ = self.r2.store_event_segment(tenant_id, run_id, &failed_ev);
+            self.stream_hub.publish(tenant_id, run_id, failed_ev);
+            self.stream_hub.close_run(tenant_id, run_id);
+            Ok(failed)
         }
     }
 

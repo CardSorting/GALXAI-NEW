@@ -13,13 +13,24 @@ use crate::domain::types::FabricError;
 use crate::infrastructure::cloudflare::CasPutOutcome;
 use crate::infrastructure::CloudflareR2Client;
 
-/// RAII cross-process lockfile guard. Deletes the lockfile on drop.
-pub struct DiskFileLock(PathBuf);
+/// RAII cross-process lockfile guard. Deletes the lockfile only if its ownership token matches.
+pub struct DiskFileLock {
+    path: PathBuf,
+    token: String,
+}
 
 impl Drop for DiskFileLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if let Ok(contents) = fs::read_to_string(&self.path) {
+            if contents.trim() == self.token {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
     }
+}
+
+std::thread_local! {
+    static IN_CF_BRIDGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 type CfRuntimeJob = Box<dyn FnOnce(&tokio::runtime::Runtime) + Send + 'static>;
@@ -34,13 +45,30 @@ pub(crate) type CfStaleCheckResult = Option<(String, Option<Vec<u8>>)>;
 
 /// Executes any Cloudflare async future on a single dedicated background Tokio OS thread
 /// so synchronous storage/coordination traits never panic inside `#[tokio::test]` or
-/// single-threaded runtimes.
+/// single-threaded runtimes. Re-entrant calls inside a bridge worker execute on a one-off
+/// OS thread instead of self-deadlocking the pooled slot.
 pub(crate) fn run_on_cf_bridge<F, Fut, T>(f: F) -> Result<T, FabricError>
 where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<T, FabricError>> + 'static,
     T: Send + 'static,
 {
+    if IN_CF_BRIDGE.with(|flag| flag.get()) {
+        return std::thread::Builder::new()
+            .name("r2-cf-reentrant".to_string())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| {
+                        FabricError::Internal(format!("reentrant runtime init failed: {e}"))
+                    })?;
+                rt.block_on(f())
+            })
+            .map_err(|e| FabricError::Internal(format!("spawn r2-cf-reentrant failed: {e}")))?
+            .join()
+            .map_err(|_| FabricError::Internal("r2-cf-reentrant thread panicked".to_string()))?;
+    }
     static POOL: std::sync::OnceLock<CfWorkerPool> = std::sync::OnceLock::new();
     let pool_res = POOL.get_or_init(|| {
         const WORKERS: usize = 4;
@@ -56,9 +84,11 @@ where
                     else {
                         return;
                     };
+                    IN_CF_BRIDGE.with(|flag| flag.set(true));
                     while let Ok(job) = rx.recv() {
                         job(&rt);
                     }
+                    IN_CF_BRIDGE.with(|flag| flag.set(false));
                 })
                 .map_err(|e| format!("spawn r2-cf-sync-bridge-{idx} failed: {e}"))?;
             senders.push(tx);
@@ -110,8 +140,17 @@ pub(crate) fn acquire_lock_at(
         {
             Ok(mut file) => {
                 use std::io::Write;
-                let _ = writeln!(file, "pid={}", std::process::id());
-                return Ok(DiskFileLock(lock_path));
+                let token = format!(
+                    "pid={}:tok={}",
+                    std::process::id(),
+                    uuid::Uuid::new_v4().simple()
+                );
+                let _ = write!(file, "{token}");
+                let _ = file.flush();
+                return Ok(DiskFileLock {
+                    path: lock_path,
+                    token,
+                });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 if let Ok(meta) = fs::metadata(&lock_path) {
@@ -265,4 +304,80 @@ pub(crate) fn cf_release_lease_blocking(
         }
         Ok(())
     })
+}
+
+/// Atomically writes `data` to `target` only if it does not already exist on disk.
+/// Returns `true` if created, `false` if already present.
+pub(crate) fn write_new_file_exclusive(target: &std::path::Path, data: &[u8]) -> bool {
+    if target.is_file() {
+        return false;
+    }
+    if let Some(parent) = target.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        target.file_name().and_then(|n| n.to_str()).unwrap_or("obj"),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp_path = target.with_file_name(tmp_name);
+    if fs::write(&tmp_path, data).is_ok() {
+        let created = match fs::hard_link(&tmp_path, target) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(_) => {
+                use std::io::Write;
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)
+                {
+                    Ok(mut f) => f.write_all(data).is_ok(),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+                    Err(_) => false,
+                }
+            }
+        };
+        let _ = fs::remove_file(&tmp_path);
+        return created;
+    }
+    let _ = fs::remove_file(&tmp_path);
+    false
+}
+
+/// Recursively collects persisted object keys matching `prefix` beneath `root`.
+pub(crate) fn collect_keys_under_prefix(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    prefix: &str,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_keys_under_prefix(root, &path, prefix, out);
+        } else if path.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name.contains(".tmp.") {
+                    continue;
+                }
+            }
+            if let Ok(rel) = path.strip_prefix(root) {
+                let key = rel
+                    .components()
+                    .filter_map(|c| match c {
+                        std::path::Component::Normal(os) => os.to_str(),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if key.starts_with(prefix) {
+                    out.insert(key);
+                }
+            }
+        }
+    }
 }

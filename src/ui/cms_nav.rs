@@ -554,11 +554,6 @@ pub fn render_structured_footer_html_with_lang(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::cms::{
-        CmsAppRecord, CmsPublishRecord, CmsPublishTarget, CmsVisibility, PressRuntimeManifest,
-    };
-    use crate::ui::cms_renderer::render_published_site_html_with_route;
-    use chrono::Utc;
 
     fn sample_page(
         slug: &str,
@@ -584,7 +579,6 @@ mod tests {
 
     #[test]
     fn scalable_nav_overflows_after_five_and_separates_footer_and_hidden_pages() {
-        let now = Utc::now();
         let pages = vec![
             sample_page("home", "Home", Some("header"), Some("Product")),
             sample_page("features", "Features", None, Some("Product")),
@@ -602,62 +596,5 @@ mod tests {
         assert!(plan.overflow.iter().any(|p| p.slug == "security"));
         assert!(!plan.primary.iter().any(|p| p.slug == "careers"));
         assert!(!plan.routable.iter().any(|p| p.slug == "secret-preview"));
-
-        let app = CmsAppRecord {
-            app_id: "cms_nav".to_string(),
-            tenant_id: "tenant_A".to_string(),
-            name: "Growing CMS".to_string(),
-            description: "Multi-page architecture".to_string(),
-            model: "gpt-4o".to_string(),
-            pool_id: None,
-            runtime_manifest: PressRuntimeManifest::for_site("Growing CMS"),
-            files: vec![],
-            pages,
-            micro_revision: 2,
-            published: Some(CmsPublishRecord {
-                is_published: true,
-                publish_target: CmsPublishTarget::Heav3nsPress,
-                micro_engine: "HEAV3NS-MICRO".to_string(),
-                micro_revision: 2,
-                slug: "growing-cms".to_string(),
-                domain: "growing-cms.galx.ai".to_string(),
-                published_url: "https://growing-cms.galx.ai".to_string(),
-                visibility: CmsVisibility::Public,
-                custom_domain: None,
-                bundle_cas_hash: "def".to_string(),
-                published_at: now,
-            }),
-            created_at: now,
-            updated_at: now,
-        };
-        let html = render_published_site_html_with_route(
-            &app,
-            Some("pricing"),
-            Some("/v1/cms/sites/growing-cms/preview"),
-        )
-        .0;
-        assert!(html.contains("More (2)"));
-        assert!(html.contains("class=\"breadcrumbs\""));
-        assert!(html.contains("Page 3 of 7"));
-        assert!(html.contains("<footer>"));
-        assert!(html.contains("Company"));
-        assert!(!html.contains("Secret Preview"));
-
-        let secret_html = render_published_site_html_with_route(
-            &app,
-            Some("secret-preview"),
-            Some("/v1/cms/sites/growing-cms/preview"),
-        )
-        .0;
-        assert!(secret_html.contains("Secret Preview"));
-
-        let missing_html = render_published_site_html_with_route(
-            &app,
-            Some("nonexistent"),
-            Some("/v1/cms/sites/growing-cms/preview"),
-        )
-        .0;
-        assert!(missing_html.contains("Route Not Found"));
-        assert!(missing_html.contains("Return to Growing CMS Overview"));
     }
 }

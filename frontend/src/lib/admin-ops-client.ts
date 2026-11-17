@@ -5,6 +5,15 @@ import type { AppSettings } from "@/types/galxai";
 
 export type AccountKind = "customer" | "staff";
 
+export type PublishState =
+  | "draft"
+  | "validated"
+  | "approved"
+  | "scheduled"
+  | "published"
+  | "unpublished"
+  | "retired";
+
 export type CmsRole =
   | "site_owner"
   | "ops_admin"
@@ -70,7 +79,7 @@ export interface CmsProductRecord {
   active: boolean;
   supplier_id?: string;
   slug?: string;
-  publish_state?: "draft" | "review" | "scheduled" | "published" | "unpublished" | "retired";
+  publish_state?: PublishState;
   published_version?: number;
 }
 
@@ -479,7 +488,7 @@ export function expireReservations(
   token: string,
   tenantBearer?: string,
 ) {
-  return portalFetch<{ released_count: number }>(baseUrl, siteRef, "/ops/inventory/expire-reservations", {
+  return portalFetch<{ released: number }>(baseUrl, siteRef, "/ops/inventory/expire-reservations", {
     method: "POST",
     portalToken: token,
     tenantBearer,
@@ -494,6 +503,7 @@ export function resolveException(
   exceptionId: string,
   resolutionNote: string,
   tenantBearer?: string,
+  status: "resolved" | "ignored" = "resolved",
 ) {
   return portalFetch<OperationalExceptionRecord>(
     baseUrl,
@@ -503,7 +513,7 @@ export function resolveException(
       method: "POST",
       portalToken: token,
       tenantBearer,
-      body: { resolution_note: resolutionNote },
+      body: { status, resolution_note: resolutionNote },
     },
   );
 }

@@ -161,8 +161,18 @@ export function findUpsertIndex(rows, op, values, conditions) {
  * @returns {WriteOp[]}
  */
 export function sortOperationsForFlush(ops) {
+  const tableMinPriority = new Map();
+  for (const op of ops) {
+    const tbl = String(op.table);
+    const prio = LAYER_PRIORITY[op.layer ?? "plumbing"] ?? LAYER_PRIORITY.plumbing;
+    const prev = tableMinPriority.get(tbl);
+    if (prev === undefined || prio < prev) tableMinPriority.set(tbl, prio);
+  }
   return [...ops].sort((a, b) => {
-    const delta = LAYER_PRIORITY[a.layer ?? "plumbing"] - LAYER_PRIORITY[b.layer ?? "plumbing"];
-    return delta || String(a.table).localeCompare(String(b.table));
+    const tblA = String(a.table);
+    const tblB = String(b.table);
+    if (tblA === tblB) return 0;
+    const delta = tableMinPriority.get(tblA) - tableMinPriority.get(tblB);
+    return delta || tblA.localeCompare(tblB);
   });
 }

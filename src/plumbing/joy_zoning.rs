@@ -116,11 +116,24 @@ pub fn get_path_layer(file_path: &str) -> ArchitecturalLayer {
         ArchitecturalLayer::Plumbing
     } else if normalized.contains("src/ui/") || normalized.ends_with("/src/ui.rs") {
         ArchitecturalLayer::Ui
-    } else if let Some(content_tag) = std::fs::read_to_string(file_path)
-        .ok()
-        .and_then(|c| parse_layer_tag(&c))
+    } else if normalized.ends_with("/src/execution.rs")
+        || normalized == "src/execution.rs"
+        || normalized.ends_with("/src/federation.rs")
+        || normalized == "src/federation.rs"
+        || normalized.ends_with("/src/lib.rs")
+        || normalized == "src/lib.rs"
     {
-        content_tag
+        ArchitecturalLayer::Core
+    } else if normalized.ends_with("/src/api.rs")
+        || normalized == "src/api.rs"
+        || normalized.ends_with("/src/main.rs")
+        || normalized == "src/main.rs"
+        || normalized.starts_with("tests/")
+        || normalized.contains("/tests/")
+        || normalized.starts_with("bin/")
+        || normalized.starts_with("docs/")
+    {
+        ArchitecturalLayer::Ui
     } else {
         ArchitecturalLayer::Infrastructure
     }

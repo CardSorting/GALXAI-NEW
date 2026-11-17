@@ -342,10 +342,10 @@ impl SimulationEngine {
         let legacy_cas = legacy_run(ExecutionStrategy::CasOnly, legacy_mixed_requests.clone());
         let legacy_full = legacy_run(ExecutionStrategy::FullGalx, legacy_mixed_requests.clone());
         let legacy_adaptive = legacy_run(ExecutionStrategy::AdaptiveGalx, legacy_mixed_requests);
-        let selected_economic_bills = Some((
+        let (direct_bill, full_bill) = (
             bill_report(&legacy_direct, &base_profile),
             bill_report(&legacy_full, &base_profile),
-        ));
+        );
         let legacy_ablation_bills = [
             ("direct", bill_report(&legacy_direct, &base_profile)),
             ("joyride_only", bill_report(&legacy_joyride, &base_profile)),
@@ -404,7 +404,6 @@ impl SimulationEngine {
             full_p95_latency_ticks: legacy_full.performance.p95_latency_ticks,
         });
 
-        let (direct_bill, full_bill) = selected_economic_bills.unwrap_or_default();
         let modeled_db_ratio =
             safe_reduction_ratio(direct_bill.database_total(), full_bill.database_total());
         let modeled_other_ratio = safe_reduction_ratio(

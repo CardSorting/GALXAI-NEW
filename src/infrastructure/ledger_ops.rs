@@ -53,7 +53,7 @@ impl D1Ledger {
                 run_id: run_id.to_string(),
                 status: updated_run.status,
             },
-            &guard,
+            &mut guard,
         );
         Ok(updated_run)
     }
@@ -85,7 +85,9 @@ impl D1Ledger {
                 actual: run.tenant_id.clone(),
             });
         }
-        if run.attempt_id.is_some() || run.status != RunStatus::Dispatched {
+        if run.attempt_id.is_some()
+            || !matches!(run.status, RunStatus::Reserved | RunStatus::Dispatched)
+        {
             return Err(FabricError::DuplicateExecutionClaim {
                 run_id: run_id.to_string(),
             });
@@ -100,7 +102,7 @@ impl D1Ledger {
                 attempt_id: attempt_id.clone(),
                 status: updated.status,
             },
-            &guard,
+            &mut guard,
         );
         Ok((updated, attempt_id))
     }
@@ -144,7 +146,7 @@ impl D1Ledger {
                 attempt_id: att.to_string(),
                 status: updated.status,
             },
-            &guard,
+            &mut guard,
         );
         Ok((updated, att.to_string()))
     }
@@ -156,6 +158,25 @@ impl D1Ledger {
         run_id: &str,
         manifest_key: String,
         usage: UsageRecord,
+    ) -> Result<ExecutionRun, FabricError> {
+        self.commit_terminal_success_with_billable_tokens(
+            tenant_id,
+            run_id,
+            manifest_key,
+            usage,
+            None,
+        )
+    }
+
+    /// Settle terminal success outcome with explicit billable upstream quota token override
+    /// (e.g., `Some(0)` when satisfied from JoyRide or SingleFlight without an upstream call).
+    pub fn commit_terminal_success_with_billable_tokens(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+        manifest_key: String,
+        usage: UsageRecord,
+        billable_tokens_override: Option<u64>,
     ) -> Result<ExecutionRun, FabricError> {
         let mut guard = self.state.write();
         let run = guard
@@ -195,7 +216,11 @@ impl D1Ledger {
         } else {
             shard_id.clone()
         };
-        let total_tokens = usage.total_tokens as u64;
+        let total_tokens = billable_tokens_override.unwrap_or(if shard_id.is_empty() {
+            0
+        } else {
+            usage.total_tokens as u64
+        });
 
         let attribution = AttributionRecord {
             attribution_id: format!("attr_{}", Uuid::new_v4().simple()),
@@ -214,7 +239,7 @@ impl D1Ledger {
                 run: updated_run.clone(),
                 attribution,
             },
-            &guard,
+            &mut guard,
         );
         drop(guard);
 
@@ -223,23 +248,23 @@ impl D1Ledger {
         Ok(updated_run)
     }
 
-    /// Hydrates `shards`, `workload_pools`, and `tenant_tokens` from Cloudflare D1 on startup
-    /// so a freshly started or scaled container has full control-plane state.
+    /// Hydrates `shards`, `workload_pools`, tier assignments, quotas, usage counters,
+    /// and `tenant_tokens` from Cloudflare D1 on startup so fresh containers match edge state.
     pub async fn hydrate_startup_from_cloudflare(&self) -> Result<usize, FabricError> {
         let Some(ref d1) = self.cf_d1 else {
             return Ok(0);
         };
         let mut loaded_count = 0usize;
 
-        if let Ok(rows) = d1
+        let shard_rows = d1
             .query(
                 "SELECT shard_id, tenant_id, provider, max_concurrency, credential_revision, credential_nonce_hex, credential_ciphertext_hex, capabilities_json, provider_config_json, enabled, cooldown_until FROM shards",
                 vec![],
             )
-            .await
+            .await?;
         {
             let mut guard = self.state.write();
-            for row in rows {
+            for row in shard_rows {
                 if let Some(shard) = parse_shard_row(&row) {
                     guard.shards.insert(shard.shard_id.clone(), shard);
                     loaded_count += 1;
@@ -247,18 +272,143 @@ impl D1Ledger {
             }
         }
 
-        if let Ok(rows) = d1
+        let pool_rows = d1
             .query(
                 "SELECT pool_id, tenant_id, name, required_capabilities_json, supported_models_json, selection_policy, max_pool_concurrency, shard_ids_json FROM workload_pools",
+                vec![],
+            )
+            .await?;
+        {
+            let mut guard = self.state.write();
+            for row in pool_rows {
+                if let Some(pool) = parse_pool_row(&row) {
+                    guard.pools.insert(pool.pool_id.clone(), pool);
+                    loaded_count += 1;
+                }
+            }
+        }
+
+        if let Ok(rows) = d1
+            .query("SELECT token_hash, tenant_id FROM tenant_tokens", vec![])
+            .await
+        {
+            let mut guard = self.state.write();
+            for row in rows {
+                if let (Some(h), Some(tid)) = (
+                    row.get("token_hash").and_then(|v| v.as_str()),
+                    row.get("tenant_id").and_then(|v| v.as_str()),
+                ) {
+                    guard
+                        .tenant_tokens
+                        .insert(format!("sha256:{h}"), tid.to_string());
+                    loaded_count += 1;
+                }
+            }
+        }
+
+        if let Ok(rows) = d1
+            .query(
+                "SELECT tenant_id, plan_tier FROM tenants WHERE status = 'active'",
                 vec![],
             )
             .await
         {
             let mut guard = self.state.write();
             for row in rows {
-                if let Some(pool) = parse_pool_row(&row) {
-                    guard.pools.insert(pool.pool_id.clone(), pool);
-                    loaded_count += 1;
+                if let (Some(tid), Some(tier_str)) = (
+                    row.get("tenant_id").and_then(|v| v.as_str()),
+                    row.get("plan_tier").and_then(|v| v.as_str()),
+                ) {
+                    if !guard.tier_assignments.contains_key(tid) {
+                        if let Some(tier) = crate::domain::types::InferenceTierKind::parse(tier_str)
+                        {
+                            let mut q =
+                                crate::domain::types::AccountTierQuota::default_for_tenant(tid);
+                            q.tier = tier;
+                            guard.tier_assignments.insert(tid.to_string(), q);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(rows) = d1
+            .query(
+                "SELECT tenant_id, account_id, tier_id, custom_max_shards, custom_daily_run_limit, custom_daily_token_limit FROM account_tier_assignments",
+                vec![],
+            )
+            .await
+        {
+            let mut guard = self.state.write();
+            for row in rows {
+                if let (Some(tid), Some(tier_str)) = (
+                    row.get("tenant_id").and_then(|v| v.as_str()),
+                    row.get("tier_id").and_then(|v| v.as_str()),
+                ) {
+                    if let Some(tier) = crate::domain::types::InferenceTierKind::parse(tier_str) {
+                        let q = crate::domain::types::AccountTierQuota {
+                            tenant_id: tid.to_string(),
+                            account_id: row.get("account_id").and_then(|v| v.as_str()).map(ToString::to_string),
+                            tier,
+                            custom_max_shards: row.get("custom_max_shards").and_then(|v| v.as_u64()).map(|v| v as usize),
+                            custom_daily_run_limit: row.get("custom_daily_run_limit").and_then(|v| v.as_u64()),
+                            custom_daily_token_limit: row.get("custom_daily_token_limit").and_then(|v| v.as_u64()),
+                        };
+                        guard.tier_assignments.insert(tid.to_string(), q);
+                        loaded_count += 1;
+                    }
+                }
+            }
+        }
+
+        if let Ok(rows) = d1
+            .query(
+                "SELECT tenant_id, shard_id, window_date, daily_run_limit, daily_token_limit, runs_used, tokens_used FROM shard_quotas",
+                vec![],
+            )
+            .await
+        {
+            let mut guard = self.state.write();
+            for row in rows {
+                if let (Some(tid), Some(sid), Some(wd)) = (
+                    row.get("tenant_id").and_then(|v| v.as_str()),
+                    row.get("shard_id").and_then(|v| v.as_str()),
+                    row.get("window_date").and_then(|v| v.as_str()),
+                ) {
+                    guard.shard_quotas.insert(
+                        (tid.to_string(), sid.to_string()),
+                        crate::domain::types::ShardQuotaState {
+                            tenant_id: tid.to_string(),
+                            shard_id: sid.to_string(),
+                            window_date: wd.to_string(),
+                            daily_run_limit: row.get("daily_run_limit").and_then(|v| v.as_u64()),
+                            daily_token_limit: row.get("daily_token_limit").and_then(|v| v.as_u64()),
+                            runs_used: row.get("runs_used").and_then(|v| v.as_u64()).unwrap_or(0),
+                            tokens_used: row.get("tokens_used").and_then(|v| v.as_u64()).unwrap_or(0),
+                        },
+                    );
+                }
+            }
+        }
+
+        if let Ok(rows) = d1
+            .query(
+                "SELECT tenant_id, window_date, runs_used, tokens_used FROM tenant_usage_counters",
+                vec![],
+            )
+            .await
+        {
+            let mut guard = self.state.write();
+            for row in rows {
+                if let (Some(tid), Some(wd)) = (
+                    row.get("tenant_id").and_then(|v| v.as_str()),
+                    row.get("window_date").and_then(|v| v.as_str()),
+                ) {
+                    let r = row.get("runs_used").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let t = row.get("tokens_used").and_then(|v| v.as_u64()).unwrap_or(0);
+                    guard
+                        .tenant_daily_usage
+                        .insert((tid.to_string(), wd.to_string()), (r, t));
                 }
             }
         }
@@ -285,7 +435,7 @@ impl D1Ledger {
         if needs_run {
             let rows = d1
                 .query(
-                    "SELECT run_id, tenant_id, idempotency_key, model, provider, pool_id, shard_id, lease_id, attempt_id, status, result_manifest_key, usage_json, error_message, created_at, completed_at FROM execution_runs WHERE run_id = ?1 AND tenant_id = ?2",
+                    "SELECT * FROM execution_runs WHERE run_id = ?1 AND tenant_id = ?2",
                     vec![serde_json::json!(run_id), serde_json::json!(tenant_id)],
                 )
                 .await?;
@@ -427,7 +577,7 @@ impl D1Ledger {
                 &LedgerWalEntry::EnsureDispatchedUnclaimed {
                     run_id: run_id.to_string(),
                 },
-                &guard,
+                &mut guard,
             );
             return Ok(Some(updated_run));
         }
@@ -486,7 +636,7 @@ impl D1Ledger {
                 shard: shard.clone(),
                 cred,
             },
-            &guard,
+            &mut guard,
         );
         Ok(Some(shard))
     }
@@ -515,7 +665,7 @@ impl D1Ledger {
                 nonce_hex: shard.credential.nonce_hex.clone(),
                 ciphertext_hex: shard.credential.ciphertext_hex.clone(),
             };
-            self.append_wal_locked(&LedgerWalEntry::UpsertShard { shard, cred }, &guard);
+            self.append_wal_locked(&LedgerWalEntry::UpsertShard { shard, cred }, &mut guard);
         }
     }
 
@@ -554,7 +704,7 @@ impl D1Ledger {
                 shard: cloned.clone(),
                 cred,
             },
-            &guard,
+            &mut guard,
         );
         Ok(cloned)
     }
@@ -579,7 +729,7 @@ impl D1Ledger {
                 &LedgerWalEntry::InvalidateIdempotentRun {
                     run_id: run_id.to_string(),
                 },
-                &guard,
+                &mut guard,
             );
         }
     }

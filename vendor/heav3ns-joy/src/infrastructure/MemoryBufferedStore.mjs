@@ -34,6 +34,10 @@ export class MemoryBufferedStore extends IBufferedStore {
     rows.set(this.#rowId(table, row), { ...row });
   }
 
+  validateRow(table, row) {
+    return this.#rowId(table, row);
+  }
+
   deleteRow(table, row) {
     return this.#tables.get(table)?.delete(this.#rowId(table, row)) ?? false;
   }

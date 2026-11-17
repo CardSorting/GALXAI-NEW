@@ -34,12 +34,18 @@ impl CmsOpsStore {
         let now = Utc::now();
         let mut rebuilt = Vec::new();
         for prod in &state.products {
-            let avail: i64 = state
-                .inventory
-                .iter()
-                .filter(|l| l.product_id == prod.product_id)
-                .map(InventoryLevel::available)
-                .sum();
+            let avail: i64 = if !prod.active
+                || prod.publish_state == crate::domain::types::PublishState::Retired
+            {
+                0
+            } else {
+                state
+                    .inventory
+                    .iter()
+                    .filter(|l| l.product_id == prod.product_id)
+                    .map(InventoryLevel::available)
+                    .sum()
+            };
             let snap = prod.published_snapshot.as_ref();
             rebuilt.push(SearchProjectionDoc {
                 product_id: prod.product_id.clone(),
@@ -98,12 +104,18 @@ impl CmsOpsStore {
         let mut stale = Vec::new();
         let mut leaks = Vec::new();
         for prod in &state.products {
-            let avail: i64 = state
-                .inventory
-                .iter()
-                .filter(|l| l.product_id == prod.product_id)
-                .map(InventoryLevel::available)
-                .sum();
+            let avail: i64 = if !prod.active
+                || prod.publish_state == crate::domain::types::PublishState::Retired
+            {
+                0
+            } else {
+                state
+                    .inventory
+                    .iter()
+                    .filter(|l| l.product_id == prod.product_id)
+                    .map(InventoryLevel::available)
+                    .sum()
+            };
             match state
                 .product_projections
                 .search_index

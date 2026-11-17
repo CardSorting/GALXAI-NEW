@@ -17,7 +17,7 @@
     "heal": "node bin/joy-check.mjs . --heal",
     "fmt:check": "cargo fmt --all -- --check",
     "test": "cargo test",
-    "lint:clippy": "cargo clippy --all-targets --all-features",
+    "lint:clippy": "cargo clippy --all-targets --all-features -- -D warnings",
     "joy-check": "node bin/joy-check.mjs . --theme strict",
     "docs:check": "node bin/docs-check.mjs .",
     "sim": "node bin/joy-sim.mjs",

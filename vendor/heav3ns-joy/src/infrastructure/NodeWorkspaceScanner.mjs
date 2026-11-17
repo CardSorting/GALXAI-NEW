@@ -46,8 +46,13 @@ const DEFAULT_IGNORED_DIRS = new Set([
   ".next",
   ".turbo",
   "__pycache__",
-  "target"
+  "target",
+  ".joy-state"
 ]);
+
+function isTransientIgnoredDir(name) {
+  return DEFAULT_IGNORED_DIRS.has(name) || /^\.commission.*-build$/i.test(name);
+}
 
 export class NodeWorkspaceScanner extends IWorkspaceScanner {
   constructor() {
@@ -87,7 +92,26 @@ export class NodeWorkspaceScanner extends IWorkspaceScanner {
       }
     }
 
-    // Load TypeScript / JavaScript compilerOptions.paths aliases (including `extends` chains)
+    // Load `.joyignore` exclusion rules early so nested tsconfig discovery skips excluded dirs
+    const joyIgnorePath = path.join(resolvedRoot, ".joyignore");
+    if (fs.existsSync(joyIgnorePath)) {
+      try {
+        const lines = fs
+          .readFileSync(joyIgnorePath, "utf8")
+          .split(/\r?\n/)
+          .map((l) => l.replace(/#.*$/, "").trim())
+          .filter(Boolean);
+        merged.exclude = Array.from(new Set([...(merged.exclude || []), ...lines]));
+      } catch {
+        // Ignore unreadable .joyignore
+      }
+    }
+
+    // Load TypeScript / JavaScript compilerOptions.paths aliases (nested subprojects first, root last)
+    const nestedConfigs = this.#findNestedTsConfigs(resolvedRoot, merged.exclude || []);
+    for (const cfgPath of nestedConfigs) {
+      this.#loadTsConfigAliases(resolvedRoot, cfgPath, merged, new Set());
+    }
     for (const cfgName of ["tsconfig.json", "jsconfig.json"]) {
       const cfgPath = path.join(resolvedRoot, cfgName);
       if (fs.existsSync(cfgPath)) {
@@ -134,21 +158,6 @@ export class NodeWorkspaceScanner extends IWorkspaceScanner {
         }
       } catch {
         // Ignore unreadable go.mod
-      }
-    }
-
-    // Load `.joyignore` exclusion rules if present
-    const joyIgnorePath = path.join(resolvedRoot, ".joyignore");
-    if (fs.existsSync(joyIgnorePath)) {
-      try {
-        const lines = fs
-          .readFileSync(joyIgnorePath, "utf8")
-          .split(/\r?\n/)
-          .map((l) => l.replace(/#.*$/, "").trim())
-          .filter(Boolean);
-        merged.exclude = Array.from(new Set([...(merged.exclude || []), ...lines]));
-      } catch {
-        // Ignore unreadable .joyignore
       }
     }
 
@@ -215,7 +224,7 @@ export class NodeWorkspaceScanner extends IWorkspaceScanner {
         }
 
         if (isDir) {
-          if (DEFAULT_IGNORED_DIRS.has(entry.name)) {
+          if (isTransientIgnoredDir(entry.name)) {
             continue;
           }
           walk(fullPath);
@@ -552,6 +561,40 @@ export class NodeWorkspaceScanner extends IWorkspaceScanner {
       i += 1;
     }
     return out.replace(/,\s*([}\]])/g, "$1");
+  }
+
+  /**
+   * Finds nested subproject `tsconfig.json` / `jsconfig.json` files (depth 1..3),
+   * skipping ignored/excluded directories, sorted deepest-first.
+   * @param {string} resolvedRoot
+   * @param {string[]} excludePatterns
+   * @returns {string[]}
+   */
+  #findNestedTsConfigs(resolvedRoot, excludePatterns) {
+    const found = [];
+    const walkDirs = (dir, depth) => {
+      if (depth > 3) return;
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (!entry.isDirectory() || isTransientIgnoredDir(entry.name)) continue;
+        const fullDir = path.join(dir, entry.name);
+        const relDir = normalizeSlashes(path.relative(resolvedRoot, fullDir));
+        if (this.#isExcluded(relDir, entry.name, excludePatterns)) continue;
+        for (const cfgName of ["tsconfig.json", "jsconfig.json"]) {
+          const cfgPath = path.join(fullDir, cfgName);
+          if (fs.existsSync(cfgPath)) found.push(cfgPath);
+        }
+        walkDirs(fullDir, depth + 1);
+      }
+    };
+    walkDirs(resolvedRoot, 1);
+    return found.sort((a, b) => b.split(path.sep).length - a.split(path.sep).length || a.localeCompare(b));
   }
 }
 

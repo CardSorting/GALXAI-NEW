@@ -21,6 +21,7 @@ use super::runner::{
 };
 use super::types::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_prepared(
     seed: u64,
     profile: &CapacityProfile,

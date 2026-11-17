@@ -150,11 +150,3 @@ impl ICredentialVault for CredentialVault {
         self.decrypt(tenant_id, shard_id, cred)
     }
 }
-
-pub fn sha256_hex(data: &[u8]) -> String {
-    crate::plumbing::crypto::sha256_hex(data)
-}
-
-pub fn is_valid_sha256_hex(h: &str) -> bool {
-    crate::plumbing::crypto::is_valid_sha256_hex(h)
-}

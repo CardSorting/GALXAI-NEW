@@ -4,7 +4,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-11-07
-- **Implementation**: [`src/domain/run.rs`](../../src/domain/run.rs), [`src/execution.rs`](../../src/execution.rs)
+- **Implementation**: [`src/domain/run/mod.rs`](../../src/domain/run/mod.rs), [`src/execution.rs`](../../src/execution.rs)
 
 ---
 

@@ -41,6 +41,38 @@ impl CmsOpsStore {
         else {
             return Err(FabricError::NotFound("product not found".to_string()));
         };
+        if let Some(ref repl_id) = req.replacement_product_id {
+            if repl_id == product_id {
+                return Err(FabricError::BadRequest(
+                    "replacement_product_id cannot reference the retiring product itself"
+                        .to_string(),
+                ));
+            }
+            let Some(repl_prod) = state.products.iter().find(|p| p.product_id == *repl_id) else {
+                return Err(FabricError::NotFound(
+                    "replacement product not found".to_string(),
+                ));
+            };
+            if repl_prod.publish_state == PublishState::Retired || !repl_prod.active {
+                return Err(FabricError::Conflict(
+                    "cannot retire into a retired or inactive replacement product".to_string(),
+                ));
+            }
+            let mut cursor = repl_prod.retired_into_product_id.as_deref();
+            for _ in 0..=state.products.len() {
+                let Some(next_id) = cursor else { break };
+                if next_id == product_id {
+                    return Err(FabricError::BadRequest(
+                        "replacement_product_id creates a retirement redirect cycle".to_string(),
+                    ));
+                }
+                cursor = state
+                    .products
+                    .iter()
+                    .find(|p| p.product_id == next_id)
+                    .and_then(|p| p.retired_into_product_id.as_deref());
+            }
+        }
         state.products[idx].publish_state = PublishState::Retired;
         state.products[idx].status = ProductLifecycleStatus::Archived;
         state.products[idx].active = false;
@@ -161,17 +193,41 @@ impl CmsOpsStore {
             Some(&req.source_product_id),
             CmsPermission::CatalogWrite,
         )?;
+        let Some(target_prod) = state
+            .products
+            .iter()
+            .find(|p| p.product_id == req.target_product_id)
+        else {
+            return Err(FabricError::NotFound(
+                "source or target product not found".to_string(),
+            ));
+        };
         if !state
             .products
             .iter()
             .any(|p| p.product_id == req.source_product_id)
-            || !state
-                .products
-                .iter()
-                .any(|p| p.product_id == req.target_product_id)
         {
             return Err(FabricError::NotFound(
                 "source or target product not found".to_string(),
+            ));
+        }
+        if target_prod.publish_state == PublishState::Retired {
+            return Err(FabricError::Conflict(
+                "cannot link relationship to a retired target product".to_string(),
+            ));
+        }
+        if matches!(
+            req.kind,
+            crate::domain::types::ProductRelationshipKind::Upgrade
+                | crate::domain::types::ProductRelationshipKind::Alternative
+                | crate::domain::types::ProductRelationshipKind::UpSell
+        ) && state.product_relationships.iter().any(|r| {
+            r.kind == req.kind
+                && r.source_product_id == req.target_product_id
+                && r.target_product_id == req.source_product_id
+        }) {
+            return Err(FabricError::BadRequest(
+                "directional product relationship creates a cycle".to_string(),
             ));
         }
         let rel = ProductRelationship {

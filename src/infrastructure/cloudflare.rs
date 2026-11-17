@@ -61,13 +61,24 @@ impl CloudflareAiGateway {
 }
 
 /// Cloudflare D1 REST API client for serverless SQLite queries.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CloudflareD1Client {
     http: reqwest::Client,
     base_url: String,
     account_id: String,
     database_id: String,
     api_token: String,
+}
+
+impl std::fmt::Debug for CloudflareD1Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudflareD1Client")
+            .field("base_url", &self.base_url)
+            .field("account_id", &self.account_id)
+            .field("database_id", &self.database_id)
+            .field("api_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,13 +167,24 @@ impl CloudflareD1Client {
 }
 
 /// Cloudflare Queues REST producer & pull-consumer client (no external broker required).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CloudflareQueueClient {
     http: reqwest::Client,
     base_url: String,
     account_id: String,
     queue_id: String,
     api_token: String,
+}
+
+impl std::fmt::Debug for CloudflareQueueClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudflareQueueClient")
+            .field("base_url", &self.base_url)
+            .field("account_id", &self.account_id)
+            .field("queue_id", &self.queue_id)
+            .field("api_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -304,13 +326,24 @@ pub enum CasPutOutcome {
 }
 
 /// Cloudflare R2 S3-compatible object store client with pure-Rust AWS SigV4 signing.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CloudflareR2Client {
     http: reqwest::Client,
     endpoint: String,
     bucket: String,
     access_key_id: String,
     secret_access_key: String,
+}
+
+impl std::fmt::Debug for CloudflareR2Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudflareR2Client")
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("access_key_id", &"[REDACTED]")
+            .field("secret_access_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl CloudflareR2Client {

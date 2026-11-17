@@ -117,7 +117,7 @@ const VERSIONS_M: &[VersionSpec] = &[
     },
     VersionSpec {
         version: 11,
-        max_bytes: 251,
+        max_bytes: 248,
         ecc_per_block: 30,
         blocks_g1: 4,
         data_g1: 50,
@@ -235,7 +235,7 @@ fn build_codewords(payload: &[u8], spec: &VersionSpec) -> Vec<u8> {
     }
 
     let capacity_bits = total_data * 8;
-    let term_bits = (capacity_bits - bit_pos).min(4);
+    let term_bits = capacity_bits.saturating_sub(bit_pos).min(4);
     push_bits(&mut raw, &mut bit_pos, 0, term_bits);
     let rem_bits = (8 - (bit_pos % 8)) % 8;
     push_bits(&mut raw, &mut bit_pos, 0, rem_bits);
@@ -348,8 +348,7 @@ impl QrGrid {
         let centers = spec.align_centers;
         for (i, &y) in centers.iter().enumerate() {
             for (j, &x) in centers.iter().enumerate() {
-                let corner = (i == 0 && j == 0)
-                    || (i == 0 && j == centers.len() - 1)
+                let corner = (i == 0 && (j == 0 || j == centers.len() - 1))
                     || (i == centers.len() - 1 && j == 0);
                 if !corner {
                     self.draw_alignment(x, y);

@@ -27,7 +27,7 @@ We separate **live event delivery** from **artifact durability**:
 1. **Live Fan-Out via `StreamHubDO`**:
    - [`StreamHubDO`](../../src/execution.rs#L27-L73) maintains an in-memory `tokio::sync::broadcast` channel and monotonic sequence counter per `(tenant_id, run_id)` while the run is active, and evicts the channel via `close_run` immediately upon run completion.
 2. **Immutable Sequenced Event Segments in `R2ObjectStore`**:
-   - Every emitted [`RunEvent`](../../src/domain/run.rs#L195-L200) (`run.started`, `response.delta`, `response.tool_call`, `run.completed`) is written to `tenants/{tenant_id}/runs/{run_id}/events/{seq:06}.json` using conditional write [`R2ObjectStore::put_if_absent`](../../src/storage.rs#L45-L53).
+   - Every emitted [`RunEvent`](../../src/domain/run/mod.rs) (`run.started`, `response.delta`, `response.tool_call`, `run.completed`) is written to `tenants/{tenant_id}/runs/{run_id}/events/{seq:06}.json` using conditional write [`R2ObjectStore::put_if_absent`](../../src/storage.rs#L45-L53).
    - Reconnecting clients pass `Last-Event-ID: <cursor>` to `GET /v1/runs/:run_id/events`, which invokes [`R2ObjectStore::list_event_segments(tenant_id, run_id, last_event_id)`](../../src/storage.rs#L100-L129) to replay only events with `id > cursor`.
 3. **Final Result & SHA-256 `ResultManifest`**:
    - Upon completion, [`R2ObjectStore::store_result_and_manifest`](../../src/storage.rs#L132-L174) persists `result.json` (`NormalizedResult`) and `manifest.json` (`ResultManifest`) containing `input_checksum_sha256`, `result_checksum_sha256`, ordered `event_segment_keys`, `usage`, and `terminal_status`.

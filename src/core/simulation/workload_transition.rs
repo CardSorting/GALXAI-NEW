@@ -191,7 +191,7 @@ impl TransitionWorkloadGenerator {
         let mut requests = Vec::with_capacity(total);
         let mut tick = 0u64;
 
-        let repetitive_keys: Vec<String> = (0..5).map(|k| format!("rep_key_{:02}", k)).collect();
+        let repetitive_keys: Vec<String> = (0..5).map(|k| format!("rep_key_{k:02}")).collect();
 
         for i in 0..total {
             tick += rng.gen_range_u64(1, 5);
@@ -205,15 +205,15 @@ impl TransitionWorkloadGenerator {
             let key = if !is_tenant_1 {
                 // Tenant 2 remains repetitive throughout
                 let idx = rng.gen_range_usize(0, repetitive_keys.len() - 1);
-                format!("{}:{}", tenant_id, repetitive_keys[idx])
+                format!("{tenant_id}:{}", repetitive_keys[idx])
             } else if i < switch_point {
                 // Tenant 1 starts repetitive
                 let idx = rng.gen_range_usize(0, repetitive_keys.len() - 1);
-                format!("{}:{}", tenant_id, repetitive_keys[idx])
+                format!("{tenant_id}:{}", repetitive_keys[idx])
             } else {
                 // Tenant 1 drifts into uniform random unique keys
                 let unique_id = rng.gen_range_u64(10000, 99999);
-                format!("{}:drift_key_{:05}", tenant_id, unique_id)
+                format!("{tenant_id}:drift_key_{unique_id:05}")
             };
 
             requests.push(SyntheticRequest {
@@ -222,7 +222,7 @@ impl TransitionWorkloadGenerator {
                 execution_identity: key.clone(),
                 arrival_tick: tick,
                 payload_bytes: 1024,
-                prompt: format!("Prompt for {}", key),
+                prompt: format!("Prompt for {key}"),
                 expected_tokens: 150,
                 idempotency_key: Some(format!("idem_drift_{:05}", i + 1)),
                 workspace_id: "ws_drift".to_string(),
@@ -253,7 +253,7 @@ impl TransitionWorkloadGenerator {
         let mut requests = Vec::with_capacity(total);
         let mut tick = 0u64;
 
-        let repetitive_keys: Vec<String> = (0..4).map(|k| format!("osc_key_{:02}", k)).collect();
+        let repetitive_keys: Vec<String> = (0..4).map(|k| format!("osc_key_{k:02}")).collect();
 
         for i in 0..total {
             tick += rng.gen_range_u64(1, 4);
@@ -264,7 +264,7 @@ impl TransitionWorkloadGenerator {
                 format!("tenant_01:{}", repetitive_keys[idx])
             } else {
                 let unique_id = rng.gen_range_u64(50000, 999999);
-                format!("tenant_01:osc_churn_{:06}", unique_id)
+                format!("tenant_01:osc_churn_{unique_id:06}")
             };
 
             requests.push(SyntheticRequest {
@@ -273,7 +273,7 @@ impl TransitionWorkloadGenerator {
                 execution_identity: key.clone(),
                 arrival_tick: tick,
                 payload_bytes: 1024,
-                prompt: format!("Oscillation prompt {}", key),
+                prompt: format!("Oscillation prompt {key}"),
                 expected_tokens: 120,
                 idempotency_key: Some(format!("idem_osc_{:05}", i + 1)),
                 workspace_id: "ws_osc".to_string(),

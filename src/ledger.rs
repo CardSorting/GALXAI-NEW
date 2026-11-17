@@ -2,10 +2,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -14,11 +12,14 @@ use crate::domain::types::{
     OutboxDispatchEntry, ProviderKind, RunStatus, Shard, ShardQuotaState, WorkloadPool,
 };
 use crate::infrastructure::{wal_entry_to_d1_sql, CloudflareD1Client};
-use crate::plumbing::{crypto::constant_time_eq, sync::SharedState};
+use crate::plumbing::{
+    crypto::{constant_time_eq, sha256_hex},
+    sync::SharedState,
+};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct LedgerState {
-    pub(crate) tenant_tokens: HashMap<String, String>, // bearer_token -> tenant_id
+    pub(crate) tenant_tokens: HashMap<String, String>, // bearer_token_hash ("sha256:...") or legacy raw -> tenant_id
     pub(crate) shards: HashMap<String, Shard>,
     pub(crate) pools: HashMap<String, WorkloadPool>,
     pub(crate) runs: HashMap<String, ExecutionRun>,
@@ -38,9 +39,13 @@ pub(crate) struct LedgerState {
         with = "crate::infrastructure::ledger_snapshot::tuple_key_map"
     )]
     pub(crate) shard_quotas: HashMap<(String, String), ShardQuotaState>,
+    #[serde(skip)]
+    pub(crate) last_applied_seq: u64,
+    #[serde(skip)]
+    pub(crate) compacted_seq: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistedCredential {
     pub(crate) revision: u32,
     pub(crate) nonce_hex: String,
@@ -61,6 +66,8 @@ pub(crate) struct PersistedLedgerSnapshot<'a> {
     pub(crate) tenant_daily_usage: &'a HashMap<(String, String), (u64, u64)>,
     #[serde(with = "crate::infrastructure::ledger_snapshot::tuple_key_map")]
     pub(crate) shard_quotas: &'a HashMap<(String, String), ShardQuotaState>,
+    #[serde(default)]
+    pub(crate) compacted_seq: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,9 +93,11 @@ pub(crate) struct LoadedLedgerSnapshot {
         with = "crate::infrastructure::ledger_snapshot::tuple_key_map"
     )]
     pub(crate) shard_quotas: HashMap<(String, String), ShardQuotaState>,
+    #[serde(default)]
+    pub(crate) compacted_seq: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum LedgerWalEntry {
     RegisterTenantToken {
         tenant_id: String,
@@ -160,7 +169,7 @@ type CfD1WriteSender = Arc<
     >,
 >;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct D1Ledger {
     pub(crate) state: SharedState<LedgerState>,
     pub(crate) snapshot_path: Option<PathBuf>,
@@ -168,6 +177,18 @@ pub struct D1Ledger {
     pub(crate) wal_count: Arc<AtomicUsize>,
     pub(crate) cf_d1: Option<Arc<CloudflareD1Client>>,
     pub(crate) cf_write_tx: CfD1WriteSender,
+}
+
+impl std::fmt::Debug for D1Ledger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("D1Ledger")
+            .field("snapshot_path", &self.snapshot_path)
+            .field("wal_path", &self.wal_path)
+            .field("wal_count", &self.wal_count)
+            .field("has_cf_d1", &self.cf_d1.is_some())
+            .field("tenant_tokens", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl D1Ledger {
@@ -324,20 +345,9 @@ impl D1Ledger {
         }
     }
 
-    pub(crate) fn append_wal_locked(&self, entry: &LedgerWalEntry, state: &LedgerState) {
+    pub(crate) fn append_wal_locked(&self, entry: &LedgerWalEntry, state: &mut LedgerState) {
         self.mirror_to_cloudflare(entry);
-        let Some(ref wal_path) = self.wal_path else {
-            return;
-        };
-        if let Ok(line) = serde_json::to_string(entry) {
-            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(wal_path) {
-                let _ = writeln!(f, "{line}");
-                let _ = f.flush();
-            }
-        }
-        if self.wal_count.fetch_add(1, Ordering::Relaxed) + 1 >= WAL_COMPACTION_THRESHOLD {
-            self.compact_locked(state);
-        }
+        self.write_wal_record_locked(entry, state, WAL_COMPACTION_THRESHOLD);
     }
 
     fn mirror_to_cloudflare(&self, entry: &LedgerWalEntry) {
@@ -374,30 +384,42 @@ impl D1Ledger {
     }
 
     pub fn register_tenant_token(&self, tenant_id: &str, token: &str) {
+        let token_key = format!("sha256:{}", sha256_hex(token.as_bytes()));
         let mut guard = self.state.write();
-        if let Some(existing_tid) = guard.tenant_tokens.get(token) {
+        if let Some(existing_tid) = guard
+            .tenant_tokens
+            .get(&token_key)
+            .or_else(|| guard.tenant_tokens.get(token))
+        {
             if existing_tid != tenant_id {
                 return;
             }
         }
         guard
             .tenant_tokens
-            .insert(token.to_string(), tenant_id.to_string());
+            .insert(token_key.clone(), tenant_id.to_string());
         self.append_wal_locked(
             &LedgerWalEntry::RegisterTenantToken {
                 tenant_id: tenant_id.to_string(),
-                token: token.to_string(),
+                token: token_key,
             },
-            &guard,
+            &mut guard,
         );
     }
 
     pub fn authenticate_token(&self, token: &str) -> Result<String, FabricError> {
+        let hashed = format!("sha256:{}", sha256_hex(token.as_bytes()));
         let guard = self.state.read();
         guard
             .tenant_tokens
             .iter()
-            .find(|(stored, _)| constant_time_eq(stored.as_bytes(), token.as_bytes()))
+            .find(|(stored, _)| {
+                if stored.starts_with("sha256:") {
+                    constant_time_eq(stored.as_bytes(), hashed.as_bytes())
+                } else {
+                    constant_time_eq(stored.as_bytes(), token.as_bytes())
+                }
+            })
             .map(|(_, tenant_id)| tenant_id.clone())
             .ok_or(FabricError::Unauthorized)
     }
@@ -418,8 +440,49 @@ impl D1Ledger {
             ciphertext_hex: shard.credential.ciphertext_hex.clone(),
         };
         guard.shards.insert(shard.shard_id.clone(), shard.clone());
-        self.append_wal_locked(&LedgerWalEntry::UpsertShard { shard, cred }, &guard);
+        self.append_wal_locked(&LedgerWalEntry::UpsertShard { shard, cred }, &mut guard);
         Ok(())
+    }
+
+    /// Atomically mutates an existing shard under `D1Ledger`'s write lock without clobbering
+    /// concurrent lease or cooldown state.
+    pub fn mutate_shard_for_tenant<F>(
+        &self,
+        tenant_id: &str,
+        shard_id: &str,
+        mutator: F,
+    ) -> Result<Shard, FabricError>
+    where
+        F: FnOnce(&mut Shard) -> Result<(), FabricError>,
+    {
+        let mut guard = self.state.write();
+        let updated = {
+            let shard = guard
+                .shards
+                .get_mut(shard_id)
+                .ok_or_else(|| FabricError::ShardNotFound(shard_id.to_string()))?;
+            if shard.tenant_id != tenant_id {
+                return Err(FabricError::CrossTenantAccess {
+                    expected: tenant_id.to_string(),
+                    actual: shard.tenant_id.clone(),
+                });
+            }
+            mutator(shard)?;
+            shard.clone()
+        };
+        let cred = PersistedCredential {
+            revision: updated.credential.revision,
+            nonce_hex: updated.credential.nonce_hex.clone(),
+            ciphertext_hex: updated.credential.ciphertext_hex.clone(),
+        };
+        self.append_wal_locked(
+            &LedgerWalEntry::UpsertShard {
+                shard: updated.clone(),
+                cred,
+            },
+            &mut guard,
+        );
+        Ok(updated)
     }
 
     pub fn get_shard_for_tenant(
@@ -475,7 +538,7 @@ impl D1Ledger {
             }
         }
         guard.pools.insert(pool.pool_id.clone(), pool.clone());
-        self.append_wal_locked(&LedgerWalEntry::UpsertPool { pool }, &guard);
+        self.append_wal_locked(&LedgerWalEntry::UpsertPool { pool }, &mut guard);
         Ok(())
     }
 
@@ -518,6 +581,25 @@ impl D1Ledger {
         provider: Option<ProviderKind>,
         required_capabilities: Vec<Capability>,
     ) -> (ExecutionRun, bool) {
+        self.create_or_get_idempotent_run_with_pool(
+            tenant_id,
+            idempotency_key,
+            model,
+            provider,
+            required_capabilities,
+            None,
+        )
+    }
+
+    pub fn create_or_get_idempotent_run_with_pool(
+        &self,
+        tenant_id: &str,
+        idempotency_key: Option<String>,
+        model: String,
+        provider: Option<ProviderKind>,
+        required_capabilities: Vec<Capability>,
+        requested_pool_id: Option<String>,
+    ) -> (ExecutionRun, bool) {
         let mut guard = self.state.write();
         if let Some(ref key) = idempotency_key {
             if let Some(existing_run_id) = guard
@@ -537,6 +619,7 @@ impl D1Ledger {
             tenant_id: tenant_id.to_string(),
             idempotency_key: idempotency_key.clone(),
             pool_id: None,
+            requested_pool_id,
             shard_id: None,
             lease_id: None,
             provider,
@@ -558,7 +641,7 @@ impl D1Ledger {
                 .insert((tenant_id.to_string(), key), run_id.clone());
         }
         guard.runs.insert(run_id, run.clone());
-        self.append_wal_locked(&LedgerWalEntry::CreateRun { run: run.clone() }, &guard);
+        self.append_wal_locked(&LedgerWalEntry::CreateRun { run: run.clone() }, &mut guard);
         (run, true)
     }
 
@@ -601,7 +684,7 @@ impl D1Ledger {
                 error_message: updated.error_message.clone(),
                 completed_at: updated.completed_at,
             },
-            &guard,
+            &mut guard,
         );
         Ok(updated)
     }
@@ -655,7 +738,7 @@ impl D1Ledger {
                 run: updated_run.clone(),
                 outbox: outbox_entry.clone(),
             },
-            &guard,
+            &mut guard,
         );
 
         Ok((updated_run, outbox_entry))

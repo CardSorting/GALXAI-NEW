@@ -41,8 +41,9 @@ pub use i18n::{
 pub use models::{CmsPageOverlay, CmsPublishTarget, CmsVisibility};
 pub use ops_auth::{
     authorize_role_change, authorize_staff, normalize_email, normalize_reason,
-    permissions_for_role, role_has_permission, validate_display_name, AccountKind, AuditOutcome,
-    AuditRecord, CmsPermission, CmsRole, PortalSession, PortalUser, UserStatus,
+    permissions_for_role, role_has_permission, sync_customer_profile_on_role_change,
+    validate_display_name, AccountKind, AuditOutcome, AuditRecord, CmsPermission, CmsRole,
+    PortalSession, PortalUser, UserStatus,
 };
 pub use ops_commands::*;
 pub use ops_commerce::*;

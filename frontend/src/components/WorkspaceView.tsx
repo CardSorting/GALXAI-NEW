@@ -242,7 +242,9 @@ export function WorkspaceView({
         !data ||
         typeof data !== "object" ||
         data.source !== "galxai-preview" ||
-        (app && data.previewId && data.previewId !== app.id)
+        !app ||
+        !data.previewId ||
+        data.previewId !== app.id
       ) {
         return;
       }

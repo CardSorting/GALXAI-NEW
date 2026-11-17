@@ -1,6 +1,7 @@
 // [LAYER: UI]
 
 import {
+  buildCmsContactChatRuntimeSource,
   buildCmsExplorerAndFooterSection,
   buildCmsMobileChromeSection,
 } from "./cms-app-chrome.ts";
@@ -78,6 +79,7 @@ export function App(): React.ReactElement {
       return attr;
     } catch { return ""; }
   })();
+${buildCmsContactChatRuntimeSource()}
 ${buildCmsPortalRuntimeSource()}
 
   useEffect(() => {
@@ -444,7 +446,7 @@ ${buildCmsPortalRuntimeSource()}
                   <button
                     key={chip}
                     type="button"
-                    onClick={() => setChatMsgs((prev) => [...prev, { id: String(Date.now()), from: "visitor", text: chip }])}
+                    onClick={() => void sendContactMessage(chip)}
                     className="rounded-full border border-[#0084ff]/40 bg-[#0084ff]/10 px-2.5 py-1 text-[11px] font-medium text-[#0084ff]"
                   >
                     {chip}
@@ -457,8 +459,8 @@ ${buildCmsPortalRuntimeSource()}
                 e.preventDefault();
                 const t = chatDraft.trim();
                 if (!t) return;
-                setChatMsgs((prev) => [...prev, { id: String(Date.now()), from: "visitor", text: t }]);
                 setChatDraft("");
+                void sendContactMessage(t);
               }}
               className="flex items-center gap-2 border-t border-current/10 p-3"
             >
@@ -471,7 +473,7 @@ ${buildCmsPortalRuntimeSource()}
               />
               <button
                 type="button"
-                onClick={() => setChatMsgs((prev) => [...prev, { id: String(Date.now()), from: "visitor", text: "👍" }])}
+                onClick={() => void sendContactMessage("👍")}
                 aria-label="Send thumbs up"
                 className="rounded-full bg-[#0084ff]/15 px-2.5 py-1.5 text-xs text-[#0084ff]"
               >

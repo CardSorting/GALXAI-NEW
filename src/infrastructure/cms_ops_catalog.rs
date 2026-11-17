@@ -8,7 +8,7 @@ use crate::domain::types::{
     normalize_email, validate_display_name, AccountKind, AdjustInventoryRequest, AuditOutcome,
     CmsCustomer, CmsOrder, CmsPermission, CmsProduct, CmsSupplier, CreateCustomerRequest,
     CreateProductRequest, CreateSupplierRequest, CustomerDetailView, FabricError, InventoryLevel,
-    MovementKind,
+    MovementKind, OpsSiteState,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 
@@ -320,6 +320,25 @@ impl CmsOpsStore {
         for m in &req.media {
             crate::domain::types::validate_product_media_url(&m.url)?;
         }
+        for pb in &req.price_books {
+            if pb.unit_price_cents < 0 {
+                return Err(FabricError::BadRequest(
+                    "price book unit_price_cents must be non-negative".to_string(),
+                ));
+            }
+        }
+        for v in &req.variants {
+            if v.sku.trim().is_empty()
+                || v.price_cents < 0
+                || v.min_qty <= 0
+                || v.max_qty.is_some_and(|mx| mx < v.min_qty)
+            {
+                return Err(FabricError::BadRequest(
+                    "variant requires non-empty SKU, non-negative price, and valid quantity bounds"
+                        .to_string(),
+                ));
+            }
+        }
         let status = req
             .status
             .unwrap_or(crate::domain::types::ProductLifecycleStatus::Active);
@@ -493,9 +512,13 @@ impl CmsOpsStore {
         let next_hand = level.on_hand.checked_add(req.delta).ok_or_else(|| {
             FabricError::BadRequest("inventory adjustment overflows i64".to_string())
         })?;
-        if next_hand < level.reserved {
+        let min_locked = level
+            .reserved
+            .saturating_add(level.damaged)
+            .saturating_add(level.quarantined);
+        if next_hand < min_locked {
             return Err(FabricError::Conflict(
-                "cannot reduce on_hand below active reserved stock".to_string(),
+                "cannot reduce on_hand below reserved, damaged, and quarantined stock".to_string(),
             ));
         }
         level.on_hand = next_hand;
@@ -550,5 +573,34 @@ impl CmsOpsStore {
         );
         self.save_state(slug, state)?;
         Ok(updated)
+    }
+
+    pub(crate) fn pick_warehouse_for_order(
+        state: &OpsSiteState,
+        product_qty_totals: &std::collections::BTreeMap<String, i64>,
+    ) -> String {
+        let has_stock = |wh_id: &str| {
+            product_qty_totals.iter().all(|(pid, needed)| {
+                state
+                    .inventory
+                    .iter()
+                    .find(|l| l.product_id == *pid && l.warehouse_id == wh_id)
+                    .is_some_and(|l| l.available() >= *needed)
+            })
+        };
+        if has_stock("wh_primary") {
+            return "wh_primary".to_string();
+        }
+        for wh in &state.warehouses {
+            if has_stock(&wh.warehouse_id) {
+                return wh.warehouse_id.clone();
+            }
+        }
+        for lvl in &state.inventory {
+            if has_stock(&lvl.warehouse_id) {
+                return lvl.warehouse_id.clone();
+            }
+        }
+        "wh_primary".to_string()
     }
 }

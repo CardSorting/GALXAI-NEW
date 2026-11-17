@@ -225,6 +225,9 @@ export function CmsAdminCatalogSection({
                 <option value="all">All states</option>
                 <option value="published">Published</option>
                 <option value="draft">Draft</option>
+                <option value="validated">Validated</option>
+                <option value="approved">Approved</option>
+                <option value="scheduled">Scheduled</option>
                 <option value="unpublished">Unpublished</option>
                 <option value="retired">Retired</option>
               </Select>
@@ -271,17 +274,30 @@ export function CmsAdminCatalogSection({
                   const whLevels = inventory.filter((i) => i.product_id === p.product_id);
                   const totalOnHand = whLevels.reduce((sum, i) => sum + i.on_hand, 0);
                   const totalReserved = whLevels.reduce((sum, i) => sum + i.reserved, 0);
-                  const totalCommitted = whLevels.reduce((sum, i) => sum + (i.committed ?? 0), 0);
                   const totalDamaged = whLevels.reduce((sum, i) => sum + (i.damaged ?? 0), 0);
                   const totalQuarantined = whLevels.reduce((sum, i) => sum + (i.quarantined ?? 0), 0);
-                  const avail = Math.max(0, totalOnHand - totalReserved - totalCommitted);
+                  const avail = whLevels.reduce(
+                    (sum, i) =>
+                      sum + Math.max(0, i.on_hand - i.reserved - (i.damaged ?? 0) - (i.quarantined ?? 0)),
+                    0,
+                  );
                   const hasOrderCustomer = isCustomer || customers.length > 0;
                   const canOrder = hasOrderCustomer && avail > 0 && (!p.publish_state || p.publish_state === "published");
                   const extra =
                     totalDamaged > 0 || totalQuarantined > 0
                       ? ` · ${totalDamaged} dmg · ${totalQuarantined} quar`
                       : "";
-                  const tone = p.publish_state === "retired" ? "danger" : p.publish_state === "unpublished" ? "warning" : p.publish_state === "draft" ? "info" : "success";
+                  const tone =
+                    p.publish_state === "retired"
+                      ? "danger"
+                      : p.publish_state === "unpublished"
+                        ? "warning"
+                        : p.publish_state === "draft" ||
+                            p.publish_state === "validated" ||
+                            p.publish_state === "approved" ||
+                            p.publish_state === "scheduled"
+                          ? "info"
+                          : "success";
                   return (
                     <tr key={p.product_id} className="border-b border-border/60">
                       <td className="py-2 pr-2">

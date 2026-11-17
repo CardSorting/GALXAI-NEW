@@ -114,6 +114,7 @@ Commission reports preserve their stated method, configuration, source artifacts
 - [Commission 7 OPERATOR RUNBOOK](COMMISSION-7-OPERATOR-RUNBOOK.md)
 - [Commission 7 RESEARCH FINDINGS](COMMISSION-7-RESEARCH-FINDINGS.md)
 - [Commission 7 THE ZENITH REPORT](COMMISSION-7-THE-ZENITH-REPORT.md)
+- [Commission 7 VERIFICATION APPENDIX](COMMISSION-7-VERIFICATION-APPENDIX.md)
 
 ### Commission 8
 

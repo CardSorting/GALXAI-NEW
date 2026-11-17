@@ -155,9 +155,36 @@ export class BroccoliDatabaseKernel {
      */
     async transaction(fn) {
         return this.mutex.runLocked(async () => {
-            const result = await fn();
-            await this.wal.flush();
-            return result;
+            const walPoint = await this.wal.captureRollbackPoint();
+            const frameIdxBefore = this.frameIndex;
+            const preTableNames = new Set(this.tables.keys());
+            const preSnapshots = new Map();
+            for (const [name, table] of this.tables.entries()) {
+                preSnapshots.set(name, table.createSnapshot());
+            }
+            try {
+                const result = await fn();
+                await this.wal.flush();
+                return result;
+            }
+            catch (error) {
+                for (const [name, snap] of preSnapshots.entries()) {
+                    const tbl = this.tables.get(name);
+                    if (tbl) {
+                        tbl.restoreSnapshot(snap);
+                    }
+                }
+                for (const [name, tbl] of [...this.tables.entries()]) {
+                    if (!preTableNames.has(name)) {
+                        tbl.records.clear();
+                        tbl.dispose?.();
+                        this.tables.delete(name);
+                    }
+                }
+                this.frameIndex = frameIdxBefore;
+                await this.wal.rollbackTo(walPoint);
+                throw error;
+            }
         });
     }
     /**
@@ -214,14 +241,19 @@ export class BroccoliDatabaseKernel {
                 return false;
             const inMemory = this.memorySnapshots.get(checkpointId);
             if (inMemory) {
+                for (const [tableName, table] of [...this.tables.entries()]) {
+                    if (!inMemory.has(tableName)) {
+                        table.clear();
+                        table.dispose?.();
+                        this.tables.delete(tableName);
+                    }
+                }
                 for (const [tableName, tableSnapshot] of inMemory.entries()) {
-                    const table = this.tables.get(tableName);
-                    if (table) {
-                        table.restoreSnapshot(tableSnapshot);
-                        await this.wal.appendFrame("CLEAR", tableName, "*");
-                        for (const [recordId, record] of tableSnapshot.entries()) {
-                            await this.wal.appendFrame("INSERT", tableName, recordId, record);
-                        }
+                    const table = this.getTable(tableName);
+                    table.restoreSnapshot(tableSnapshot);
+                    await this.wal.appendFrame("CLEAR", tableName, "*");
+                    for (const [recordId, record] of tableSnapshot.entries()) {
+                        await this.wal.appendFrame("INSERT", tableName, recordId, record);
                     }
                 }
                 await this.wal.appendFrame("ROLLBACK", "system", checkpointId, { source: "memory_cache" }, true);
@@ -261,6 +293,14 @@ export class BroccoliDatabaseKernel {
             const snapshotHash = hashCheckpointData(parsed.data);
             if (snapshotHash !== parsed.record.snapshotHash)
                 return false;
+            const checkpointTableNames = new Set(Object.keys(tables));
+            for (const [tableName, table] of [...this.tables.entries()]) {
+                if (!checkpointTableNames.has(tableName)) {
+                    table.clear();
+                    table.dispose?.();
+                    this.tables.delete(tableName);
+                }
+            }
             for (const [tableName, entries] of Object.entries(tables)) {
                 const table = this.getTable(tableName);
                 table.clear();

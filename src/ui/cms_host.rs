@@ -43,6 +43,7 @@ pub(crate) fn ssr_html_response(
         .status(status)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header("X-Content-Type-Options", "nosniff")
+        .header("X-Frame-Options", "SAMEORIGIN")
         .header("Referrer-Policy", "strict-origin-when-cross-origin");
     if let Some(cc) = cache_control {
         builder = builder.header(header::CACHE_CONTROL, cc);

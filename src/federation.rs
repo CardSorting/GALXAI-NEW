@@ -17,11 +17,21 @@ use crate::plumbing::sync::SharedState;
 pub struct ShardRegistry {
     ledger: D1Ledger,
     vault: CredentialVault,
+    allow_loopback_endpoints: bool,
 }
 
 impl ShardRegistry {
     pub fn new(ledger: D1Ledger, vault: CredentialVault) -> Self {
-        Self { ledger, vault }
+        Self {
+            ledger,
+            vault,
+            allow_loopback_endpoints: false,
+        }
+    }
+
+    pub fn with_allow_loopback_endpoints(mut self, allow: bool) -> Self {
+        self.allow_loopback_endpoints = allow;
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -35,6 +45,15 @@ impl ShardRegistry {
         evidence_list: Vec<ModelEvidence>,
         provider_config: HashMap<String, String>,
     ) -> Result<Shard, FabricError> {
+        if let Some(ep) = provider_config
+            .get("endpoint")
+            .or_else(|| provider_config.get("base_url"))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            crate::infrastructure::validate_provider_endpoint(ep, self.allow_loopback_endpoints)?;
+        }
         self.ledger
             .check_shard_registration_quota(tenant_id, shard_id, max_concurrency.max(1))?;
         let existing = self.ledger.get_shard_for_tenant(tenant_id, shard_id).ok();
@@ -94,13 +113,14 @@ impl ShardRegistry {
         shard_id: &str,
         new_plaintext_api_key: &str,
     ) -> Result<Shard, FabricError> {
-        let mut shard = self.ledger.get_shard_for_tenant(tenant_id, shard_id)?;
-        let next_rev = shard.credential.revision + 1;
-        shard.credential =
-            self.vault
-                .encrypt(tenant_id, shard_id, next_rev, new_plaintext_api_key)?;
-        self.ledger.upsert_shard(shard.clone())?;
-        Ok(shard)
+        self.ledger
+            .mutate_shard_for_tenant(tenant_id, shard_id, |shard| {
+                let next_rev = shard.credential.revision + 1;
+                shard.credential =
+                    self.vault
+                        .encrypt(tenant_id, shard_id, next_rev, new_plaintext_api_key)?;
+                Ok(())
+            })
     }
 
     pub fn update_model_evidence(
@@ -109,19 +129,21 @@ impl ShardRegistry {
         shard_id: &str,
         evidence: ModelEvidence,
     ) -> Result<Shard, FabricError> {
-        let mut shard = self.ledger.get_shard_for_tenant(tenant_id, shard_id)?;
-        shard
-            .model_evidence
-            .insert(evidence.model_id.clone(), evidence);
-        self.ledger.upsert_shard(shard.clone())?;
-        Ok(shard)
+        self.ledger
+            .mutate_shard_for_tenant(tenant_id, shard_id, |shard| {
+                shard
+                    .model_evidence
+                    .insert(evidence.model_id.clone(), evidence);
+                Ok(())
+            })
     }
 
     pub fn revoke_shard(&self, tenant_id: &str, shard_id: &str) -> Result<Shard, FabricError> {
-        let mut shard = self.ledger.get_shard_for_tenant(tenant_id, shard_id)?;
-        shard.availability = ShardAvailability::Revoked;
-        self.ledger.upsert_shard(shard.clone())?;
-        Ok(shard)
+        self.ledger
+            .mutate_shard_for_tenant(tenant_id, shard_id, |shard| {
+                shard.availability = ShardAvailability::Revoked;
+                Ok(())
+            })
     }
 
     pub fn decrypt_authorized_credential(
@@ -478,5 +500,80 @@ impl FederationRouter {
                 capabilities: required_caps.to_vec(),
             })
         }
+    }
+
+    /// Validates tenant pool ownership, active non-revoked capability support, and shard/runtime quotas
+    /// before serving a JoyRide cache hit without reserving a capacity lease.
+    pub fn verify_cache_hit_admission(
+        &self,
+        tenant_id: &str,
+        explicit_pool_id: Option<&str>,
+        model: &str,
+        provider_filter: Option<ProviderKind>,
+        required_caps: &[Capability],
+    ) -> Result<(), FabricError> {
+        let candidate_pools = if let Some(pool_id) = explicit_pool_id {
+            let pool = self.ledger.get_pool_for_tenant(tenant_id, pool_id)?;
+            if !pool.supported_models.is_empty() && !pool.supported_models.contains(model) {
+                return Err(FabricError::UnsupportedCapability {
+                    model: model.to_string(),
+                    capabilities: required_caps.to_vec(),
+                });
+            }
+            vec![pool]
+        } else {
+            self.ledger
+                .list_pools_for_tenant(tenant_id)
+                .into_iter()
+                .filter(|p| p.supported_models.is_empty() || p.supported_models.contains(model))
+                .collect()
+        };
+
+        let now = Utc::now();
+        let mut last_policy_err: Option<FabricError> = None;
+        for pool in candidate_pools {
+            for shard_id in &pool.shard_ids {
+                let Ok(shard) = self.ledger.get_shard_for_tenant(tenant_id, shard_id) else {
+                    continue;
+                };
+                if shard.availability == ShardAvailability::Revoked {
+                    continue;
+                }
+                if provider_filter.is_some_and(|p| shard.provider != p) {
+                    continue;
+                }
+                if !shard.supports(model, required_caps, now) {
+                    continue;
+                }
+                if shard.provider_config.get("runtime").map(|s| s.trim()) == Some("agent") {
+                    if let Err(e) = self.ledger.check_agent_runtime_allowed(tenant_id) {
+                        last_policy_err = Some(e);
+                        continue;
+                    }
+                }
+                if let Err(e) = self
+                    .ledger
+                    .check_shard_inference_quota(tenant_id, &shard.shard_id)
+                {
+                    last_policy_err = Some(e);
+                    continue;
+                }
+                return Ok(());
+            }
+        }
+        Err(
+            last_policy_err.unwrap_or_else(|| FabricError::UnsupportedCapability {
+                model: model.to_string(),
+                capabilities: required_caps.to_vec(),
+            }),
+        )
+    }
+
+    pub fn sweep_all_expired_leases(&self, max_age_secs: i64) -> usize {
+        let coords: Vec<PoolCoordinatorDO> = self.coordinators.read().values().cloned().collect();
+        coords
+            .into_iter()
+            .map(|c| c.sweep_expired_leases(max_age_secs))
+            .sum()
     }
 }

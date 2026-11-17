@@ -9,7 +9,7 @@ use crate::domain::commission12::ProviderExecutionProfile;
 use super::types::{ProviderAttemptTrace, ProviderExecutionMetrics};
 
 #[derive(Debug, Clone)]
-pub struct ProviderRequest {
+pub struct CandidateProviderRequest {
     pub request_id: String,
     pub tenant_pseudonym: String,
     pub arrival_ms: u64,
@@ -48,7 +48,7 @@ impl Ord for ScheduledAttempt {
 }
 
 pub fn simulate_provider_execution(
-    requests: &[ProviderRequest],
+    requests: &[CandidateProviderRequest],
     profile: &ProviderExecutionProfile,
     input_usd_per_million: f64,
     output_usd_per_million: f64,

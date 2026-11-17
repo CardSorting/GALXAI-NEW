@@ -430,17 +430,19 @@ fn charge_composition_decision(
     evidence: &CompositionEvidence,
     changed: bool,
 ) -> f64 {
-    let mut overhead = DecisionOverheadAccounting::default();
-    overhead.observation_cpu_units = 2;
-    overhead.feature_extraction_cpu_units = 4;
-    overhead.prediction_cpu_units = 2;
-    overhead.policy_evaluations = 1;
-    overhead.reclassifications = 1;
+    let mut overhead = DecisionOverheadAccounting {
+        observation_cpu_units: 2,
+        feature_extraction_cpu_units: 4,
+        prediction_cpu_units: 2,
+        policy_evaluations: 1,
+        reclassifications: 1,
+        policy_state_transitions: u64::from(changed),
+        ..Default::default()
+    };
     if evidence.observation_count > 0 {
         overhead.memory_tracking_bytes = (evidence.observation_count * 48) as u64;
         overhead.memory_tracking_byte_ticks = overhead.memory_tracking_bytes.saturating_mul(20);
     }
-    overhead.policy_state_transitions = u64::from(changed);
     let cost = overhead.calculate_overhead_cost(model);
     report.decision_overhead.observation_cpu_units += overhead.observation_cpu_units;
     report.decision_overhead.feature_extraction_cpu_units += overhead.feature_extraction_cpu_units;

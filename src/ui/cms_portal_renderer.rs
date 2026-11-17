@@ -60,9 +60,7 @@ pub fn render_cms_portal_html(
 
     let site_title = escape_html(theme.site_title.as_deref().unwrap_or(&app.name));
     let slug_escaped = escape_html(slug);
-    let slug_json = serde_json::to_string(slug)
-        .unwrap_or_else(|_| "\"\"".to_string())
-        .replace("</", "<\\/");
+    let slug_json = crate::plumbing::html::safe_script_json(&slug);
 
     let html = PORTAL_HTML_TEMPLATE
         .replace("__LANG__", &escape_html(active_code))
@@ -417,8 +415,7 @@ __PORTAL_CART_SCRIPT__
       nodes.push(el("div", { className: "card" }, [
         el("h3", { text: isStaff ? "Catalog & Quick Order" : "Catalog — Place an Order" }),
         el("div", { className: "split" }, s.products.map(function(p) {
-          var lvl = s.inventory.find(function(l) { return l.product_id === p.product_id; });
-          var avail = lvl ? Math.max(0, lvl.on_hand - lvl.reserved) : 0;
+          var avail = s.inventory.filter(function(l) { return l.product_id === p.product_id; }).reduce(function(sum, l) { return sum + Math.max(0, l.on_hand - l.reserved - (l.damaged || 0) - (l.quarantined || 0)); }, 0);
           var pubState = p.publish_state || "published";
           var canBuy = avail > 0 && pubState === "published";
           var activeVars = (p.variants || []).filter(function(v) { return !v.retired && v.active !== false; });
@@ -522,7 +519,8 @@ __PORTAL_CART_SCRIPT__
       nodes.push(el("div", { className: "card" }, [
         el("h3", { text: "Inventory & Warehouses" }),
         makeTable(["SKU", "Product", "Price", "Stock", "Action"], s.products.map(function(p) {
-          var lvl = s.inventory.find(function(l) { return l.product_id === p.product_id; }) || { on_hand: 0, reserved: 0 };
+          var lvls = s.inventory.filter(function(l) { return l.product_id === p.product_id; });
+          var lvl = lvls.reduce(function(acc, l) { return { on_hand: acc.on_hand + l.on_hand, reserved: acc.reserved + l.reserved }; }, { on_hand: 0, reserved: 0 });
           var act = hasPerm("inventory:adjust")
             ? el("button", {
                 type: "button", className: "btn ghost", text: "+10 Restock",

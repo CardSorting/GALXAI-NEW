@@ -252,9 +252,15 @@ async fn register_portal_user_handler(
         Ok(r) => r,
         Err(e) => return map_error(e),
     };
+    let role_allows_admin_write = headers
+        .get("x-galxai-role-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none_or(|r| matches!(r, "tenant_owner" | "platform_admin" | "operator"));
     let is_owner = extract_tenant(&headers, &fabric)
         .ok()
-        .is_some_and(|t| t == app.tenant_id);
+        .is_some_and(|t| t == app.tenant_id && role_allows_admin_write);
     let actor_token = if is_owner {
         None
     } else {

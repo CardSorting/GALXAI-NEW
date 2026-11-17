@@ -260,6 +260,55 @@ export class BroccoliWriteAheadLog {
             this.lastFrameHash = ZERO_FRAME_HASH;
         });
     }
+    /**
+     * Captures the current WAL disk offset and in-memory buffer position for rollback.
+     */
+    async captureRollbackPoint() {
+        return this.mutex.runLocked(async () => {
+            let diskSize = 0;
+            try {
+                diskSize = (await fs.stat(this.walPath)).size;
+            }
+            catch (error) {
+                const fileError = error;
+                if (fileError.code !== "ENOENT")
+                    throw error;
+            }
+            return {
+                diskSize,
+                bufferLength: this.writeBuffer.length,
+                nextFrameId: this.nextFrameId,
+                lastFrameHash: this.lastFrameHash,
+                totalFramesLogged: this.totalFramesLogged,
+            };
+        });
+    }
+    /**
+     * Discards uncommitted WAL buffer frames and truncates wal.log back to `point`.
+     */
+    async rollbackTo(point) {
+        if (this.flushTimer) {
+            clearTimeout(this.flushTimer);
+            this.flushTimer = null;
+        }
+        await this.mutex.runLocked(async () => {
+            this.writeBuffer.length = Math.min(this.writeBuffer.length, point.bufferLength);
+            this.nextFrameId = point.nextFrameId;
+            this.lastFrameHash = point.lastFrameHash;
+            this.totalFramesLogged = point.totalFramesLogged;
+            try {
+                const stat = await fs.stat(this.walPath);
+                if (stat.size > point.diskSize) {
+                    await fs.truncate(this.walPath, point.diskSize);
+                }
+            }
+            catch (error) {
+                const fileError = error;
+                if (fileError.code !== "ENOENT")
+                    throw error;
+            }
+        });
+    }
     getMetrics() {
         return {
             totalFramesLogged: this.totalFramesLogged,

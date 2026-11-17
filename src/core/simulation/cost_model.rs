@@ -125,16 +125,16 @@ impl CostModelEvaluator {
         total_micro += (ops.object_storage_writes as u128) * (model.storage_write_cost as u128);
 
         // 6. Network ingress
-        let ingress_kb = (ops.network_ingress_bytes + 1023) / 1024;
+        let ingress_kb = ops.network_ingress_bytes.div_ceil(1024);
         total_micro += (ingress_kb as u128) * (model.network_ingress_cost_per_kb as u128);
 
         // 7. Network egress
-        let egress_kb = (ops.network_egress_bytes + 1023) / 1024;
+        let egress_kb = ops.network_egress_bytes.div_ceil(1024);
         total_micro += (egress_kb as u128) * (model.network_egress_cost_per_kb as u128);
 
         // 8. Serialization (scaled by KB serialized, or 1KB per operation minimum)
         let serialization_kb = if ops.bytes_serialized > 0 {
-            (ops.bytes_serialized + 1023) / 1024
+            ops.bytes_serialized.div_ceil(1024)
         } else {
             ops.serialization_operations
         };
@@ -148,7 +148,7 @@ impl CostModelEvaluator {
 
         // 9. Hashing (scaled by KB hashed, or 1KB per operation minimum)
         let hashing_kb = if ops.bytes_hashed > 0 {
-            (ops.bytes_hashed + 1023) / 1024
+            ops.bytes_hashed.div_ceil(1024)
         } else {
             ops.hashing_operations
         };
@@ -228,7 +228,7 @@ impl CostModelEvaluator {
         avoided_micro += (ops.cas_deduplicated_blobs as u128) * (model.storage_write_cost as u128);
 
         // CAS network egress avoided
-        let cas_avoided_kb = (ops.cas_bytes_avoided + 1023) / 1024;
+        let cas_avoided_kb = ops.cas_bytes_avoided.div_ceil(1024);
         avoided_micro += (cas_avoided_kb as u128) * (model.network_egress_cost_per_kb as u128);
 
         (avoided_micro as f64) / (SyntheticCostModel::UNIT_SCALE as f64)
@@ -250,14 +250,14 @@ impl CostModelEvaluator {
         overhead_micro += ((ops.cas_reference_updates + ops.cas_gc_blobs_collected) as u128)
             * model.cas_metadata_cost as u128;
         let hashing_kb = if ops.bytes_hashed > 0 {
-            (ops.bytes_hashed + 1023) / 1024
+            ops.bytes_hashed.div_ceil(1024)
         } else {
             ops.hashing_operations
         };
         overhead_micro += (hashing_kb as u128) * (model.hashing_cost_per_kb as u128);
 
         let serialization_kb = if ops.bytes_serialized > 0 {
-            (ops.bytes_serialized + 1023) / 1024
+            ops.bytes_serialized.div_ceil(1024)
         } else {
             ops.serialization_operations
         };

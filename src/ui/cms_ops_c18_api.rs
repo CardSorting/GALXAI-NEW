@@ -214,6 +214,12 @@ async fn get_product_page_handler(
                 .cms_ops
                 .get_product_page(&site_key, &app.app_id, &product_id, query.into())?;
         page.canonical_url = format!("/v1/cms/sites/{display_slug}/products/{}", page.slug);
+        if let Some(obj) = page.schema_org_json_ld.as_object_mut() {
+            obj.insert(
+                "url".to_string(),
+                serde_json::Value::String(page.canonical_url.clone()),
+            );
+        }
         Ok(page)
     })
     .await
@@ -273,57 +279,14 @@ async fn get_product_recommendations_handler(
     .await
 }
 
-async fn get_product_url_handler(
-    State(fabric): State<HeavensFabric>,
-    Path((slug, product_id)): Path<(String, String)>,
-    headers: HeaderMap,
-    Query(query): Query<C18StorefrontQuery>,
-) -> Response {
-    let (site_key, app) = match resolve_site_record(&fabric, &headers, &slug) {
-        Ok(v) => v,
-        Err(e) => return map_error(e),
-    };
-    let display_slug = app
-        .published
-        .as_ref()
-        .filter(|p| p.is_published && !p.slug.trim().is_empty())
-        .map(|p| p.slug.clone())
-        .unwrap_or(slug);
-    let sf = query.storefront_id.unwrap_or_else(|| "default".to_string());
-    ops_json(StatusCode::OK, move || {
-        let mut out = fabric
-            .cms_ops
-            .get_product_url(&site_key, &app.app_id, &product_id, &sf)?;
-        if let Some(ref cslug) = out.canonical_slug {
-            out.canonical_url = Some(format!("/v1/cms/sites/{display_slug}/products/{cslug}"));
-        }
-        Ok(out)
-    })
-    .await
-}
-
-async fn resolve_product_url_handler(
-    State(fabric): State<HeavensFabric>,
-    Path(slug): Path<String>,
-    headers: HeaderMap,
-    Query(query): Query<ResolveSlugQuery>,
-) -> Response {
-    let (site_key, app) = match resolve_site_record(&fabric, &headers, &slug) {
-        Ok(v) => v,
-        Err(e) => return map_error(e),
-    };
-    let display_slug = app
-        .published
-        .as_ref()
-        .filter(|p| p.is_published && !p.slug.trim().is_empty())
-        .map(|p| p.slug.clone())
-        .unwrap_or(slug);
-    let sf = query.storefront_id.unwrap_or_else(|| "default".to_string());
-    let target = query.slug;
+async fn url_resolution_response<F>(display_slug: String, op: F) -> Response
+where
+    F: FnOnce() -> Result<crate::domain::types::UrlResolutionOutcome, crate::domain::FabricError>
+        + Send
+        + 'static,
+{
     let res = tokio::task::spawn_blocking(move || {
-        let mut out = fabric
-            .cms_ops
-            .resolve_product_url(&site_key, &app.app_id, &target, &sf)?;
+        let mut out = op()?;
         if out.canonical_url.is_some() {
             if let Some(ref cslug) = out.canonical_slug {
                 out.canonical_url = Some(format!("/v1/cms/sites/{display_slug}/products/{cslug}"));
@@ -360,6 +323,57 @@ async fn resolve_product_url_handler(
             "ops execution task panicked: {je}"
         ))),
     }
+}
+
+async fn get_product_url_handler(
+    State(fabric): State<HeavensFabric>,
+    Path((slug, product_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<C18StorefrontQuery>,
+) -> Response {
+    let (site_key, app) = match resolve_site_record(&fabric, &headers, &slug) {
+        Ok(v) => v,
+        Err(e) => return map_error(e),
+    };
+    let display_slug = app
+        .published
+        .as_ref()
+        .filter(|p| p.is_published && !p.slug.trim().is_empty())
+        .map(|p| p.slug.clone())
+        .unwrap_or(slug);
+    let sf = query.storefront_id.unwrap_or_else(|| "default".to_string());
+    url_resolution_response(display_slug, move || {
+        fabric
+            .cms_ops
+            .get_product_url(&site_key, &app.app_id, &product_id, &sf)
+    })
+    .await
+}
+
+async fn resolve_product_url_handler(
+    State(fabric): State<HeavensFabric>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<ResolveSlugQuery>,
+) -> Response {
+    let (site_key, app) = match resolve_site_record(&fabric, &headers, &slug) {
+        Ok(v) => v,
+        Err(e) => return map_error(e),
+    };
+    let display_slug = app
+        .published
+        .as_ref()
+        .filter(|p| p.is_published && !p.slug.trim().is_empty())
+        .map(|p| p.slug.clone())
+        .unwrap_or(slug);
+    let sf = query.storefront_id.unwrap_or_else(|| "default".to_string());
+    let target = query.slug;
+    url_resolution_response(display_slug, move || {
+        fabric
+            .cms_ops
+            .resolve_product_url(&site_key, &app.app_id, &target, &sf)
+    })
+    .await
 }
 
 async fn search_products_handler(

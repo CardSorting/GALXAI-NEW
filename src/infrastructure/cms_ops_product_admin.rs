@@ -185,6 +185,13 @@ impl CmsOpsStore {
             state.products[idx].storefront_visibility = vis;
         }
         if let Some(pbs) = req.price_books {
+            for pb in &pbs {
+                if pb.unit_price_cents < 0 {
+                    return Err(FabricError::BadRequest(
+                        "price book unit_price_cents must be non-negative".to_string(),
+                    ));
+                }
+            }
             state.products[idx].price_books = pbs;
         }
         if let Some(cfg) = req.config_schema {
@@ -257,9 +264,14 @@ impl CmsOpsStore {
         let mut seen_skus = std::collections::BTreeSet::new();
         for v in &req.variants {
             let sku = v.sku.trim().to_ascii_uppercase();
-            if sku.is_empty() || v.price_cents < 0 {
+            if sku.is_empty()
+                || v.price_cents < 0
+                || v.min_qty <= 0
+                || v.max_qty.is_some_and(|mx| mx < v.min_qty)
+            {
                 return Err(FabricError::BadRequest(
-                    "variant requires non-empty SKU and non-negative price".to_string(),
+                    "variant requires non-empty SKU, non-negative price, and valid quantity bounds"
+                        .to_string(),
                 ));
             }
             if !seen_skus.insert(sku.clone()) {
@@ -307,10 +319,12 @@ impl CmsOpsStore {
         }
         state.products[idx].variants = normalized_vars;
         state.products[idx].version = state.products[idx].version.saturating_add(1);
-        let out = state.products[idx].clone();
+        let updated_variants = state.products[idx].variants.clone();
         if let Some(ref mut snap) = state.products[idx].published_snapshot {
-            snap.variants = out.variants.clone();
+            snap.variants = updated_variants;
         }
+        let out = state.products[idx].clone();
+        Self::sync_search_projection_for_product(&mut state, product_id);
         Self::emit_product_event(
             &mut state,
             ProductEventKind::ProductVariantChanged,

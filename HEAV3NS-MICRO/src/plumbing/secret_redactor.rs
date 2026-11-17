@@ -571,6 +571,9 @@ impl SafetyPolicy {
             "CODEX_API_KEY",
             "DATABASE_URL",
             "REDIS_URL",
+            "GALXAI_MASTER_SECRET",
+            "GALXAI_INTERNAL_SECRET",
+            "CLOUDFLARE_API_TOKEN",
             "MONGODB_URI",
             "MONGO_URI",
             "GOOGLE_APPLICATION_CREDENTIALS",
@@ -597,6 +600,7 @@ impl SafetyPolicy {
             "_PASSWORD",
             "_PASSWD",
             "_DATABASE_URL",
+            "_REDIS_URL",
         ];
         SUFFIXES.iter().any(|suf| upper.ends_with(suf))
     }

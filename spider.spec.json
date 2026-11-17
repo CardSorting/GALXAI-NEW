@@ -22,7 +22,11 @@
       "src/providers.rs",
       "src/storage.rs",
       "Cargo.toml",
-      "configs"
+      "configs",
+      "cloudflare",
+      "docker",
+      "Dockerfile",
+      ".github/workflows"
     ],
     "plumbing": [
       "src/plumbing",
@@ -33,9 +37,25 @@
       "src/api.rs",
       "src/main.rs",
       "bin",
-      "tests"
+      "tests",
+      "frontend",
+      "docs",
+      "README.md",
+      "CHANGELOG.md",
+      "VALIDATION_REPORT.md"
     ]
   },
+  "exclude": [
+    "target",
+    ".git",
+    "node_modules",
+    "vendor",
+    "Cargo.lock",
+    "HEAV3NS-MICRO",
+    "HEAV3NS-PRESS",
+    ".commission*-build",
+    ".joy-state"
+  ],
   "resources": {
     "domain": {
       "path": "src/domain",

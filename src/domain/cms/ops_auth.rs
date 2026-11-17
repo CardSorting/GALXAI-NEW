@@ -376,6 +376,49 @@ pub fn authorize_role_change(
     Ok(())
 }
 
+/// Ensures a `CmsCustomer` profile exists and mirrors VIP/Standard segment when a user holds a customer role.
+pub fn sync_customer_profile_on_role_change(
+    customers: &mut Vec<crate::domain::cms::ops_commerce::CmsCustomer>,
+    user: &mut PortalUser,
+    new_role: CmsRole,
+    now: DateTime<Utc>,
+) {
+    if new_role.account_kind() != AccountKind::Customer {
+        return;
+    }
+    let seg = if new_role == CmsRole::CustomerVip {
+        "VIP"
+    } else {
+        "Standard"
+    };
+    let cid = user.customer_id.clone();
+    if let Some(cust) = customers.iter_mut().find(|c| {
+        cid.as_deref() == Some(c.customer_id.as_str())
+            || c.user_id.as_deref() == Some(user.user_id.as_str())
+            || c.email.eq_ignore_ascii_case(&user.email)
+    }) {
+        cust.user_id = Some(user.user_id.clone());
+        cust.segment = seg.to_string();
+        cust.updated_at = now;
+        user.customer_id = Some(cust.customer_id.clone());
+    } else {
+        let new_cid = format!("cust_{}", uuid::Uuid::new_v4().simple());
+        customers.push(crate::domain::cms::ops_commerce::CmsCustomer {
+            customer_id: new_cid.clone(),
+            user_id: Some(user.user_id.clone()),
+            email: user.email.clone(),
+            name: user.display_name.clone(),
+            segment: seg.to_string(),
+            status: "active".to_string(),
+            addresses: Vec::new(),
+            internal_notes: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        });
+        user.customer_id = Some(new_cid);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,8 +10,8 @@ use uuid::Uuid;
 use crate::domain::types::{
     CatalogFinding, CatalogFindingSeverity, CatalogImportBatch, CatalogQualityReport,
     CmsPermission, CmsProduct, CommitImportBatchRequest, FabricError, ImportBatchStatus,
-    InventoryLevel, MovementKind, ProductContent, ProductPublicationVersion, SlugHistoryEntry,
-    StageImportBatchRequest,
+    InventoryLevel, MovementKind, ProductContent, ProductEventKind, ProductPublicationVersion,
+    SlugHistoryEntry, StageImportBatchRequest,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 
@@ -92,10 +92,33 @@ impl CmsOpsStore {
             return Err(FabricError::NotFound("import batch not found".to_string()));
         };
         let batch_snap = state.import_batches[b_idx].clone();
+        if batch_snap.status == ImportBatchStatus::Committed {
+            return Ok(batch_snap);
+        }
         let mut committed_ids = batch_snap.committed_external_ids.clone();
         let mut errors = Vec::new();
         let now = Utc::now();
         let mut interrupted = false;
+        let record_finding = |state: &mut crate::domain::types::OpsSiteState,
+                              ext_id: &str,
+                              category: &str,
+                              msg: &str| {
+            if !state
+                .catalog_findings
+                .iter()
+                .any(|f| f.product_id == ext_id && f.category == category)
+            {
+                state.catalog_findings.push(CatalogFinding {
+                    finding_id: format!("find_{}", Uuid::new_v4().simple()),
+                    product_id: ext_id.to_string(),
+                    severity: CatalogFindingSeverity::Critical,
+                    category: category.to_string(),
+                    message: msg.to_string(),
+                    owner: actor.user_id.clone(),
+                    waiver_until: None,
+                });
+            }
+        };
         for (i, item) in batch_snap.items.iter().enumerate() {
             if committed_ids.iter().any(|id| id == &item.external_id) {
                 continue;
@@ -105,20 +128,47 @@ impl CmsOpsStore {
                 errors.push(format!("Simulated interruption before item index {i}"));
                 break;
             }
-            if let Err(e) = crate::domain::types::sanitize_rich_text_html(&item.description_html) {
-                errors.push(format!("{}: {}", item.external_id, e));
-                state.catalog_findings.push(CatalogFinding {
-                    finding_id: format!("find_{}", Uuid::new_v4().simple()),
-                    product_id: item.external_id.clone(),
-                    severity: CatalogFindingSeverity::Critical,
-                    category: "unsafe_import_content".to_string(),
-                    message: e.to_string(),
-                    owner: actor.user_id.clone(),
-                    waiver_until: None,
-                });
+            let sku: String = item
+                .sku
+                .trim()
+                .to_ascii_uppercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .take(64)
+                .collect();
+            let title_clean = item.title.trim();
+            if sku.is_empty() || title_clean.is_empty() {
+                let msg = "imported item requires non-empty SKU and title";
+                errors.push(format!("{}: {msg}", item.external_id));
+                record_finding(
+                    &mut state,
+                    &item.external_id,
+                    "invalid_import_metadata",
+                    msg,
+                );
                 continue;
             }
-            let sku = item.sku.trim().to_ascii_uppercase();
+            if item.description_html.len() > 65_536 {
+                let msg = "description_html exceeds 65536 byte import limit";
+                errors.push(format!("{}: {msg}", item.external_id));
+                record_finding(&mut state, &item.external_id, "unsafe_import_content", msg);
+                continue;
+            }
+            let safe_html =
+                match crate::domain::types::sanitize_rich_text_html(&item.description_html) {
+                    Ok(clean) => clean,
+                    Err(e) => {
+                        let msg = e.to_string();
+                        errors.push(format!("{}: {msg}", item.external_id));
+                        record_finding(
+                            &mut state,
+                            &item.external_id,
+                            "unsafe_import_content",
+                            &msg,
+                        );
+                        continue;
+                    }
+                };
             if let Some(p_idx) = state
                 .products
                 .iter()
@@ -135,14 +185,14 @@ impl CmsOpsStore {
                         .get("price")
                         .is_some_and(|owner| owner != &batch_snap.source_system);
                 if !content_protected {
-                    state.products[p_idx].title = item.title.clone();
+                    state.products[p_idx].title = title_clean.to_string();
                     if let Some(ref mut dc) = state.products[p_idx].draft_content {
-                        dc.title = item.title.clone();
-                        dc.description_html = item.description_html.clone();
+                        dc.title = title_clean.to_string();
+                        dc.description_html = safe_html.clone();
                     }
                     if let Some(ref mut snap) = state.products[p_idx].published_snapshot {
-                        snap.content.title = item.title.clone();
-                        snap.content.description_html = item.description_html.clone();
+                        snap.content.title = title_clean.to_string();
+                        snap.content.description_html = safe_html.clone();
                     }
                 }
                 if !price_protected {
@@ -160,25 +210,49 @@ impl CmsOpsStore {
                     .map(InventoryLevel::available)
                     .sum();
                 Self::sync_search_projection_doc(&mut state, &updated_prod, avail);
+                Self::emit_product_event(
+                    &mut state,
+                    ProductEventKind::ProductDraftUpdated,
+                    &updated_prod.product_id,
+                    updated_prod.version,
+                    format!("Imported update from {}", batch_snap.source_system),
+                );
             } else {
-                let raw_slug = item.slug.as_deref().unwrap_or(&item.title);
-                let mut prod_slug = crate::domain::types::normalize_product_slug(raw_slug)
+                let raw_slug = item.slug.as_deref().unwrap_or(title_clean);
+                let base_slug = crate::domain::types::normalize_product_slug(raw_slug)
                     .or_else(|_| {
                         crate::domain::types::normalize_product_slug(&format!("item-{sku}"))
                     })
                     .unwrap_or_else(|_| "imported-item".to_string());
+                let mut prod_slug = base_slug.clone();
                 if state
                     .slug_registry
                     .iter()
-                    .any(|e| e.storefront_id == "default" && e.slug == prod_slug && e.is_canonical)
+                    .any(|e| e.storefront_id == "default" && e.slug == prod_slug)
                 {
-                    prod_slug = format!("{prod_slug}-{}", sku.to_ascii_lowercase());
+                    let sku_suffix = format!("-{}", sku.to_ascii_lowercase().replace('_', "-"));
+                    let cand = format!("{base_slug}{sku_suffix}");
+                    if !state
+                        .slug_registry
+                        .iter()
+                        .any(|e| e.storefront_id == "default" && e.slug == cand)
+                    {
+                        prod_slug = cand;
+                    } else {
+                        let mut n = 2usize;
+                        while state.slug_registry.iter().any(|e| {
+                            e.storefront_id == "default" && e.slug == format!("{base_slug}-{n}")
+                        }) {
+                            n += 1;
+                        }
+                        prod_slug = format!("{base_slug}-{n}");
+                    }
                 }
                 let pid = format!("prod_{}", Uuid::new_v4().simple());
                 let content = ProductContent {
-                    title: item.title.clone(),
-                    description_html: item.description_html.clone(),
-                    seo_title: item.title.clone(),
+                    title: title_clean.to_string(),
+                    description_html: safe_html,
+                    seo_title: title_clean.to_string(),
                     ..Default::default()
                 };
                 let cat = item
@@ -201,7 +275,7 @@ impl CmsOpsStore {
                 let mut prod = CmsProduct {
                     product_id: pid.clone(),
                     sku: sku.clone(),
-                    title: item.title.clone(),
+                    title: title_clean.to_string(),
                     category: cat,
                     price_cents: item.price_cents.max(0),
                     slug: prod_slug.clone(),
@@ -248,6 +322,13 @@ impl CmsOpsStore {
                     );
                 }
                 Self::sync_search_projection_doc(&mut state, &prod, item.initial_stock.max(0));
+                Self::emit_product_event(
+                    &mut state,
+                    ProductEventKind::ProductPublished,
+                    &pid,
+                    1,
+                    format!("Imported new product from {}", batch_snap.source_system),
+                );
                 state.products.push(prod);
             }
             committed_ids.push(item.external_id.clone());

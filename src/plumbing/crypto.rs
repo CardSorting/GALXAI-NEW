@@ -394,11 +394,7 @@ pub fn verify_stripe_webhook_signature(
     let ts = timestamp.ok_or_else(|| {
         CryptoError::InvalidInput("missing timestamp in Stripe-Signature header".to_string())
     })?;
-    let within_window = now_unix
-        .checked_sub(ts)
-        .map(|delta| delta.abs() <= tolerance_secs)
-        .unwrap_or(false);
-    if tolerance_secs > 0 && !within_window {
+    if tolerance_secs > 0 && now_unix.abs_diff(ts) > tolerance_secs as u64 {
         return Err(CryptoError::CipherFailure(
             "Stripe-Signature timestamp outside replay tolerance window".to_string(),
         ));

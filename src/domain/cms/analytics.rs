@@ -140,13 +140,28 @@ pub fn extract_bio_links_from_pages(pages: &[CmsPageOverlay]) -> Vec<BioLinkRef>
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
-                let base_id = item
+                let raw_id = item
                     .get("id")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("{platform}-{}", idx + 1));
+                let sanitized: String = raw_id
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '-'
+                        }
+                    })
+                    .collect();
+                let base_id = if sanitized.trim_matches('-').is_empty() {
+                    format!("link-{}", idx + 1)
+                } else {
+                    sanitized
+                };
                 let mut id = base_id.clone();
                 let mut suffix = 2usize;
                 while seen_ids.contains(&id) {

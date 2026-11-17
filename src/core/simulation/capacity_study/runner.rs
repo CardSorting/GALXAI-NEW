@@ -187,7 +187,7 @@ pub fn run_commission13_study_with_config(
                     count,
                     profile,
                     &config,
-                    *name,
+                    name,
                     *target,
                     *background,
                     config.constant_competing_rps,
@@ -409,6 +409,7 @@ fn validate_config(config: &CapacityStudyConfig) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_case(
     seed: u64,
     count: usize,
@@ -486,7 +487,7 @@ fn make_requests(
     };
     let mut requests = WorkloadGenerator::generate(pattern, count, seed, tenants);
     for (index, request) in requests.iter_mut().enumerate() {
-        request.request_id = format!("{prefix}_{:06}", index);
+        request.request_id = format!("{prefix}_{index:06}");
         request.tenant_id = if tenants > 1 {
             format!("{tenant}_{}", index % tenants)
         } else {

@@ -364,16 +364,21 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut worker_handles = Vec::new();
     if cfg.role.runs_worker() {
+        let poll_distributed_queue = !cfg.use_cloudflare
+            || std::env::var("GALXAI_CF_HTTP_QUEUE_POLL").ok().as_deref() == Some("1");
         for worker_idx in 0..cfg.workers {
             let f = fabric.clone();
             let mut rx = shutdown_rx.clone();
             worker_handles.push(tokio::spawn(async move {
                 loop {
-                    match f.process_next_queue_item_async().await {
-                        Ok(Some(_)) => continue,
-                        Ok(None) => {}
-                        Err(e) => {
-                            eprintln!("worker-{worker_idx} run execution error: {e}");
+                    let pull_distributed = f.queue.is_distributed() && poll_distributed_queue;
+                    if !f.queue.is_distributed() || pull_distributed {
+                        match f.process_next_queue_item_async().await {
+                            Ok(Some(_)) => continue,
+                            Ok(None) => {}
+                            Err(e) => {
+                                eprintln!("worker-{worker_idx} run execution error: {e}");
+                            }
                         }
                     }
                     if *rx.borrow() {
@@ -381,7 +386,7 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
                     }
                     tokio::select! {
                         _ = f.queue.notified() => {}
-                        _ = tokio::time::sleep(Duration::from_millis(75)), if f.queue.is_distributed() => {}
+                        _ = tokio::time::sleep(Duration::from_millis(75)), if pull_distributed => {}
                         _ = rx.changed() => {
                             if *rx.borrow() {
                                 break;

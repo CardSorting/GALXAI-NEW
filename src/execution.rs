@@ -128,12 +128,13 @@ impl HeavensFabric {
         let mut req = req;
         req.input = optimized_input;
 
-        let (run, is_new) = self.ledger.create_or_get_idempotent_run(
+        let (run, is_new) = self.ledger.create_or_get_idempotent_run_with_pool(
             tenant_id,
             idempotency_key,
             req.model.clone(),
             req.provider,
             req.required_capabilities.clone(),
+            req.pool_id.clone(),
         );
 
         if !is_new {
@@ -162,6 +163,23 @@ impl HeavensFabric {
             if let Ok(cached_res) = serde_json::from_value::<NormalizedResult>(cached_val) {
                 // Fail closed: only reuse if execution is pure and free of side effects
                 if ExecutionIdentityV1::is_result_safe_for_reuse(&cached_res) {
+                    if let Err(err) = self.router.verify_cache_hit_admission(
+                        tenant_id,
+                        req.pool_id.as_deref(),
+                        &req.model,
+                        req.provider,
+                        &req.required_capabilities,
+                    ) {
+                        let _ = self.ledger.transition_run_status(
+                            tenant_id,
+                            &run.run_id,
+                            RunStatus::Rejected,
+                            Some(err.to_string()),
+                        );
+                        self.ledger
+                            .invalidate_idempotent_run(tenant_id, &run.run_id);
+                        return Err(err);
+                    }
                     // Store input payload in R2 for auditability before storing manifest
                     self.r2.store_input(tenant_id, &run.run_id, &req.input)?;
 
@@ -260,11 +278,12 @@ impl HeavensFabric {
                         RunStatus::Finalizing,
                         None,
                     )?;
-                    let settled_run = self.ledger.commit_terminal_success(
+                    let settled_run = self.ledger.commit_terminal_success_with_billable_tokens(
                         tenant_id,
                         &run.run_id,
                         manifest_key,
                         manifest.usage,
+                        Some(0),
                     )?;
 
                     self.stream_hub
@@ -423,6 +442,14 @@ impl HeavensFabric {
                     .router
                     .get_or_create_coordinator(tenant_id, &pool.pool_id);
                 let _ = coord.release_lease(tenant_id, &lease.lease_id);
+                let _ = self.ledger.transition_run_status(
+                    tenant_id,
+                    &run.run_id,
+                    RunStatus::Rejected,
+                    Some(err.to_string()),
+                );
+                self.ledger
+                    .invalidate_idempotent_run(tenant_id, &run.run_id);
                 return Err(err);
             }
         };
@@ -448,6 +475,14 @@ impl HeavensFabric {
                         .router
                         .get_or_create_coordinator(tenant_id, &pool.pool_id);
                     let _ = coord.release_lease(tenant_id, &lease.lease_id);
+                    let _ = self.ledger.transition_run_status(
+                        tenant_id,
+                        &run.run_id,
+                        RunStatus::Rejected,
+                        Some(e.to_string()),
+                    );
+                    self.ledger
+                        .invalidate_idempotent_run(tenant_id, &run.run_id);
                     return Err(e);
                 }
             };
@@ -523,6 +558,70 @@ impl HeavensFabric {
             status_url: format!("/v1/runs/{}", run.run_id),
             events_url: format!("/v1/runs/{}/events", run.run_id),
             result_url: format!("/v1/runs/{}/result", run.run_id),
+        }
+    }
+}
+
+/// RAII lease and run-termination guard ensuring worker cancellations, panics, or early
+/// returns release shard capacity leases and settle non-terminal runs safely.
+pub(crate) struct RunLeaseGuard<'a> {
+    fabric: &'a HeavensFabric,
+    tenant_id: String,
+    pool_id: String,
+    run_id: String,
+    lease_id: String,
+    armed: bool,
+}
+
+impl<'a> RunLeaseGuard<'a> {
+    pub(crate) fn new(
+        fabric: &'a HeavensFabric,
+        tenant_id: &str,
+        pool_id: &str,
+        run_id: &str,
+        lease_id: &str,
+    ) -> Self {
+        Self {
+            fabric,
+            tenant_id: tenant_id.to_string(),
+            pool_id: pool_id.to_string(),
+            run_id: run_id.to_string(),
+            lease_id: lease_id.to_string(),
+            armed: true,
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RunLeaseGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let coord = self
+            .fabric
+            .router
+            .get_or_create_coordinator(&self.tenant_id, &self.pool_id);
+        let _ = coord.release_lease(&self.tenant_id, &self.lease_id);
+        if let Ok(run) = self
+            .fabric
+            .ledger
+            .get_run_for_tenant(&self.tenant_id, &self.run_id)
+        {
+            if !run.status.is_terminal() && run.status != RunStatus::Unknown {
+                let _ = self.fabric.ledger.transition_run_status(
+                    &self.tenant_id,
+                    &self.run_id,
+                    RunStatus::Failed,
+                    Some("execution aborted before settling".to_string()),
+                );
+                self.fabric
+                    .stream_hub
+                    .close_run(&self.tenant_id, &self.run_id);
+            }
         }
     }
 }

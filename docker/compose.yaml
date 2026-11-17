@@ -8,15 +8,17 @@ services:
       - "8080:8080"
     environment:
       GALXAI_BIND: "0.0.0.0:8080"
-      GALXAI_DATA_DIR: "/data"
+      GALXAI_DATA_DIR: "/var/lib/galxai/data"
       GALXAI_RUNTIME: "heav3ns"
       GALXAI_WORKERS: "4"
       GALXAI_MASTER_SECRET: "${GALXAI_MASTER_SECRET:?set GALXAI_MASTER_SECRET}"
       GALXAI_BOOTSTRAP_TENANT: "${GALXAI_BOOTSTRAP_TENANT:-}"
     volumes:
-      - galxai_data:/data
+      - galxai_data:/var/lib/galxai/data
     restart: unless-stopped
     read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     security_opt:
       - no-new-privileges:true
     cap_drop:

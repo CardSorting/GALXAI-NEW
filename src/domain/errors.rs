@@ -55,6 +55,8 @@ pub enum FabricError {
     QuotaExceeded { scope: String, detail: String },
     #[error("bad request: {0}")]
     BadRequest(String),
+    #[error("gone: {0}")]
+    Gone(String),
 }
 
 impl From<CryptoError> for FabricError {

@@ -22,7 +22,19 @@ type SequenceMap = HashMap<RunChannelKey, u64>;
 type RedisPublishSender =
     Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<u8>)>>>>;
 type CfPublishSender =
-    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, String, RunEvent)>>>>;
+    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, String, RunEvent)>>>>;
+
+fn encode_url_seg(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
 
 /// Durable Object Stream Hub managing active subscriber channels and event replay from R2.
 #[derive(Clone, Default)]
@@ -32,6 +44,7 @@ pub struct StreamHubDO {
     redis: Option<Arc<RedisBus>>,
     redis_publish_tx: RedisPublishSender,
     cf_publish_url: Option<String>,
+    cf_internal_secret: Option<String>,
     cf_publish_tx: CfPublishSender,
 }
 
@@ -47,17 +60,35 @@ impl StreamHubDO {
             redis: Some(redis),
             redis_publish_tx: Arc::new(std::sync::Mutex::new(None)),
             cf_publish_url: None,
+            cf_internal_secret: None,
             cf_publish_tx: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
     pub fn with_cloudflare_publish_url(url: impl Into<String>) -> Self {
+        Self::with_cloudflare_publish_url_and_secret(url, None)
+    }
+
+    pub fn with_cloudflare_publish_url_and_secret(
+        url: impl Into<String>,
+        secret: Option<String>,
+    ) -> Self {
+        let trimmed = url.into().trim().trim_end_matches('/').to_string();
+        let normalized = if trimmed.ends_with("/internal/stream") {
+            trimmed
+        } else {
+            format!("{trimmed}/internal/stream")
+        };
+        let clean_secret = secret
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Self {
             channels: SharedState::default(),
             sequences: SharedState::default(),
             redis: None,
             redis_publish_tx: Arc::new(std::sync::Mutex::new(None)),
-            cf_publish_url: Some(url.into().trim_end_matches('/').to_string()),
+            cf_publish_url: Some(normalized),
+            cf_internal_secret: clean_secret,
             cf_publish_tx: Arc::new(std::sync::Mutex::new(None)),
         }
     }
@@ -92,22 +123,31 @@ impl StreamHubDO {
                 };
                 if guard.is_none() {
                     let (tx, mut rx) =
-                        tokio::sync::mpsc::channel::<(String, String, RunEvent)>(4096);
+                        tokio::sync::mpsc::unbounded_channel::<(String, String, RunEvent)>();
                     let base = base_url.clone();
                     let client = reqwest::Client::builder()
                         .timeout(std::time::Duration::from_secs(10))
                         .build()
                         .unwrap_or_default();
-                    let secret = std::env::var("GALXAI_INTERNAL_SECRET")
-                        .ok()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
+                    let secret = self.cf_internal_secret.clone().or_else(|| {
+                        std::env::var("GALXAI_INTERNAL_SECRET")
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    });
                     handle.spawn(async move {
                         while let Some((tid, rid, ev)) = rx.recv().await {
-                            let target = format!("{base}/{tid}/{rid}/publish");
-                            let mut req = client
-                                .post(&target)
-                                .json(&serde_json::json!({ "event": ev.event, "data": ev.data }));
+                            let target = format!(
+                                "{base}/{}/{}/publish",
+                                encode_url_seg(&tid),
+                                encode_url_seg(&rid)
+                            );
+                            let mut req = client.post(&target).json(&serde_json::json!({
+                                "id": ev.id,
+                                "event": ev.event,
+                                "data": ev.data,
+                                "created_at": ev.created_at.to_rfc3339(),
+                            }));
                             if let Some(ref sec) = secret {
                                 req = req.header("x-galxai-internal-secret", sec);
                             }
@@ -117,14 +157,7 @@ impl StreamHubDO {
                     *guard = Some(tx);
                 }
                 if let Some(ref tx) = *guard {
-                    if let Err(tokio::sync::mpsc::error::TrySendError::Full(item)) =
-                        tx.try_send((tenant_id.to_string(), run_id.to_string(), event.clone()))
-                    {
-                        let tx_clone = tx.clone();
-                        handle.spawn(async move {
-                            let _ = tx_clone.send(item).await;
-                        });
-                    }
+                    let _ = tx.send((tenant_id.to_string(), run_id.to_string(), event.clone()));
                 }
             }
         }

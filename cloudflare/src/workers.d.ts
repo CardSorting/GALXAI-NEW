@@ -39,8 +39,9 @@ interface Message<Body = unknown> {
   readonly id: string;
   readonly timestamp: Date;
   readonly body: Body;
+  readonly attempts?: number;
   ack(): void;
-  retry(): void;
+  retry(options?: { delaySeconds?: number }): void;
 }
 
 interface MessageBatch<Body = unknown> {
@@ -79,10 +80,28 @@ interface DurableObjectStorage {
   sql: SqlStorage;
   get<T = unknown>(key: string): Promise<T | undefined>;
   put<T = unknown>(key: string, value: T): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  list<T = unknown>(options?: { prefix?: string }): Promise<Map<string, T>>;
+}
+
+interface ContainerTcpPort {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+interface ContainerControl {
+  readonly running: boolean;
+  start(options?: {
+    enableInternet?: boolean;
+    env?: Record<string, string>;
+    entrypoint?: string[];
+  }): void | Promise<void>;
+  getTcpPort(port: number): ContainerTcpPort;
+  fetch?(request: Request): Promise<Response>;
 }
 
 interface DurableObjectState {
   storage: DurableObjectStorage;
+  container?: ContainerControl;
   waitUntil(promise: Promise<unknown>): void;
   acceptWebSocket(ws: WebSocket, tags?: string[]): void;
   getWebSockets(tag?: string): WebSocket[];

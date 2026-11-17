@@ -367,23 +367,34 @@ export class SpiderEngine {
     // Contractual Sovereignty (SPI-107), & Symbol Resonance (SPI-106)
     const allInterfaceNames = new Set();
     const symbolZoneMap = new Map();
+    const extLangFamily = (filePath) => {
+      const lower = String(filePath || "").toLowerCase();
+      if (/\.(?:[cm]?[jt]sx?)$/.test(lower)) return "js";
+      if (lower.endsWith(".rs")) return "rs";
+      if (lower.endsWith(".py")) return "py";
+      if (lower.endsWith(".go")) return "go";
+      return "other";
+    };
 
     for (const node of nodes.values()) {
       if (node.isCompositionRoot) continue;
+      const langFamily = extLangFamily(node.path);
       for (const sym of node.exportedSymbols) {
         if (/^I[A-Z][A-Za-z0-9_]*$/.test(sym)) {
           allInterfaceNames.add(sym);
         }
         if (sym === "default" || sym.length <= 2) continue;
-        if (!symbolZoneMap.has(sym)) {
-          symbolZoneMap.set(sym, []);
+        const mapKey = `${langFamily}:${sym}`;
+        if (!symbolZoneMap.has(mapKey)) {
+          symbolZoneMap.set(mapKey, []);
         }
-        symbolZoneMap.get(sym).push({ path: node.path, zone: node.effectiveZone });
+        symbolZoneMap.get(mapKey).push({ sym, path: node.path, zone: node.effectiveZone });
       }
     }
 
-    // Check SPI-106: Symbol Resonance (same exported symbol name across distinct zones)
-    for (const [sym, providers] of symbolZoneMap.entries()) {
+    // Check SPI-106: Symbol Resonance (same exported symbol name across distinct zones in the same language family)
+    for (const providers of symbolZoneMap.values()) {
+      const sym = providers[0]?.sym || "";
       const distinctZones = new Set(providers.map((p) => p.zone));
       if (distinctZones.size > 1) {
         const primary = nodes.get(providers[0].path);
@@ -522,7 +533,13 @@ export class SpiderEngine {
     const bridges = findArticulationBridges(nodes);
     for (const bridgePath of bridges) {
       const bNode = nodes.get(bridgePath);
-      if (bNode && bNode.incomingEdges.length + bNode.resolvedEdges.length >= 2) {
+      const isBarrelFile = /(?:^|\/)(?:index|__init__|mod)\.[a-z]+$/i.test(bridgePath);
+      if (
+        bNode &&
+        !bNode.isCompositionRoot &&
+        !isBarrelFile &&
+        bNode.incomingEdges.length + bNode.resolvedEdges.length >= 2
+      ) {
         bNode.recordDiagnostic({
           code: "SPI-207",
           type: "STRUCTURAL_BRIDGE",
@@ -588,12 +605,42 @@ export class SpiderEngine {
         node.path.startsWith("examples/") ||
         node.path.startsWith("workflows/");
       const isBarrelFile = /\/(?:index|__init__|mod)\.[a-z]+$/i.test(node.path);
+      const isBuildConfig =
+        /(?:^|\/)(?:vite|vitest|webpack|rollup|jest|tailwind|postcss|eslint|prettier)\.config\.[cm]?[jt]s$/i.test(
+          node.path
+        ) || /(?:^|\/)worker\.[cm]?[jt]s$/i.test(node.path);
+      const isMountedRustModule = (() => {
+        if (node.extension !== ".rs") return false;
+        const slashIdx = node.path.lastIndexOf("/");
+        if (slashIdx === -1) return false;
+        const dir = node.path.slice(0, slashIdx);
+        const fileName = node.path.slice(slashIdx + 1);
+        const stem = fileName.replace(/\.rs$/, "");
+        const parentMods = [
+          nodes.get(`${dir}/mod.rs`),
+          nodes.get(`${dir}.rs`),
+          nodes.get("src/lib.rs"),
+          nodes.get("src/main.rs")
+        ].filter(Boolean);
+        const modDeclRe = new RegExp(`\\bmod\\s+${stem}\\s*;`);
+        if (parentMods.some((p) => modDeclRe.test(p.rawContent || ""))) return true;
+        for (const other of nodes.values()) {
+          if (other.extension === ".rs" && other.path.startsWith(`${dir}/`) && other.path !== node.path) {
+            if (other.rawContent && (modDeclRe.test(other.rawContent) || other.rawContent.includes(`"${fileName}"`))) {
+              return true;
+            }
+          }
+        }
+        return false;
+      })();
 
       if (
         isCodeFile &&
         !node.isCompositionRoot &&
         !isTestOrExample &&
         !isBarrelFile &&
+        !isBuildConfig &&
+        !isMountedRustModule &&
         ca === 0 &&
         nodes.size > 1
       ) {
@@ -655,9 +702,11 @@ export class SpiderEngine {
       });
     }
 
+    const warningCount = advisories.filter((d) => d.severity === "warning").length;
     const doctor = buildDoctorReport(nodes, serializedNodes, {
       violationCount: violations.length,
       advisoryCount: advisories.length,
+      warningCount,
       entropyScore: entropy.entropyScore,
       runtimeCycles
     });
