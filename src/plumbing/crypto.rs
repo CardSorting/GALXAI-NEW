@@ -238,6 +238,54 @@ fn verify_password_v1(password: &str, stored: &str) -> bool {
     constant_time_eq(actual_hex.as_bytes(), expected_hex.as_bytes())
 }
 
+fn verify_password_pbkdf2(password: &str, stored: &str) -> bool {
+    const MAX_PBKDF2_ITERATIONS: u32 = 500_000;
+    let mut parts = stored.split('$');
+    let Some("pbkdf2") = parts.next() else {
+        return false;
+    };
+    let Some(iter_str) = parts.next() else {
+        return false;
+    };
+    let Some(salt_hex) = parts.next() else {
+        return false;
+    };
+    let Some(expected_hex) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    let Ok(iterations) = iter_str.parse::<u32>() else {
+        return false;
+    };
+    if iterations == 0 || iterations > MAX_PBKDF2_ITERATIONS {
+        return false;
+    }
+    let Ok(salt_bytes) = hex::decode(salt_hex) else {
+        return false;
+    };
+    if salt_bytes.is_empty() || expected_hex.len() != 64 {
+        return false;
+    }
+    let mut block_input = Vec::with_capacity(salt_bytes.len() + 4);
+    block_input.extend_from_slice(&salt_bytes);
+    block_input.extend_from_slice(&1u32.to_be_bytes());
+    let mut u = hmac_sha256(password.as_bytes(), &block_input);
+    let mut t = u;
+    for _ in 1..iterations {
+        u = hmac_sha256(password.as_bytes(), &u);
+        for (dst, src) in t.iter_mut().zip(u.iter()) {
+            *dst ^= *src;
+        }
+    }
+    let actual_hex = hex::encode(t);
+    constant_time_eq(
+        actual_hex.as_bytes(),
+        expected_hex.to_ascii_lowercase().as_bytes(),
+    )
+}
+
 /// Generates a memory-hard OWASP Argon2id password hash (`$argon2id$v=19$m=19456,t=2,p=1$...`).
 pub fn hash_password_salted(password: &str) -> Result<String, CryptoError> {
     if password.len() < 8 {
@@ -255,7 +303,7 @@ pub fn hash_password_salted(password: &str) -> Result<String, CryptoError> {
         .map_err(|e| CryptoError::CipherFailure(format!("argon2id hash failed: {e}")))
 }
 
-/// Verifies a candidate password against either an Argon2id PHC hash or legacy `v1$` hash.
+/// Verifies a candidate password against an Argon2id PHC hash, Edge `pbkdf2$` hash, or legacy `v1$` hash.
 pub fn verify_password_salted(password: &str, stored: &str) -> bool {
     if stored.starts_with("$argon2") {
         let Ok(parsed) = PasswordHash::new(stored) else {
@@ -264,6 +312,9 @@ pub fn verify_password_salted(password: &str, stored: &str) -> bool {
         return Argon2::default()
             .verify_password(password.as_bytes(), &parsed)
             .is_ok();
+    }
+    if stored.starts_with("pbkdf2$") {
+        return verify_password_pbkdf2(password, stored);
     }
     if stored.starts_with("v1$") {
         return verify_password_v1(password, stored);
@@ -505,5 +556,13 @@ mod tests {
         assert!(verify_password_salted("LegacyPass#1", &legacy));
         assert!(!verify_password_salted("Wrong!", &legacy));
         assert!(needs_password_rehash(&legacy));
+        // Verify Edge PBKDF2-HMAC-SHA256 hash verifies and triggers progressive Argon2id rehash
+        let edge_hash = concat!(
+            "pbkdf2$10000$000102030405060708090a0b0c0d0e0f$",
+            "fa27d6c4e48296b26677fa539922badfbdc8e8879e01d4ae2ce2b2ddf603bb68"
+        );
+        assert!(verify_password_salted("ZenithOps#2026", edge_hash));
+        assert!(!verify_password_salted("Wrong!", edge_hash));
+        assert!(needs_password_rehash(edge_hash));
     }
 }

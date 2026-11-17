@@ -10,6 +10,12 @@ enabled = true
 [vars]
 GALXAI_RUNTIME = "heav3ns-micro"
 CF_AI_GATEWAY_ID = "galxai-gateway"
+GALXAI_EMAIL_FROM = "orders@galx.ai"
+GALXAI_EMAIL_FROM_NAME = "GALXAI Storefront"
+
+# Bind Cloudflare Email Service (Beta): native transactional email sending
+[[send_email]]
+name = "EMAIL"
 
 # Bind Cloudflare Workers AI & AI Gateway
 [ai]

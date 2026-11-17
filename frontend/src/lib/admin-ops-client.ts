@@ -2,6 +2,12 @@
 //! Typed API client & RBAC metadata separating Customer CMS Users from Staff Admin Roles.
 
 import type { AppSettings } from "@/types/galxai";
+import type {
+  CmsShipmentEventRecord,
+  CustomerAddressRecord,
+} from "./admin-order-ops.ts";
+
+export * from "./admin-order-ops.ts";
 
 export type AccountKind = "customer" | "staff";
 
@@ -101,6 +107,7 @@ export interface CmsOrderRecord {
   warehouse_id: string;
   items: {
     product_id: string;
+    variant_id?: string | null;
     sku: string;
     title: string;
     quantity: number;
@@ -109,12 +116,15 @@ export interface CmsOrderRecord {
   }[];
   subtotal_cents: number;
   discount_cents: number;
+  shipping_cents?: number;
   tax_cents: number;
   total_cents: number;
   status: string;
   payment_status: string;
   fulfillment_status?: string;
   promo_code?: string;
+  tracking_token?: string;
+  shipping_address?: CustomerAddressRecord;
   policy_version?: string;
   created_at: string;
 }
@@ -146,6 +156,8 @@ export interface CmsShipmentRecord {
   carrier: string;
   tracking_number: string;
   status: string;
+  shipment_status?: string;
+  events?: CmsShipmentEventRecord[];
   shipped_at: string;
 }
 
@@ -425,8 +437,12 @@ export async function portalFetch<T>(
     method: options.method ?? "GET",
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: AbortSignal.timeout(8000),
   });
   const text = await res.text();
+  if (res.ok && (res.status === 204 || !text)) {
+    return undefined as T;
+  }
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(text);
@@ -435,9 +451,11 @@ export async function portalFetch<T>(
   }
   if (!res.ok) {
     const errObj = parsed as { error?: { message?: string } };
-    throw new Error(
+    const err = new Error(
       errObj?.error?.message || `Portal request failed (${res.status})`,
-    );
+    ) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return parsed as T;
 }

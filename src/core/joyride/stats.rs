@@ -44,25 +44,31 @@ pub fn compute_joyride_stats_filtered(
     now: u64,
     tenant_filter: Option<&str>,
 ) -> JoyRideCacheStats {
-    let total_ops = counters.hit_count + counters.miss_count;
+    let visible: Vec<&JoyRideCacheEntry> = entries
+        .values()
+        .filter(|e| match tenant_filter {
+            Some(tid) => !tid.is_empty() && e.owner_task_id == tid,
+            None => true,
+        })
+        .collect();
+
+    let (hit_count, miss_count) = if tenant_filter.is_some() {
+        let tenant_hits: u64 = visible.iter().map(|e| e.access_count).sum();
+        (tenant_hits, 0)
+    } else {
+        (counters.hit_count, counters.miss_count)
+    };
+    let total_ops = hit_count + miss_count;
     let hit_rate = if total_ops > 0 {
-        counters.hit_count as f64 / total_ops as f64
+        hit_count as f64 / total_ops as f64
     } else {
         0.0
     };
     let miss_rate = if total_ops > 0 {
-        counters.miss_count as f64 / total_ops as f64
+        miss_count as f64 / total_ops as f64
     } else {
         0.0
     };
-
-    let visible: Vec<&JoyRideCacheEntry> = entries
-        .values()
-        .filter(|e| match tenant_filter {
-            Some(tid) => e.owner_task_id == tid,
-            None => true,
-        })
-        .collect();
 
     let total_memory: usize = visible.iter().map(|e| e.estimated_bytes).sum();
 
@@ -108,34 +114,91 @@ pub fn compute_joyride_stats_filtered(
     summaries.sort_by(|a, b| b.access_count.cmp(&a.access_count));
     let hottest_keys: Vec<JoyRideEntrySummary> = summaries.into_iter().take(10).collect();
 
+    let filtered = tenant_filter.is_some();
     JoyRideCacheStats {
-        hit_count: counters.hit_count,
-        miss_count: counters.miss_count,
+        hit_count,
+        miss_count,
         hit_rate,
         miss_rate,
-        eviction_count: counters.eviction_count,
-        stale_invalidation_count: counters.stale_invalidation_count,
+        eviction_count: if filtered { 0 } else { counters.eviction_count },
+        stale_invalidation_count: if filtered {
+            visible.iter().filter(|e| e.stale_reason.is_some()).count() as u64
+        } else {
+            counters.stale_invalidation_count
+        },
         memory_usage_estimate: total_memory,
         per_cache_memory_estimate: per_cache_mem,
         per_task_memory_estimate: per_task_mem,
         artifact_count,
-        verification_cache_reuse_count: counters.verification_cache_reuse_count,
-        pressure_trim_events: counters.pressure_trim_events,
-        emergency_trim_events: counters.emergency_trim_events,
-        rejected_admission_count: counters.rejected_admission_count,
-        rejected_unsafe_entry_count: counters.rejected_unsafe_entry_count,
-        rejected_oversized_entry_count: counters.rejected_oversized_entry_count,
+        verification_cache_reuse_count: if filtered {
+            0
+        } else {
+            counters.verification_cache_reuse_count
+        },
+        pressure_trim_events: if filtered {
+            0
+        } else {
+            counters.pressure_trim_events
+        },
+        emergency_trim_events: if filtered {
+            0
+        } else {
+            counters.emergency_trim_events
+        },
+        rejected_admission_count: if filtered {
+            0
+        } else {
+            counters.rejected_admission_count
+        },
+        rejected_unsafe_entry_count: if filtered {
+            0
+        } else {
+            counters.rejected_unsafe_entry_count
+        },
+        rejected_oversized_entry_count: if filtered {
+            0
+        } else {
+            counters.rejected_oversized_entry_count
+        },
         average_entry_age_ms,
         largest_entries,
         hottest_keys,
-        stale_reuse_prevention_count: counters.stale_reuse_prevention_count,
-        task_cleanup_count: counters.task_cleanup_count,
-        scratch_cleanup_count: counters.scratch_cleanup_count,
-        spill_count: counters.spill_count,
-        cache_validation_failure_count: counters.cache_validation_failure_count,
-        duplicate_artifact_deduplication_count: counters.duplicate_artifact_deduplication_count,
-        cross_tenant_access_denied_count: counters.cross_tenant_access_denied_count,
-        expired_sweep_count: counters.expired_sweep_count,
+        stale_reuse_prevention_count: if filtered {
+            0
+        } else {
+            counters.stale_reuse_prevention_count
+        },
+        task_cleanup_count: if filtered {
+            0
+        } else {
+            counters.task_cleanup_count
+        },
+        scratch_cleanup_count: if filtered {
+            0
+        } else {
+            counters.scratch_cleanup_count
+        },
+        spill_count: if filtered { 0 } else { counters.spill_count },
+        cache_validation_failure_count: if filtered {
+            0
+        } else {
+            counters.cache_validation_failure_count
+        },
+        duplicate_artifact_deduplication_count: if filtered {
+            0
+        } else {
+            counters.duplicate_artifact_deduplication_count
+        },
+        cross_tenant_access_denied_count: if filtered {
+            0
+        } else {
+            counters.cross_tenant_access_denied_count
+        },
+        expired_sweep_count: if filtered {
+            0
+        } else {
+            counters.expired_sweep_count
+        },
         entry_count,
     }
 }

@@ -11,10 +11,11 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::api::{extract_tenant, map_error};
+use crate::api::map_error;
 use crate::domain::cms::{CreateCmsAppRequest, MicroUpdateRequest, PublishCmsRequest};
 use crate::domain::FabricError;
 use crate::execution::HeavensFabric;
+use crate::ui::auth_api::extract_principal_with_permission;
 use crate::ui::cms_bio_renderer::{
     render_admin_analytics_html, render_bio_vcard, render_link_in_bio_html_with_locale,
 };
@@ -120,8 +121,8 @@ async fn create_cms_app_handler(
     headers: HeaderMap,
     Json(req): Json<CreateCmsAppRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     let existing_count = fabric.cms_bridge.list_apps(&tenant_id).len();
@@ -146,8 +147,8 @@ async fn list_cms_apps_handler(
     State(fabric): State<HeavensFabric>,
     headers: HeaderMap,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:read") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     let apps = fabric.cms_bridge.list_apps(&tenant_id);
@@ -159,8 +160,8 @@ async fn get_cms_app_handler(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:read") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric.cms_bridge.get_app(&tenant_id, &app_id) {
@@ -174,8 +175,8 @@ async fn delete_cms_app_handler(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric.cms_bridge.delete_app(&tenant_id, &app_id) {
@@ -193,8 +194,8 @@ async fn apply_micro_update_handler(
     Path(app_id): Path<String>,
     Json(req): Json<MicroUpdateRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric
@@ -212,8 +213,8 @@ async fn publish_to_press_handler(
     Path(app_id): Path<String>,
     Json(req): Json<PublishCmsRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric.cms_bridge.publish_to_press(&tenant_id, &app_id, req) {
@@ -227,8 +228,8 @@ async fn unpublish_from_press_handler(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric.cms_bridge.unpublish_from_press(&tenant_id, &app_id) {
@@ -242,7 +243,9 @@ async fn get_published_site_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric
         .cms_bridge
         .get_published_by_slug(&slug, viewer_tenant.as_deref())
@@ -275,7 +278,9 @@ async fn get_site_preview_html_handler(
     Path(slug): Path<String>,
     Query(query): Query<SitePageQuery>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric
         .cms_bridge
         .get_published_by_slug(&slug, viewer_tenant.as_deref())
@@ -326,7 +331,9 @@ async fn get_site_page_preview_html_handler(
     Path((slug, page_slug)): Path<(String, String)>,
     Query(query): Query<SitePageQuery>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric
         .cms_bridge
         .get_published_by_slug(&slug, viewer_tenant.as_deref())
@@ -371,7 +378,9 @@ async fn get_site_bio_html_handler(
     Path(slug): Path<String>,
     Query(via_q): Query<ViaQuery>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric
         .cms_bridge
         .get_published_by_slug(&slug, viewer_tenant.as_deref())
@@ -411,7 +420,9 @@ async fn track_bio_link_redirect_handler(
     Path((slug, link_id)): Path<(String, String)>,
     Query(via_q): Query<ViaQuery>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric.cms_bridge.record_bio_link_click(
         &slug,
         &link_id,
@@ -436,7 +447,8 @@ async fn get_site_admin_analytics_html_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric);
+    let viewer_tenant =
+        extract_principal_with_permission(&headers, &fabric, "accounts:read").map(|p| p.tenant_id);
     let portal_tok = headers
         .get("x-portal-token")
         .and_then(|v| v.to_str().ok())
@@ -445,7 +457,7 @@ async fn get_site_admin_analytics_html_handler(
         .map(ToString::to_string);
     let viewer_tid_ref = viewer_tenant.as_ref().ok().map(String::as_str);
     if viewer_tid_ref.is_none() && portal_tok.is_none() {
-        return map_error(FabricError::Unauthorized);
+        return map_error(viewer_tenant.err().unwrap_or(FabricError::Unauthorized));
     }
     let app = match fabric
         .cms_bridge
@@ -486,7 +498,7 @@ async fn get_site_admin_analytics_html_handler(
         Ok(analytics) => ssr_html_response(
             StatusCode::OK,
             render_admin_analytics_html(&app, &analytics),
-            Some("no-store"),
+            Some("private, no-store"),
         ),
         Err(e) => map_error(e),
     }
@@ -497,8 +509,8 @@ async fn get_app_analytics_handler(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:read") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric.cms_bridge.get_site_analytics(&tenant_id, &app_id) {
@@ -512,7 +524,7 @@ async fn get_app_analytics_handler(
     }
 }
 
-fn is_valid_host_header(host: &str) -> bool {
+pub(crate) fn is_valid_host_header(host: &str) -> bool {
     !host.is_empty()
         && host.len() <= 253
         && !host.contains("..")
@@ -523,7 +535,7 @@ fn is_valid_host_header(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
 }
 
-fn trust_forwarded_host() -> bool {
+pub(crate) fn trust_forwarded_host() -> bool {
     std::env::var("GALXAI_TRUST_FORWARDED_HOST")
         .map(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
         .unwrap_or(false)
@@ -570,7 +582,9 @@ async fn get_site_bio_qr_svg_handler(
     Path(slug): Path<String>,
     Query(query): Query<BioQrQuery>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     let app = match fabric
         .cms_bridge
         .get_published_by_slug(&slug, viewer_tenant.as_deref())
@@ -645,7 +659,9 @@ async fn get_site_bio_vcard_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     let app = match fabric
         .cms_bridge
         .get_published_by_slug(&slug, viewer_tenant.as_deref())
@@ -675,7 +691,9 @@ async fn get_site_feed_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric
         .cms_bridge
         .get_syndication_feed(&slug, viewer_tenant.as_deref())
@@ -690,7 +708,9 @@ async fn resolve_site_by_host_handler(
     headers: HeaderMap,
     Path(host): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric
         .cms_bridge
         .resolve_site_by_host(&host, viewer_tenant.as_deref())

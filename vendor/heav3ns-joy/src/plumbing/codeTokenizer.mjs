@@ -155,7 +155,7 @@ export function scanCodeTokens(source, { preserveImportStrings = false } = {}) {
       const prevNonSpace = out.trimEnd().slice(-1);
       const canStartRegex =
         !prevNonSpace ||
-        "=(,[!:?&|;{+-*%^~<>".includes(prevNonSpace) ||
+        "=(,[!:?&|;{+-*%^~".includes(prevNonSpace) ||
         /\b(?:return|case|throw|typeof|void|delete|await|yield)$/.test(out.trimEnd());
       if (canStartRegex) {
         let j = i + 1;

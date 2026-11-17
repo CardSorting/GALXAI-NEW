@@ -244,12 +244,16 @@ export class BroccoliDbTable {
                     const order = (sortOrders[i] ?? sortOrders[0]) === "desc" ? -1 : 1;
                     const valA = this.resolveFieldValue(a, field);
                     const valB = this.resolveFieldValue(b, field);
+                    const nullA = valA === undefined || valA === null;
+                    const nullB = valB === undefined || valB === null;
+                    if (nullA && nullB)
+                        continue;
+                    if (nullA)
+                        return 1;
+                    if (nullB)
+                        return -1;
                     if (valA === valB)
                         continue;
-                    if (valA === undefined || valA === null)
-                        return 1;
-                    if (valB === undefined || valB === null)
-                        return -1;
                     return valA > valB ? order : -order;
                 }
                 return 0;

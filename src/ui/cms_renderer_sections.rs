@@ -269,6 +269,7 @@ pub(crate) fn render_page_sections_html(sections: &[serde_json::Value]) -> Strin
 pub(crate) fn render_page_article_html(
     p: &CmsPageOverlay,
     base_preview_href: Option<&str>,
+    fallback_site_slug: &str,
     is_focused_view: bool,
     ui: &CmsUiStrings,
     nav_lang: Option<&str>,
@@ -309,6 +310,10 @@ pub(crate) fn render_page_article_html(
                 .and_then(|h| h.strip_prefix("/v1/cms/sites/"))
                 .and_then(|rest| rest.split('/').next())
                 .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let clean = fallback_site_slug.trim();
+                    (!clean.is_empty()).then_some(clean)
+                })
                 .unwrap_or("site");
             crate::ui::cms_messenger_renderer::render_contact_messenger_html_with_ui(
                 &p.title, site_slug, ui,

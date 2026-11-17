@@ -2,6 +2,7 @@
 mod cas_store;
 pub mod cf_coordination;
 pub mod cloudflare;
+pub mod cloudflare_email;
 mod cms_analytics;
 mod cms_chat;
 pub mod cms_coherence;
@@ -10,8 +11,11 @@ mod cms_ops_auth;
 mod cms_ops_bridge;
 mod cms_ops_catalog;
 mod cms_ops_commerce;
+mod cms_ops_email;
+pub(crate) mod cms_ops_email_d1;
 mod cms_ops_enterprise;
 mod cms_ops_fulfillment;
+mod cms_ops_order_tracking;
 mod cms_ops_product_admin;
 mod cms_ops_product_discovery;
 mod cms_ops_product_imports;
@@ -21,6 +25,8 @@ mod cms_ops_service;
 mod cms_ops_settlement;
 pub mod distributed;
 pub(crate) mod endpoint_safety;
+pub(crate) mod ledger_auth;
+mod ledger_hydration;
 mod ledger_ops;
 mod ledger_quota;
 pub(crate) mod ledger_snapshot;
@@ -36,6 +42,7 @@ pub use cloudflare::{
     CasPutOutcome, CloudflareAiGateway, CloudflareD1Client, CloudflareQueueClient,
     CloudflareR2Client, PulledQueueMessage,
 };
+pub use cloudflare_email::{CloudflareEmailClient, OutboundEmailMessage};
 pub use cms_coherence::CoherenceCoordinator;
 pub use cms_ops::CmsOpsStore;
 pub use distributed::{RedisBus, RedisEndpoint};

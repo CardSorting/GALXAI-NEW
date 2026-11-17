@@ -72,7 +72,10 @@ function coerce(text) {
   if (text === "null") return null;
   if (text === "true") return true;
   if (text === "false") return false;
-  return text !== "" && Number.isFinite(Number(text)) ? Number(text) : text;
+  const trimmed = text.trim();
+  return trimmed !== "" && /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)
+    ? Number(trimmed)
+    : text;
 }
 
 function parseWhere(list = []) {
@@ -386,6 +389,24 @@ async function selftest() {
     ]);
     await broccoli.db.flush();
     checks.bufferedDbFifoOrder = (await broccoli.db.selectOne("fifo", { column: "id", value: "k1" }))?.n === 2;
+    const txTable = broccoli.kernel.getTable("wal_tx_test");
+    txTable.put("pre", { id: "pre", v: 1 });
+    try {
+      await broccoli.kernel.transaction(async () => {
+        txTable.put("in_tx", { id: "in_tx", v: 2 });
+        throw new Error("abort");
+      });
+    } catch {
+      // expected rollback
+    }
+    const replayedWal = await broccoli.kernel.wal.replay();
+    checks.walRollbackPreservesPreTx =
+      txTable.get("pre")?.v === 1 && !txTable.get("in_tx") && replayedWal.some((f) => f.recordId === "pre");
+    txTable.createPrefixIndex("code");
+    txTable.put("p25", { id: "p25", code: "alpha_beta_gamma_delta_epsilon" });
+    checks.queryOrAndLongPrefix =
+      txTable.select().where("code").startsWith("alpha_beta_gamma_delta_").execute().length === 1 &&
+      txTable.select().where("id").equals("pre").or((q) => q.where("id").equals("p25")).execute().length === 2;
     const nestedOut = await broccoli.kernel.transaction(async () =>
       broccoli.kernel.transaction(async () => "ok")
     );

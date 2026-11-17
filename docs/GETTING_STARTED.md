@@ -49,6 +49,14 @@ Run the full workspace checks before submitting an implementation change:
 npm run verify
 ```
 
+To run the local API persistence suite or the 10-stage Chromium + Rust full-stack end-to-end user journey evaluation (requires built `frontend/dist` and Playwright Chromium):
+
+```bash
+npm run verify:frontend
+npm run test:local
+npm run test:journey
+```
+
 For documentation-only edits, run the focused documentation and architecture checks:
 
 ```bash

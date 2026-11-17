@@ -13,6 +13,7 @@ This portal is the authoritative entry point for architecture, APIs, operations,
 | Find which docs a code change affects | [Code-to-Doc Map](CODE_TO_DOC_MAP.md) |
 | Understand system behavior | [Knowledgebase](knowledgebase/README.md) |
 | Configure CMS Link-in-Bio, QR/NFC, Analytics, Live Chat & Enterprise Commerce | [KB-07: Bio, QR, NFC & Analytics](knowledgebase/07-cms-link-in-bio-qr-nfc-and-analytics.md) · [KB-08: Live Messenger Chat & Inbox](knowledgebase/08-cms-live-messenger-chat-and-owner-inbox.md) · [KB-09: Enterprise Admin, RBAC & Unified Commerce](knowledgebase/09-cms-admin-panel-rbac-auth-and-enterprise-ops.md) |
+| Review self-service Auth/RBAC & run 10-stage E2E evaluation | [KB-10: End-to-End User Journey & Auth](knowledgebase/10-end-to-end-user-journey-evaluation.md) · [Workflow 06: Journey Plan](../workflows/06-END-TO-END-JOURNEY-TEST-AND-EVALUATION-PLAN.md) |
 | Compare Direct, JoyRide, single-flight, Full, and selective policies | [Execution strategy reference](knowledgebase/06-execution-strategies-and-candidate-study.md) · [Wiki explanation](wiki/Workload-Aware-Execution-Strategy.md) · [ADR-0007](adr/ADR-0007-selective-execution-with-direct-bypass.md) |
 | Recover an operational failure | [Operations](OPERATIONS.md) · [Playbooks](playbooks/README.md) |
 | Deploy on Cloudflare-native services | [Cloudflare-Native Architecture](CLOUDFLARE_NATIVE_ARCHITECTURE.md) |
@@ -185,6 +186,12 @@ Commission reports preserve their stated method, configuration, source artifacts
 
 - [Commission 15 FINAL CLAIM VALIDATION](COMMISSION-15-FINAL-CLAIM-VALIDATION.md)
 - [Commission 15C DECK FINDINGS REVIEW](COMMISSION-15C-DECK-FINDINGS-REVIEW.md)
+
+### Zenith & E2E Engineering Reports
+
+- [Zenith Commission Cycle 4 Engineering & Verification Report](ZENITH-CYCLE4-ENGINEERING-REPORT.md)
+- [Zenith UX Commission Report (Order, Checkout, Cart, Tracking & Admin Flows)](ZENITH-UX-COMMISSION-REPORT.md)
+- [End-to-End User Journey Test & Evaluation Report](E2E-JOURNEY-EVALUATION-REPORT.md)
 
 Start with [Commission 14 synthesis](COMMISSION-14-RESEARCH-SYNTHESIS.md), [Commission 15 final claim validation](COMMISSION-15-FINAL-CLAIM-VALIDATION.md), [Commission 15C deck review](COMMISSION-15C-DECK-FINDINGS-REVIEW.md), and the [selective-capacity report](../deliverables/THE-ZENITH-Selective-Capacity-Report.pptx). For current code behavior, pair those results with [KB-06](knowledgebase/06-execution-strategies-and-candidate-study.md); local `.commission15-build/` files are build outputs, not canonical research inputs.
 

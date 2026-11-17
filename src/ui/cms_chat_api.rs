@@ -18,9 +18,10 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::api::{extract_tenant, map_error};
+use crate::api::map_error;
 use crate::domain::cms::{ChatSenderRole, PostChatMessageInput};
 use crate::execution::{CmsChatSignal, HeavensFabric};
+use crate::ui::auth_api::extract_principal_with_permission;
 
 #[derive(Debug, Deserialize)]
 pub struct VisitorPostChatRequest {
@@ -204,7 +205,9 @@ async fn visitor_post_chat_handler(
     Path(slug): Path<String>,
     Json(req): Json<VisitorPostChatRequest>,
 ) -> Response {
-    let owner_tenant = extract_tenant(&headers, &fabric).ok();
+    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     let existing_token = extract_visitor_token(&headers, req.visitor_token.as_deref());
     let minted_token = if existing_token.is_none() && req.thread_id.is_none() {
         Some(format!("vis_{}", Uuid::new_v4().simple()))
@@ -260,7 +263,9 @@ async fn get_chat_thread_handler(
     Path((slug, thread_id)): Path<(String, String)>,
     Query(query): Query<ChatThreadQuery>,
 ) -> Response {
-    let owner_tenant = extract_tenant(&headers, &fabric).ok();
+    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     let visitor_token = extract_visitor_token(&headers, query.visitor_token.as_deref());
     match fabric.cms_bridge.get_chat_thread(
         &slug,
@@ -292,7 +297,9 @@ async fn visitor_chat_sse_handler(
         )
             .into_response();
     }
-    let owner_tenant = extract_tenant(&headers, &fabric).ok();
+    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     let visitor_token = extract_visitor_token(&headers, query.visitor_token.as_deref());
     let target_app_id = match fabric.cms_bridge.get_chat_thread(
         &slug,
@@ -336,8 +343,8 @@ async fn owner_list_chat_threads_handler(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:read") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric
@@ -359,8 +366,8 @@ async fn owner_get_chat_thread_handler(
     headers: HeaderMap,
     Path((app_id, thread_id)): Path<(String, String)>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:read") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     let app = match fabric.cms_bridge.get_app(&tenant_id, &app_id) {
@@ -391,8 +398,8 @@ async fn owner_reply_chat_handler(
     Path((app_id, thread_id)): Path<(String, String)>,
     Json(req): Json<OwnerReplyRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     let app = match fabric.cms_bridge.get_app(&tenant_id, &app_id) {
@@ -436,8 +443,8 @@ async fn owner_chat_sse_handler(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:read") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     if let Err(e) = fabric.cms_bridge.get_app(&tenant_id, &app_id) {
@@ -478,7 +485,9 @@ async fn visitor_typing_handler(
     else {
         return StatusCode::NO_CONTENT.into_response();
     };
-    let owner_tenant = extract_tenant(&headers, &fabric).ok();
+    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     let visitor_token = extract_visitor_token(&headers, req.visitor_token.as_deref());
     let thread = match fabric.cms_bridge.get_chat_thread(
         &slug,
@@ -504,7 +513,9 @@ async fn visitor_seen_handler(
     Path((slug, thread_id)): Path<(String, String)>,
     Json(req): Json<SeenSignalRequest>,
 ) -> Response {
-    let owner_tenant = extract_tenant(&headers, &fabric).ok();
+    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     let visitor_token = extract_visitor_token(&headers, req.visitor_token.as_deref());
     match fabric.cms_bridge.mark_chat_thread_seen(
         &slug,
@@ -531,8 +542,8 @@ async fn owner_typing_handler(
     Path((app_id, thread_id)): Path<(String, String)>,
     Json(req): Json<TypingSignalRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     let app = match fabric.cms_bridge.get_app(&tenant_id, &app_id) {
@@ -563,8 +574,8 @@ async fn owner_seen_handler(
     headers: HeaderMap,
     Path((app_id, thread_id)): Path<(String, String)>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     let app = match fabric.cms_bridge.get_app(&tenant_id, &app_id) {
@@ -600,8 +611,8 @@ async fn owner_status_handler(
     Path((app_id, thread_id)): Path<(String, String)>,
     Json(req): Json<ThreadStatusRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric
@@ -626,8 +637,8 @@ async fn owner_tags_handler(
     Path((app_id, thread_id)): Path<(String, String)>,
     Json(req): Json<ThreadTagsRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric
@@ -644,8 +655,8 @@ async fn owner_suggest_reply_handler(
     headers: HeaderMap,
     Path((app_id, thread_id)): Path<(String, String)>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric
@@ -671,7 +682,9 @@ async fn visitor_csat_handler(
     Path((slug, thread_id)): Path<(String, String)>,
     Json(req): Json<CsatRatingRequest>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     let visitor_token = extract_visitor_token(&headers, req.visitor_token.as_deref());
     match fabric.cms_bridge.rate_chat_thread(
         &slug,
@@ -700,8 +713,8 @@ async fn owner_presence_handler(
     Path(app_id): Path<String>,
     Json(req): Json<OwnerPresenceRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     match fabric
@@ -729,7 +742,9 @@ async fn visitor_presence_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric
         .cms_bridge
         .get_owner_chat_presence(&slug, viewer_tenant.as_deref())

@@ -2,6 +2,7 @@
 import type { AppFile } from "@/types/galxai";
 import { extractMicroThemeFromFiles } from "./micro-cms-sync.ts";
 import { PREVIEW_OFFLINE_CSS } from "./preview-css.ts";
+import { escapeInlineScriptTag } from "./preview-sandbox.ts";
 import { stripTypeScriptSyntax } from "./tsx-strip.ts";
 
 function escapeHtmlAttr(input: string): string {
@@ -540,7 +541,7 @@ export function buildPreviewHtml(
     }
 
     try {
-      ${combinedScript}
+      ${escapeInlineScriptTag(combinedScript)}
       if (typeof App === "function") {
         var __mountTarget = document.getElementById("root") || document.getElementById("app") || document.body;
         __rootRender = function() {
@@ -659,7 +660,7 @@ export function buildPreviewHtml(
       } catch (_) {}
       var __errDiv = document.createElement('div'); __errDiv.style.cssText = 'padding:24px;font-family:monospace;color:#b91c1c;'; __errDiv.textContent = 'Preview Error: ' + (err && err.message ? err.message : String(err)); document.body.replaceChildren(__errDiv);
     }
-    ${visualEditBridge}
+    ${escapeInlineScriptTag(visualEditBridge)}
   </script>
 </body>
 </html>`;

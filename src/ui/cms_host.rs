@@ -10,8 +10,9 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::api::{extract_tenant, map_error};
+use crate::api::map_error;
 use crate::execution::HeavensFabric;
+use crate::ui::auth_api::extract_principal_with_permission;
 use crate::ui::cms_feeds::{
     render_atom_xml, render_llms_txt, render_robots_txt, render_rss_xml, render_sitemap_xml,
 };
@@ -44,7 +45,11 @@ pub(crate) fn ssr_html_response(
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header("X-Content-Type-Options", "nosniff")
         .header("X-Frame-Options", "SAMEORIGIN")
-        .header("Referrer-Policy", "strict-origin-when-cross-origin");
+        .header("Referrer-Policy", "strict-origin-when-cross-origin")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; script-src 'self' 'unsafe-inline'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'",
+        );
     if let Some(cc) = cache_control {
         builder = builder.header(header::CACHE_CONTROL, cc);
     }
@@ -89,7 +94,9 @@ pub(crate) async fn handle_site_discovery(
     slug: &str,
     kind: DiscoveryAssetKind,
 ) -> Response {
-    let viewer_tenant = extract_tenant(headers, fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(headers, fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric
         .cms_bridge
         .get_published_by_slug(slug, viewer_tenant.as_deref())
@@ -151,7 +158,9 @@ pub async fn serve_published_host_handler(
             .into_response();
     }
 
-    let viewer_tenant = extract_tenant(&headers, &fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     let app = match fabric
         .cms_bridge
         .resolve_site_by_host(raw_host, viewer_tenant.as_deref())
@@ -178,7 +187,7 @@ pub async fn serve_published_host_handler(
                 query.lang.as_deref(),
                 accept_lang,
             ),
-            Some("no-store"),
+            Some("private, no-store"),
         );
     }
     let host_asset = match req_path {

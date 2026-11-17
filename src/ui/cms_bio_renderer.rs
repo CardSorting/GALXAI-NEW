@@ -317,7 +317,7 @@ pub fn render_link_in_bio_html_with_locale(
   </div>
   <script>
     (function() {{
-      var slug = "{slug_escaped}";
+      var slug = {slug_js};
       var backdrop = document.getElementById("qr-modal-backdrop");
       var img = document.getElementById("qr-img");
       var titleEl = document.getElementById("qr-modal-title");
@@ -473,6 +473,13 @@ pub fn render_link_in_bio_html_with_locale(
         cards_html = cards_html,
         site_overview_href = escape_html(&site_overview_href),
         slug_escaped = escape_html(slug),
+        slug_js = serde_json::to_string(slug)
+            .unwrap_or_else(|_| "\"\"".to_string())
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029"),
         lang_code = escape_html(locale_spec.code),
         dir_attr = dir_attr,
     );

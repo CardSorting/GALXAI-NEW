@@ -26,14 +26,29 @@ impl HeavensFabric {
             .recover_stalled_runs()
             .map(|runs| runs.len())
             .unwrap_or(0);
+        let mut seen = std::collections::HashSet::new();
         for (tenant_id, run_id) in self.ledger.recover_inflight_runs() {
-            if !self.queue.contains_run(&tenant_id, &run_id) {
+            if seen.insert((tenant_id.clone(), run_id.clone()))
+                && !self.queue.contains_run(&tenant_id, &run_id)
+            {
                 self.queue.enqueue(QueueMessage { tenant_id, run_id });
                 requeued += 1;
             }
         }
-        if let Ok(outbox_count) = self.flush_pending_outbox() {
-            requeued += outbox_count;
+        for entry in self.ledger.pending_outbox_entries() {
+            if self
+                .ledger
+                .mark_outbox_dispatched(&entry.tenant_id, &entry.run_id, &entry.entry_id)
+                .is_ok()
+                && seen.insert((entry.tenant_id.clone(), entry.run_id.clone()))
+                && !self.queue.contains_run(&entry.tenant_id, &entry.run_id)
+            {
+                self.queue.enqueue(QueueMessage {
+                    tenant_id: entry.tenant_id,
+                    run_id: entry.run_id,
+                });
+                requeued += 1;
+            }
         }
         requeued
     }
@@ -255,17 +270,18 @@ impl HeavensFabric {
                 {
                     Ok(o) => (o, Some(guard)),
                     Err(raw_err) => {
+                        let is_timeout =
+                            matches!(raw_err, FabricError::ProviderError { timeout: true, .. });
+                        let term_ev = self.stage_terminal_failure_event(
+                            tenant_id,
+                            run_id,
+                            &raw_err.to_string(),
+                            is_timeout,
+                        );
                         let mapped = self.handle_provider_call_error(
                             tenant_id, run_id, &pool_id, &shard_id, &lease_id, raw_err,
                         );
-                        let is_timeout =
-                            matches!(mapped, FabricError::ProviderError { timeout: true, .. });
-                        self.publish_terminal_failure_event(
-                            tenant_id,
-                            run_id,
-                            &mapped.to_string(),
-                            is_timeout,
-                        );
+                        self.broadcast_terminal_event(tenant_id, run_id, term_ev);
                         self.single_flight.fail_leader(
                             tenant_id,
                             &work_key.key,
@@ -287,18 +303,19 @@ impl HeavensFabric {
                 } else {
                     RunStatus::Failed
                 };
+                let term_ev = self.stage_terminal_failure_event(
+                    tenant_id,
+                    run_id,
+                    &err.to_string(),
+                    is_timeout,
+                );
                 let _ = self.ledger.transition_run_status(
                     tenant_id,
                     run_id,
                     target_status,
                     Some(err.to_string()),
                 );
-                self.publish_terminal_failure_event(
-                    tenant_id,
-                    run_id,
-                    &err.to_string(),
-                    is_timeout,
-                );
+                self.broadcast_terminal_event(tenant_id, run_id, term_ev);
                 return Err(err);
             }
             FlightJoinResult::BypassOrFailed(None) => {
@@ -311,17 +328,18 @@ impl HeavensFabric {
                 {
                     Ok(o) => (o, None),
                     Err(raw_err) => {
+                        let is_timeout =
+                            matches!(raw_err, FabricError::ProviderError { timeout: true, .. });
+                        let term_ev = self.stage_terminal_failure_event(
+                            tenant_id,
+                            run_id,
+                            &raw_err.to_string(),
+                            is_timeout,
+                        );
                         let mapped = self.handle_provider_call_error(
                             tenant_id, run_id, &pool_id, &shard_id, &lease_id, raw_err,
                         );
-                        let is_timeout =
-                            matches!(mapped, FabricError::ProviderError { timeout: true, .. });
-                        self.publish_terminal_failure_event(
-                            tenant_id,
-                            run_id,
-                            &mapped.to_string(),
-                            is_timeout,
-                        );
+                        self.broadcast_terminal_event(tenant_id, run_id, term_ev);
                         return Err(mapped);
                     }
                 }
@@ -494,13 +512,13 @@ impl HeavensFabric {
         })
     }
 
-    pub(super) fn publish_terminal_failure_event(
+    pub(super) fn stage_terminal_failure_event(
         &self,
         tenant_id: &str,
         run_id: &str,
         message: &str,
         is_unknown: bool,
-    ) {
+    ) -> RunEvent {
         let ev = RunEvent {
             id: self.stream_hub.next_sequence(tenant_id, run_id),
             event: if is_unknown {
@@ -515,8 +533,23 @@ impl HeavensFabric {
             created_at: Utc::now(),
         };
         let _ = self.r2.store_event_segment(tenant_id, run_id, &ev);
+        ev
+    }
+
+    pub(super) fn broadcast_terminal_event(&self, tenant_id: &str, run_id: &str, ev: RunEvent) {
         self.stream_hub.publish(tenant_id, run_id, ev);
         self.stream_hub.close_run(tenant_id, run_id);
+    }
+
+    pub(super) fn publish_terminal_failure_event(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+        message: &str,
+        is_unknown: bool,
+    ) {
+        let ev = self.stage_terminal_failure_event(tenant_id, run_id, message, is_unknown);
+        self.broadcast_terminal_event(tenant_id, run_id, ev);
     }
 
     #[allow(clippy::too_many_arguments)]

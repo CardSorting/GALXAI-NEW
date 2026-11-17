@@ -9,7 +9,7 @@ use crate::domain::types::{
     apply_carrier_tracking_event, AuditOutcome, CmsOrder, CmsPayment, CmsPermission, CmsShipment,
     CmsShipmentEvent, ExceptionStatus, FabricError, InventoryLevel, MovementKind,
     OperationalException, OrderStatus, PaymentStatus, PaymentWebhookRequest,
-    RecordShipmentEventRequest, ResolveExceptionRequest, StockReservation,
+    RecordShipmentEventRequest, ResolveExceptionRequest, ShipmentStatus, StockReservation,
     TransferInventoryRequest,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
@@ -231,16 +231,13 @@ impl CmsOpsStore {
                     ord.status
                 )));
             }
-            // If reservation expired while pending, verify & re-reserve live stock before capturing.
-            let had_expired = state
-                .reservations
-                .iter()
-                .any(|r| r.order_id == order_id && !r.active);
+            // If reservation is missing/expired while still Pending (including pruned expired reservations),
+            // verify and re-reserve live stock before capturing to prevent oversell.
             let has_active = state
                 .reservations
                 .iter()
                 .any(|r| r.order_id == order_id && r.active);
-            if had_expired && !has_active && ord.status == OrderStatus::Pending {
+            if !has_active && ord.status == OrderStatus::Pending {
                 let mut per_product_qty: std::collections::BTreeMap<String, i64> =
                     std::collections::BTreeMap::new();
                 for line in &ord.items {
@@ -254,6 +251,40 @@ impl CmsOpsStore {
                         .map(InventoryLevel::available)
                         .unwrap_or(0);
                     if avail < *needed {
+                        let now = Utc::now();
+                        state.exceptions.insert(
+                            0,
+                            OperationalException {
+                                exception_id: format!("exc_{}", Uuid::new_v4().simple()),
+                                entity_type: "order".to_string(),
+                                entity_id: order_id.to_string(),
+                                category: "late_capture_insufficient_stock".to_string(),
+                                severity: "high".to_string(),
+                                detected_at: now,
+                                attempt_history: vec![format!("capture by {}", actor.user_id)],
+                                owner_user_id: Some(actor.user_id.clone()),
+                                required_action: "Replenish warehouse stock or cancel/refund order"
+                                    .to_string(),
+                                dependencies: vec![order_id.to_string(), pid.clone()],
+                                status: ExceptionStatus::Open,
+                                evidence: vec![format!(
+                                    "product {pid} warehouse {}: available {avail} < needed {needed}",
+                                    ord.warehouse_id
+                                )],
+                                resolution_note: None,
+                                updated_at: now,
+                            },
+                        );
+                        Self::push_audit(
+                            &mut state,
+                            Some(&actor),
+                            "payments.capture",
+                            "order",
+                            Some(order_id),
+                            AuditOutcome::Denied,
+                            Some(format!("insufficient stock on late capture for {pid}")),
+                        );
+                        let _ = self.save_state(slug, state);
                         return Err(FabricError::Conflict(format!(
                             "reservation expired for '{pid}' and insufficient stock ({avail} < {needed}) remains to capture",
                         )));
@@ -307,7 +338,10 @@ impl CmsOpsStore {
             AuditOutcome::Allowed,
             None,
         );
+        let aid = state.app_id.clone();
         self.save_state(slug, state)?;
+        drop((_dist, _guard));
+        self.after_order_mutation_hooks(slug, &aid, order_id, None, "");
         Ok(updated)
     }
 
@@ -612,7 +646,10 @@ impl CmsOpsStore {
             Some(format!("event={} outcome={}", clean_ev, req.outcome)),
         );
         let updated = state.orders[o_idx].clone();
+        let aid = state.app_id.clone();
         self.save_state(slug, state)?;
+        drop((_dist, _guard));
+        self.after_order_mutation_hooks(slug, &aid, &updated.order_id, None, "");
         Ok(updated)
     }
 
@@ -645,16 +682,21 @@ impl CmsOpsStore {
         else {
             return Err(FabricError::NotFound("shipment not found".to_string()));
         };
+        let ev_id = if req.event_id.trim().is_empty() {
+            format!("shpev_{}", Uuid::new_v4().simple())
+        } else {
+            req.event_id.trim().to_string()
+        };
         if state.shipments[idx]
             .events
             .iter()
-            .any(|e| e.event_id == req.event_id)
+            .any(|e| e.event_id == ev_id)
         {
             return Ok(state.shipments[idx].clone());
         }
         let now = Utc::now();
         let ev = CmsShipmentEvent {
-            event_id: req.event_id.clone(),
+            event_id: ev_id.clone(),
             status: req.status,
             detail: Self::bounded_text(&req.detail, "tracking detail", 500)?,
             occurred_at: now,
@@ -672,7 +714,7 @@ impl CmsOpsStore {
                     category: "shipment_contradiction".to_string(),
                     severity: "high".to_string(),
                     detected_at: now,
-                    attempt_history: vec![req.event_id],
+                    attempt_history: vec![ev_id],
                     owner_user_id: Some(actor.user_id),
                     required_action: "Verify carrier proof-of-delivery and resolve conflict"
                         .to_string(),
@@ -684,7 +726,18 @@ impl CmsOpsStore {
                 },
             );
         }
+        let aid = state.app_id.clone();
         self.save_state(slug, state)?;
+        drop((_dist, _guard));
+        let email_tpl = if matches!(
+            req.status,
+            ShipmentStatus::OutForDelivery | ShipmentStatus::Delivered | ShipmentStatus::Exception
+        ) {
+            Some("shipment_milestone")
+        } else {
+            None
+        };
+        self.after_order_mutation_hooks(slug, &aid, &updated.order_id, email_tpl, "");
         Ok(updated)
     }
 

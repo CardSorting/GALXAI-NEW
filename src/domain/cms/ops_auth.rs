@@ -289,14 +289,39 @@ pub struct AuditRecord {
 
 pub fn normalize_email(raw: &str) -> Result<String, FabricError> {
     let clean = raw.trim().to_ascii_lowercase();
-    if clean.len() < 5 || clean.len() > 160 || !clean.contains('@') || !clean.contains('.') {
+    if clean.len() < 5
+        || clean.len() > 160
+        || clean.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(
+                    c,
+                    ',' | ';' | '<' | '>' | '(' | ')' | '[' | ']' | '\\' | '"' | '\'' | ':'
+                )
+        })
+    {
+        return Err(FabricError::BadRequest(
+            "valid single email address is required".to_string(),
+        ));
+    }
+    let Some((local, domain)) = clean.split_once('@') else {
         return Err(FabricError::BadRequest(
             "valid email address is required".to_string(),
         ));
-    }
-    if clean.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || !domain.contains('.')
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..")
+    {
         return Err(FabricError::BadRequest(
-            "email contains invalid characters".to_string(),
+            "valid email address is required".to_string(),
         ));
     }
     Ok(clean)

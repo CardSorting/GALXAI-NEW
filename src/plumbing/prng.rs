@@ -42,8 +42,11 @@ impl DeterministicPrng {
         if min >= max {
             return min;
         }
-        let range = max - min + 1;
-        min + (self.next_u64() % range)
+        let span = max - min;
+        if span == u64::MAX {
+            return self.next_u64();
+        }
+        min + (self.next_u64() % (span + 1))
     }
 
     /// Generate a `usize` in `[min, max]`. If `min >= max`, returns `min`.
@@ -51,8 +54,11 @@ impl DeterministicPrng {
         if min >= max {
             return min;
         }
-        let range = (max - min + 1) as u64;
-        min + (self.next_u64() % range) as usize
+        let span = (max - min) as u64;
+        if span == u64::MAX {
+            return self.next_u64() as usize;
+        }
+        min + (self.next_u64() % (span + 1)) as usize
     }
 
     /// Generate a boolean with probability `p` of being `true`.
@@ -190,5 +196,16 @@ mod tests {
             let v = rng.gen_range_u64(10, 20);
             assert!((10..=20).contains(&v));
         }
+
+        // Full integer ranges must not overflow on `max - min + 1`
+        let mut r1 = DeterministicPrng::new(77);
+        let mut r2 = DeterministicPrng::new(77);
+        assert_eq!(r1.gen_range_u64(0, u64::MAX), r2.gen_range_u64(0, u64::MAX));
+        assert_eq!(
+            r1.gen_range_usize(0, usize::MAX),
+            r2.gen_range_usize(0, usize::MAX)
+        );
+        assert_eq!(rng.gen_range_u64(42, 42), 42);
+        assert_eq!(rng.gen_range_usize(7, 3), 7);
     }
 }

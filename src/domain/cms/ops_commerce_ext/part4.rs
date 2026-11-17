@@ -156,17 +156,24 @@ pub fn apply_carrier_tracking_event(
         return None;
     }
     let prev = shipment.shipment_status;
+    let had_exception = prev == ShipmentStatus::Exception
+        || shipment
+            .events
+            .iter()
+            .any(|e| e.status == ShipmentStatus::Exception);
     let next = ev.status;
-    let conflict = match (prev, next) {
-        (ShipmentStatus::Exception, ShipmentStatus::Delivered) => Some(format!(
-            "carrier reported Delivered after earlier shipment Exception on '{}'",
-            shipment.shipment_id
-        )),
-        (ShipmentStatus::Delivered, ShipmentStatus::Exception) => Some(format!(
+    let conflict = if had_exception && next != ShipmentStatus::Exception {
+        Some(format!(
+            "carrier reported {:?} after earlier shipment Exception on '{}'",
+            next, shipment.shipment_id
+        ))
+    } else if prev == ShipmentStatus::Delivered && next == ShipmentStatus::Exception {
+        Some(format!(
             "carrier reported Exception after earlier Delivered confirmation on '{}'",
             shipment.shipment_id
-        )),
-        _ => None,
+        ))
+    } else {
+        None
     };
     shipment.events.push(ev);
     shipment.events.sort_by_key(|e| e.occurred_at);
@@ -182,7 +189,7 @@ pub fn apply_carrier_tracking_event(
         }
         .to_string();
     }
-    if conflict.is_some() {
+    if had_exception || conflict.is_some() {
         shipment.shipment_status = ShipmentStatus::Exception;
         shipment.status = "exception".to_string();
     }

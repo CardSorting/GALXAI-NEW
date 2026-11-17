@@ -33,24 +33,17 @@ std::thread_local! {
     static IN_CF_BRIDGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-type CfRuntimeJob = Box<dyn FnOnce(&tokio::runtime::Runtime) + Send + 'static>;
-type CfWorkerPool = Result<
-    (
-        Vec<std::sync::mpsc::Sender<CfRuntimeJob>>,
-        std::sync::atomic::AtomicUsize,
-    ),
-    String,
->;
 pub(crate) type CfStaleCheckResult = Option<(String, Option<Vec<u8>>)>;
 
-/// Executes any Cloudflare async future on a single dedicated background Tokio OS thread
+/// Executes any Cloudflare async future on a single shared background multi-thread Tokio runtime
 /// so synchronous storage/coordination traits never panic inside `#[tokio::test]` or
-/// single-threaded runtimes. Re-entrant calls inside a bridge worker execute on a one-off
-/// OS thread instead of self-deadlocking the pooled slot.
+/// single-threaded runtimes, while keeping pooled `reqwest` keep-alive connections continuously
+/// driven. Re-entrant calls inside a bridge worker execute on a one-off OS thread instead of
+/// risking worker starvation.
 pub(crate) fn run_on_cf_bridge<F, Fut, T>(f: F) -> Result<T, FabricError>
 where
     F: FnOnce() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = Result<T, FabricError>> + 'static,
+    Fut: std::future::Future<Output = Result<T, FabricError>> + Send + 'static,
     T: Send + 'static,
 {
     if IN_CF_BRIDGE.with(|flag| flag.get()) {
@@ -69,45 +62,29 @@ where
             .join()
             .map_err(|_| FabricError::Internal("r2-cf-reentrant thread panicked".to_string()))?;
     }
-    static POOL: std::sync::OnceLock<CfWorkerPool> = std::sync::OnceLock::new();
-    let pool_res = POOL.get_or_init(|| {
-        const WORKERS: usize = 4;
-        let mut senders = Vec::with_capacity(WORKERS);
-        for idx in 0..WORKERS {
-            let (tx, rx) = std::sync::mpsc::channel::<CfRuntimeJob>();
-            std::thread::Builder::new()
-                .name(format!("r2-cf-sync-bridge-{idx}"))
-                .spawn(move || {
-                    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    else {
-                        return;
-                    };
-                    IN_CF_BRIDGE.with(|flag| flag.set(true));
-                    while let Ok(job) = rx.recv() {
-                        job(&rt);
-                    }
-                    IN_CF_BRIDGE.with(|flag| flag.set(false));
-                })
-                .map_err(|e| format!("spawn r2-cf-sync-bridge-{idx} failed: {e}"))?;
-            senders.push(tx);
-        }
-        Ok((senders, std::sync::atomic::AtomicUsize::new(0)))
+    static BRIDGE_RT: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    let rt_res = BRIDGE_RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("r2-cf-sync-bridge")
+            .on_thread_start(|| {
+                IN_CF_BRIDGE.with(|flag| flag.set(true));
+            })
+            .enable_all()
+            .build()
+            .map_err(|e| format!("init r2-cf-sync-bridge runtime failed: {e}"))
     });
-    let (senders, next) = pool_res
+    let rt = rt_res
         .as_ref()
         .map_err(|e| FabricError::Internal(e.clone()))?;
-    let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % senders.len();
-    let tx = &senders[slot];
     let (res_tx, res_rx) = std::sync::mpsc::sync_channel(1);
-    tx.send(Box::new(move |rt| {
-        let _ = res_tx.send(rt.block_on(f()));
-    }))
-    .map_err(|_| FabricError::Internal("r2-cf-sync-bridge disconnected".to_string()))?;
+    rt.spawn(async move {
+        let _ = res_tx.send(f().await);
+    });
     res_rx
         .recv()
-        .map_err(|_| FabricError::Internal("r2-cf-sync-bridge failed".to_string()))?
+        .map_err(|_| FabricError::Internal("r2-cf-sync-bridge task cancelled".to_string()))?
 }
 
 /// Executes an async `CloudflareR2Client` future on the shared Cloudflare sync bridge thread.
@@ -117,7 +94,7 @@ pub(crate) fn run_cf_blocking<F, Fut, T>(
 ) -> Result<T, FabricError>
 where
     F: FnOnce(Arc<CloudflareR2Client>) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = Result<T, FabricError>> + 'static,
+    Fut: std::future::Future<Output = Result<T, FabricError>> + Send + 'static,
     T: Send + 'static,
 {
     let client = Arc::clone(cf);

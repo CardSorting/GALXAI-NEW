@@ -5,7 +5,8 @@
  */
 
 export function createSelectBuilder(table) {
-  const whereObj = {};
+  let whereObj = {};
+  const orClauses = [];
   let sortByField;
   let sortDirection = "asc";
   let limitVal;
@@ -60,12 +61,27 @@ export function createSelectBuilder(table) {
       return builder;
     }
   });
+  const toQueryOptions = () => ({
+    where: orClauses.length === 0 && Object.keys(whereObj).length > 0 ? whereObj : undefined,
+    or: orClauses.length > 0 ? orClauses : undefined,
+    sortBy: sortByField,
+    sortOrder: sortDirection,
+    limit: limitVal,
+    offset: offsetVal
+  });
   const builder = {
     where: (field) => createPredicate(field),
     and: (field) => createPredicate(field),
     or: (clause) => {
+      if (Object.keys(whereObj).length > 0) {
+        orClauses.push(whereObj);
+        whereObj = {};
+      }
       const subBuilder = table.select();
       clause(subBuilder);
+      const subOpts = subBuilder._toOptions();
+      if (subOpts.where) orClauses.push(subOpts.where);
+      if (subOpts.or) orClauses.push(...subOpts.or);
       return builder;
     },
     orderBy: (field, direction = "asc") => {
@@ -81,22 +97,9 @@ export function createSelectBuilder(table) {
       offsetVal = count;
       return builder;
     },
-    execute: () =>
-      table.query({
-        where: Object.keys(whereObj).length > 0 ? whereObj : undefined,
-        sortBy: sortByField,
-        sortOrder: sortDirection,
-        limit: limitVal,
-        offset: offsetVal
-      }),
-    explain: () =>
-      table.explain({
-        where: Object.keys(whereObj).length > 0 ? whereObj : undefined,
-        sortBy: sortByField,
-        sortOrder: sortDirection,
-        limit: limitVal,
-        offset: offsetVal
-      }),
+    _toOptions: toQueryOptions,
+    execute: () => table.query(toQueryOptions()),
+    explain: () => table.explain(toQueryOptions()),
     first: () => {
       const res = builder.limit(1).execute();
       return res[0];
@@ -264,7 +267,8 @@ export function planTableQuery(table, options) {
     if (table.prefixIndices.has(field)) {
       const filter = options.where[field];
       if (typeof filter === "object" && filter !== null && filter.$startsWith) {
-        const prefix = filter.$startsWith.toLowerCase();
+        const normalized = filter.$startsWith.toLowerCase();
+        const prefix = normalized.slice(0, Math.min(20, normalized.length));
         const prefixMap = table.prefixIndices.get(field);
         const idSet = prefixMap.get(prefix);
         const candidates = [];

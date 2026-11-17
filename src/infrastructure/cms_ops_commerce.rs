@@ -97,6 +97,14 @@ impl CmsOpsStore {
             Err(e) => return Err(e),
         };
         self.save_state(slug, state)?;
+        drop((_dist, _guard));
+        self.after_order_mutation_hooks(
+            slug,
+            app_id,
+            &order.order_id,
+            Some("order_confirmation"),
+            "",
+        );
         Ok(order)
     }
 
@@ -488,6 +496,8 @@ impl CmsOpsStore {
             promo_code: clean_promo.clone(),
             policy_version: policy_ver.clone(),
             idempotency_key: clean_idem.clone(),
+            tracking_token: Some(format!("otk_{}", Uuid::new_v4().simple())),
+            guest_token_hash: None,
             shipping_address: req.shipping_address,
             status: ord_status,
             fulfillment_status: FulfillmentStatus::Pending,
@@ -725,64 +735,10 @@ impl CmsOpsStore {
             AuditOutcome::Allowed,
             Some(format!("{:?}->{:?}", current, req.status)),
         );
+        let aid = state.app_id.clone();
         self.save_state(slug, state)?;
+        drop((_dist, _guard));
+        self.after_order_mutation_hooks(slug, &aid, &updated.order_id, None, "");
         Ok(updated)
-    }
-
-    pub(crate) fn release_order_promo(state: &mut OpsSiteState, order_idx: usize) {
-        if let Some(code) = state
-            .orders
-            .get_mut(order_idx)
-            .and_then(|o| o.promo_code.take())
-        {
-            if let Some(promo) = state
-                .promotions
-                .iter_mut()
-                .find(|p| p.code.eq_ignore_ascii_case(&code))
-            {
-                promo.used_count = promo.used_count.saturating_sub(1);
-            }
-        }
-    }
-
-    pub(crate) fn release_order_reservations(
-        state: &mut OpsSiteState,
-        order_id: &str,
-        actor_user_id: &str,
-        now: chrono::DateTime<Utc>,
-    ) {
-        let mut releases = Vec::new();
-        for res in &mut state.reservations {
-            if res.order_id == order_id && res.active {
-                res.active = false;
-                if let Some(lvl) = state
-                    .inventory
-                    .iter_mut()
-                    .find(|l| l.product_id == res.product_id && l.warehouse_id == res.warehouse_id)
-                {
-                    lvl.reserved = lvl.reserved.saturating_sub(res.quantity);
-                    lvl.updated_at = now;
-                }
-                releases.push((
-                    res.product_id.clone(),
-                    res.warehouse_id.clone(),
-                    res.quantity,
-                ));
-            }
-        }
-        for (prod_id, wh_id, qty) in releases {
-            Self::push_movement(
-                state,
-                &prod_id,
-                &wh_id,
-                MovementKind::Release,
-                qty,
-                Some(order_id.to_string()),
-                format!("Released reservation on {order_id}"),
-                actor_user_id,
-            );
-            Self::sync_search_projection_for_product(state, &prod_id);
-        }
-        Self::prune_closed_reservations(state);
     }
 }

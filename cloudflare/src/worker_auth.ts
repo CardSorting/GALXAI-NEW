@@ -11,12 +11,16 @@ export interface Env {
   SINGLE_FLIGHT: DurableObjectNamespace;
   GALXAI_CONTAINER: DurableObjectNamespace;
   CMS_COORDINATION: DurableObjectNamespace;
+  EMAIL?: SendEmailBinding;
   GALXAI_MASTER_SECRET: string;
   GALXAI_INTERNAL_SECRET?: string;
   CF_AI_GATEWAY_ID: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
   LOCAL_CONTAINER_URL?: string;
   GALXAI_CORS_ORIGINS?: string;
+  GALXAI_EMAIL_FROM?: string;
+  GALXAI_EMAIL_FROM_NAME?: string;
+  GALXAI_PUBLIC_BASE_URL?: string;
 }
 
 export interface DispatchMessage {
@@ -159,9 +163,11 @@ export async function authenticatePrincipal(
       roleId: scoped.role_id,
       permissions,
     };
-    await env.TOKEN_CACHE.put(`principal:${tokenHash}`, JSON.stringify(principal), {
-      expirationTtl: ttl,
-    });
+    if (ttl >= 60) {
+      await env.TOKEN_CACHE.put(`principal:${tokenHash}`, JSON.stringify(principal), {
+        expirationTtl: ttl,
+      });
+    }
     return principal;
   }
 
@@ -201,9 +207,11 @@ export async function authenticatePrincipal(
       roleId: session.role_id,
       permissions: (permRows.results ?? []).map((r) => r.permission_id),
     };
-    await env.TOKEN_CACHE.put(`principal:${tokenHash}`, JSON.stringify(principal), {
-      expirationTtl: ttl,
-    });
+    if (ttl >= 60) {
+      await env.TOKEN_CACHE.put(`principal:${tokenHash}`, JSON.stringify(principal), {
+        expirationTtl: ttl,
+      });
+    }
     return principal;
   }
 
@@ -236,8 +244,13 @@ export async function authenticatePrincipal(
 }
 
 export function requiredPermissionForRoute(method: string, pathname: string): string | null {
-  if (pathname === "/v1/auth/me" || pathname === "/v1/auth/roles") return null;
+  if (pathname === "/v1/auth/me" || pathname === "/v1/auth/roles" || pathname === "/v1/auth/logout") {
+    return null;
+  }
   if (pathname === "/v1/auth/audit") return "audit:read";
+  if (pathname === "/v1/auth/tokens") {
+    return method === "GET" ? "tokens:read" : "tokens:write";
+  }
   if (pathname === "/v1/auth/tokens/revoke") return "tokens:write";
   if (pathname === "/v1/shards") return method === "GET" ? "shards:read" : "shards:write";
   if (/^\/v1\/shards\/[^/]+\/quota$/.test(pathname)) return "shards:write";

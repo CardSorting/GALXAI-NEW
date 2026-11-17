@@ -26,3 +26,15 @@ heav3ns-press = { path = "HEAV3NS-PRESS" }
 
 [dev-dependencies]
 http-body-util = "0.1"
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3

@@ -100,6 +100,11 @@ pub(crate) fn render_published_site_html_with_locale(
         .as_ref()
         .map(|p| p.slug.as_str())
         .unwrap_or("");
+    let fallback_slug = if slug_label.is_empty() {
+        app.app_id.as_str()
+    } else {
+        slug_label
+    };
 
     let (accent_primary, accent_secondary, accent_solid) = match theme.accent_class.as_str() {
         "emerald" => ("#10b981", "#059669", "#047857"),
@@ -234,7 +239,9 @@ pub(crate) fn render_published_site_html_with_locale(
         .collect();
     let pages_html: String = public_pages
         .iter()
-        .map(|p| render_page_article_html(p, base_preview_href, false, &ui, nav_lang))
+        .map(|p| {
+            render_page_article_html(p, base_preview_href, fallback_slug, false, &ui, nav_lang)
+        })
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -291,11 +298,16 @@ body { margin: 0; font-family: var(--font-body); background: radial-gradient(120
 .nav-more-link:hover, .mobile-nav-link:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .nav-more-link-active { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-weight: 600; }
 .nav-more-group { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.nav-commerce { display: flex; align-items: center; gap: 0.35rem; flex-wrap: nowrap; }
+.commerce-link { border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 0.78rem; font-weight: 600; padding: 0.3rem 0.58rem; border-radius: 8px; white-space: nowrap; transition: border-color 0.15s ease, color 0.15s ease; }
+.commerce-link:hover { border-color: var(--accent); color: var(--accent); }
+.commerce-link-primary { background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: color-mix(in srgb, var(--accent) 36%, transparent); color: var(--accent); }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 0.65rem; margin-top: 1.05rem; margin-bottom: 0; }
 .mobile-nav { display: none; }
 .mobile-nav-group { padding: 0.35rem 0; border-top: 1px solid var(--border); }
 .mobile-nav-group:first-child { border-top: 0; }
 .mobile-nav-label { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); padding: 0.15rem 0.55rem; }
-@media (max-width: 780px) { .nav-desktop { display: none; } .mobile-nav { display: block; } }
+@media (max-width: 780px) { .nav-desktop { display: none; } .mobile-nav { display: block; } .nav-wrap { flex-wrap: wrap; justify-content: flex-end; gap: 0.45rem; } .nav-commerce { flex-wrap: wrap; } }
 .theme-btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; padding: 0.35rem 0.65rem; font-size: 0.78rem; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: var(--muted); margin-bottom: 1rem; }
 .breadcrumbs a { color: var(--accent); text-decoration: none; font-weight: 500; }
@@ -379,10 +391,18 @@ footer a:hover { color: var(--accent); }
     } else {
         String::new()
     };
+    let portal_base = if base_preview_href.is_some() {
+        format!("/v1/cms/sites/{}/portal", escape_html(slug_label))
+    } else if !slug_label.is_empty() {
+        "/portal".to_string()
+    } else {
+        String::new()
+    };
 
     let main_content = if let Some(page) = focused_page {
         let crumb = render_breadcrumb_html_with_lang(site_title, page, base_preview_href, nav_lang);
-        let article = render_page_article_html(page, base_preview_href, true, &ui, nav_lang);
+        let article =
+            render_page_article_html(page, base_preview_href, fallback_slug, true, &ui, nav_lang);
         let pager =
             render_page_stepper_html_with_lang(&nav_plan, &page.slug, base_preview_href, nav_lang);
         let body_section = if layout_name == "docs" && !docs_outline.is_empty() {
@@ -424,10 +444,9 @@ footer a:hover { color: var(--accent); }
             escape_html(&app.model),
             escape_html(site_title),
             escape_html(site_subtitle),
-            if base_preview_href.is_some() {
+            if !portal_base.is_empty() && base_preview_href.is_some() {
                 format!(
-                    "<p class=\"hero-actions\"><a class=\"pager-btn pager-btn-primary\" href=\"/v1/cms/sites/{}/portal\">Shop &amp; Cart Portal</a></p>",
-                    escape_html(slug_label)
+                    "<p class=\"hero-actions\"><a class=\"pager-btn pager-btn-primary\" href=\"{portal_base}?view=shop\">Shop &amp; Cart Portal</a><a class=\"pager-btn\" href=\"{portal_base}?view=track\">Track an Order</a><a class=\"pager-btn\" href=\"{portal_base}?view=orders\">Recent Orders</a></p>"
                 )
             } else {
                 String::new()
@@ -464,10 +483,22 @@ footer a:hover { color: var(--accent); }
         slug_label,
         base_preview_href,
     );
+    let commerce_nav_html = if portal_base.is_empty() {
+        String::new()
+    } else {
+        let lang_q = nav_lang
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|l| format!("&lang={}", escape_html(l)))
+            .unwrap_or_default();
+        format!(
+            "<nav class=\"nav-commerce\" aria-label=\"Storefront and order actions\"><a class=\"commerce-link commerce-link-primary\" href=\"{portal_base}?view=shop{lang_q}\">Shop</a><a class=\"commerce-link\" href=\"{portal_base}?view=cart{lang_q}\">Cart</a><a class=\"commerce-link\" href=\"{portal_base}?view=track{lang_q}\">Track Order</a></nav>"
+        )
+    };
     let doc_dir = if locale_spec.rtl { "rtl" } else { "ltr" };
 
     let html = format!(
-        "<!doctype html><html lang=\"{}\" dir=\"{doc_dir}\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/><title>{}</title><link rel=\"canonical\" href=\"{}\"/><meta name=\"generator\" content=\"HEAV3NS-PRESS + HEAV3NS-MICRO\"/>{seo_head_tags}<style>{theme_vars_css}\n{base_css}</style>{}</head><body id=\"top\" data-layout=\"{layout_name}\" data-density=\"{density_name}\" data-locale=\"{}\"><a class=\"skip-link\" href=\"#main-content\">{}</a><header class=\"topbar\"><div class=\"topbar-inner\"><a class=\"brand\" href=\"{overview_href}\"><span class=\"brand-dot\" aria-hidden=\"true\"></span><span>{}</span></a><div class=\"nav-wrap\">{header_nav_html}{lang_picker_html}<input id=\"theme-toggle\" class=\"theme-input\" type=\"checkbox\" aria-label=\"Toggle color theme\"/><label for=\"theme-toggle\" class=\"theme-btn\">{}</label></div></div></header><main id=\"main-content\">{main_content}</main>{footer_html}{launcher_html}</body></html>",
+        "<!doctype html><html lang=\"{}\" dir=\"{doc_dir}\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/><title>{}</title><link rel=\"canonical\" href=\"{}\"/><meta name=\"generator\" content=\"HEAV3NS-PRESS + HEAV3NS-MICRO\"/>{seo_head_tags}<style>{theme_vars_css}\n{base_css}</style>{}</head><body id=\"top\" data-layout=\"{layout_name}\" data-density=\"{density_name}\" data-locale=\"{}\"><a class=\"skip-link\" href=\"#main-content\">{}</a><header class=\"topbar\"><div class=\"topbar-inner\"><a class=\"brand\" href=\"{overview_href}\"><span class=\"brand-dot\" aria-hidden=\"true\"></span><span>{}</span></a><div class=\"nav-wrap\">{header_nav_html}{commerce_nav_html}{lang_picker_html}<input id=\"theme-toggle\" class=\"theme-input\" type=\"checkbox\" aria-label=\"Toggle color theme\"/><label for=\"theme-toggle\" class=\"theme-btn\">{}</label></div></div></header><main id=\"main-content\">{main_content}</main>{footer_html}{launcher_html}</body></html>",
         escape_html(locale_spec.code),
         escape_html(&page_doc_title),
         escape_html(canonical_url),
@@ -566,6 +597,9 @@ mod tests {
 
         let html = render_published_site_html(&app).0;
         assert!(!html.contains("<script>"));
+        assert!(html.contains("/portal?view=shop"));
+        assert!(html.contains("/portal?view=cart"));
+        assert!(html.contains("/portal?view=track"));
         assert!(html.contains("Micro Custom Title"));
         assert!(html.contains("Custom micro tagline"));
         assert!(html.contains("#10b981"));

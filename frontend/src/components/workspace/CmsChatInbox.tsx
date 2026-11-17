@@ -17,6 +17,7 @@ import { CmsChatThreadList } from "@/components/workspace/CmsChatThreadList";
 import { WorkspaceSubHeader } from "@/components/workspace/WorkspaceSubHeader";
 import { getCmsLocaleSpec } from "@/lib/cms-i18n";
 import { GalxaiClient } from "@/lib/galxai-client";
+import { resolveBackendPath } from "@/lib/site-urls";
 import { cn } from "@/lib/utils";
 import type {
   AppSettings,
@@ -416,7 +417,10 @@ export function CmsChatInbox({ apps, settings }: CmsChatInboxProps) {
             </button>
             {publishedSlug && (
               <a
-                href={`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/pages/contact`}
+                href={resolveBackendPath(
+                  `/v1/cms/sites/${encodeURIComponent(publishedSlug)}/pages/contact`,
+                  settings.apiBaseUrl,
+                )}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/60"

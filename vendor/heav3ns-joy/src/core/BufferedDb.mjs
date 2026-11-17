@@ -297,7 +297,7 @@ export class BufferedDb {
     const values = op.values ? { ...op.values } : undefined;
     const conditions = normalizeWhere(op.where);
     if (op.type === "insert" && values) {
-      store.putRow(table, values);
+      store.putRow(table, applyValues({}, values));
       return;
     }
     if (op.type === "delete") {

@@ -94,6 +94,22 @@ pub struct CustomerDetailView {
     pub returns: Vec<CmsReturnRequest>,
 }
 
+pub fn redact_product_drafts(product: &CmsProduct) -> CmsProduct {
+    let mut clean = product.clone();
+    clean.draft_content = None;
+    clean.publication_history.clear();
+    clean.field_owners.clear();
+    if let Some(ref snap) = clean.published_snapshot {
+        clean.title = snap.content.title.clone();
+        clean.slug = snap.slug.clone();
+        clean.price_cents = snap.price_cents;
+        clean.currency = snap.currency.clone();
+        clean.variants = snap.variants.clone();
+        clean.storefront_visibility = snap.storefront_visibility.clone();
+    }
+    clean
+}
+
 /// Builds a strictly scoped snapshot separating Customer CMS users from Staff RBAC roles.
 pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWorkspaceSnapshot {
     let perms: Vec<String> = permissions_for_role(viewer.role)
@@ -203,19 +219,7 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
                             && p.publish_state
                                 .is_customer_visible(p.scheduled_publish_at, now)
                     })
-                    .map(|p| {
-                        let mut clean = p.clone();
-                        clean.draft_content = None;
-                        if let Some(ref snap) = clean.published_snapshot {
-                            clean.title = snap.content.title.clone();
-                            clean.slug = snap.slug.clone();
-                            clean.price_cents = snap.price_cents;
-                            clean.currency = snap.currency.clone();
-                            clean.variants = snap.variants.clone();
-                            clean.storefront_visibility = snap.storefront_visibility.clone();
-                        }
-                        clean
-                    })
+                    .map(redact_product_drafts)
                     .collect()
             },
             warehouses: Vec::new(),
@@ -313,7 +317,23 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
         } else {
             Vec::new()
         },
-        products: state.products.clone(),
+        products: if has(CmsPermission::CatalogWrite) {
+            state.products.clone()
+        } else if has(CmsPermission::CatalogRead) {
+            state.products.iter().map(redact_product_drafts).collect()
+        } else {
+            let now = chrono::Utc::now();
+            state
+                .products
+                .iter()
+                .filter(|p| {
+                    p.active
+                        && p.publish_state
+                            .is_customer_visible(p.scheduled_publish_at, now)
+                })
+                .map(redact_product_drafts)
+                .collect()
+        },
         warehouses: if has(CmsPermission::InventoryRead) {
             state.warehouses.clone()
         } else {
@@ -359,19 +379,40 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
         } else {
             Vec::new()
         },
-        tasks: state.tasks.clone(),
+        tasks: if has(CmsPermission::TasksWrite)
+            || has(CmsPermission::OrdersRead)
+            || has(CmsPermission::AuditRead)
+        {
+            state.tasks.clone()
+        } else {
+            Vec::new()
+        },
         users: if has(CmsPermission::UsersRead) {
             state.users.clone()
         } else {
             vec![viewer.clone()]
         },
-        activities: state.activities.clone(),
+        activities: if has(CmsPermission::AuditRead)
+            || has(CmsPermission::OrdersRead)
+            || has(CmsPermission::TicketsRead)
+        {
+            state.activities.clone()
+        } else {
+            Vec::new()
+        },
         audit_logs: if has(CmsPermission::AuditRead) {
             state.audit_logs.clone()
         } else {
             Vec::new()
         },
-        promotions: state.promotions.clone(),
+        promotions: if has(CmsPermission::ManagePromotions)
+            || has(CmsPermission::OrdersRead)
+            || has(CmsPermission::AuditRead)
+        {
+            state.promotions.clone()
+        } else {
+            Vec::new()
+        },
         payment_attempts: if has(CmsPermission::OrdersRead) || has(CmsPermission::PaymentsRefund) {
             state.payment_attempts.clone()
         } else {

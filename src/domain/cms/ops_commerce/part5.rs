@@ -54,6 +54,10 @@ pub struct CmsOrder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracking_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_token_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shipping_address: Option<CustomerAddress>,
     pub status: OrderStatus,
     #[serde(default)]

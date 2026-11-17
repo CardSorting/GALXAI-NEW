@@ -234,7 +234,11 @@ pub fn draft_owner_reply_from_site(
     let mut ranked: Vec<(usize, &crate::domain::cms::models::CmsPageOverlay)> = app
         .pages
         .iter()
-        .filter(|page| page.slug != "contact" && !page.slug.starts_with("contact-"))
+        .filter(|page| {
+            page.slug != "contact"
+                && !page.slug.starts_with("contact-")
+                && page.nav_placement.as_deref().map(str::trim) != Some("hidden")
+        })
         .map(|page| {
             let sections_txt: String = page
                 .sections

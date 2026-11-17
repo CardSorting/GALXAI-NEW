@@ -302,6 +302,13 @@ export function LandingView({
             </button>
 
             <Link
+              to={`${APP_ROUTES.settings}#account`}
+              className="hidden sm:inline-flex h-8 items-center rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-muted/60 transition-colors"
+            >
+              Sign Up
+            </Link>
+
+            <Link
               to={APP_ROUTES.studio}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground shadow-xs hover:opacity-90 transition-opacity"
             >
@@ -357,11 +364,11 @@ export function LandingView({
                 Open Studio
               </Link>
               <Link
-                to={APP_ROUTES.settings}
+                to={`${APP_ROUTES.settings}#account`}
                 onClick={() => setMobileNavOpen(false)}
                 className="rounded-lg border border-border px-2.5 py-2 text-center text-foreground"
               >
-                Settings
+                Sign Up
               </Link>
             </div>
           </nav>

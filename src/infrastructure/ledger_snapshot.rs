@@ -4,7 +4,7 @@
 use chrono::Utc;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -136,6 +136,12 @@ impl D1Ledger {
                 tier_assignments: snap.tier_assignments,
                 tenant_daily_usage: snap.tenant_daily_usage,
                 shard_quotas: snap.shard_quotas,
+                platform_accounts: snap.platform_accounts,
+                platform_tenants: snap.platform_tenants,
+                platform_api_tokens: snap.platform_api_tokens,
+                platform_audit_log: snap.platform_audit_log,
+                auth_login_failures: HashMap::new(),
+                inflight_quota_runs: HashMap::new(),
                 last_applied_seq: snap.compacted_seq,
                 compacted_seq: snap.compacted_seq,
             }
@@ -145,8 +151,15 @@ impl D1Ledger {
 
         let mut replayed_wal = 0usize;
         if wal_path.exists() {
-            if let Ok(file) = fs::File::open(wal_path) {
-                for line in BufReader::new(file).lines().map_while(Result::ok) {
+            if let Ok(raw_wal) = fs::read(wal_path) {
+                let complete_slice = match raw_wal.iter().rposition(|&b| b == b'\n') {
+                    Some(pos) => &raw_wal[..=pos],
+                    None => &[][..],
+                };
+                for raw_line in complete_slice.split(|&b| b == b'\n') {
+                    let Ok(line) = std::str::from_utf8(raw_line) else {
+                        continue;
+                    };
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -320,6 +333,10 @@ impl D1Ledger {
             tier_assignments: &state.tier_assignments,
             tenant_daily_usage: &state.tenant_daily_usage,
             shard_quotas: &state.shard_quotas,
+            platform_accounts: &state.platform_accounts,
+            platform_tenants: &state.platform_tenants,
+            platform_api_tokens: &state.platform_api_tokens,
+            platform_audit_log: &state.platform_audit_log,
             compacted_seq: state.last_applied_seq,
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&snap) else {
@@ -327,7 +344,13 @@ impl D1Ledger {
         };
         let tmp_path =
             path.with_file_name(format!("d1_ledger.json.tmp.{}", Uuid::new_v4().simple()));
-        if fs::write(&tmp_path, bytes).is_ok() && fs::rename(&tmp_path, path).is_ok() {
+        let wrote_synced = fs::File::create(&tmp_path)
+            .and_then(|mut f| {
+                f.write_all(&bytes)?;
+                f.sync_data()
+            })
+            .is_ok();
+        if wrote_synced && fs::rename(&tmp_path, path).is_ok() {
             if let Some(ref wal_path) = self.wal_path {
                 if let Err(err) = fs::write(wal_path, b"") {
                     eprintln!("WARN: D1 WAL truncation failed during compaction: {err}");

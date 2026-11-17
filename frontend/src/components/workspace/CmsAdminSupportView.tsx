@@ -40,6 +40,7 @@ interface CmsAdminSupportViewProps {
   onCreateTask: (payload: { kind: string; title: string; target_type: string; target_id: string }) => Promise<void>;
   onResolveTask: (taskId: string, status: "approved" | "rejected" | "completed") => Promise<void>;
   onResolveException?: (exceptionId: string, resolutionNote: string) => Promise<void>;
+  onOpenOrder?: (orderId: string) => void;
 }
 
 export function CmsAdminSupportView({
@@ -61,6 +62,7 @@ export function CmsAdminSupportView({
   onCreateTask,
   onResolveTask,
   onResolveException,
+  onOpenOrder,
 }: CmsAdminSupportViewProps) {
   const isCustomer = viewer.account_kind === "customer";
   const has = (p: string) => permissions.includes(p);
@@ -327,7 +329,17 @@ export function CmsAdminSupportView({
                   <tr key={r.return_id} className="border-b border-border/60">
                     <td className="py-2 font-mono text-[11px]">{r.return_id.slice(0, 12)}</td>
                     <td className="py-2">
-                      <div className="font-mono text-[10px] text-muted-foreground">{r.order_id.slice(0, 14)}</div>
+                      {onOpenOrder ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenOrder(r.order_id)}
+                          className="font-mono text-[10px] text-primary hover:underline cursor-pointer"
+                        >
+                          {r.order_id.slice(0, 14)}
+                        </button>
+                      ) : (
+                        <div className="font-mono text-[10px] text-muted-foreground">{r.order_id.slice(0, 14)}</div>
+                      )}
                       <div>{r.reason}</div>
                     </td>
                     <td className="py-2">{formatCents(r.refund_amount_cents)}</td>
@@ -445,6 +457,15 @@ export function CmsAdminSupportView({
                   <span className="rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold">
                     {t.priority} · {t.status}
                   </span>
+                  {t.order_id && onOpenOrder && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenOrder(t.order_id!)}
+                      className="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-primary hover:bg-muted cursor-pointer"
+                    >
+                      {t.order_id.slice(0, 14)}
+                    </button>
+                  )}
                 </div>
                 {has("tickets:write") && (
                   <div className="flex items-center gap-1">

@@ -290,13 +290,17 @@ export function queryJobsFromTable(jobsTable, recentIds, query = {}) {
     const states = query.state === undefined ? undefined : Array.isArray(query.state) ? query.state : [query.state];
     for (const state of states ?? [])
         assert(STATES.includes(state), `unknown job state: ${state}`);
-    if (states?.length && states.every(state => !TERMINAL_STATES.includes(state))) {
+    if (
+        states?.length ||
+        (recentIds.length >= 12_000 && offset + limit > recentIds.length) ||
+        (query.beforeId !== undefined && recentIds.lastIndexOf(query.beforeId) < 0)
+    ) {
         const before = query.beforeId === undefined ? undefined : jobsTable.get(query.beforeId);
         if (query.beforeId !== undefined && !before)
             return [];
         return jobsTable.query({
             where: {
-                state: { $in: states },
+                ...(states?.length ? { state: { $in: states } } : {}),
                 ...(query.queueName === undefined ? {} : { queueName: query.queueName }),
                 ...(before === undefined ? {} : { sequence: { $lt: before.sequence } })
             },

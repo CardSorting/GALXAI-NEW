@@ -1,5 +1,6 @@
 // [LAYER: UI]
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertCircle,
   Check,
@@ -17,6 +18,7 @@ import {
   extractMicroPagesFromFiles,
   extractMicroThemeFromFiles,
 } from "@/lib/micro-cms-sync";
+import { resolveBackendPath } from "@/lib/site-urls";
 import { cn, formatRelativeTime } from "@/lib/utils";
 import {
   allocateUniqueSubdomain,
@@ -174,7 +176,9 @@ export function PublishDialog({
               )}
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
                 <a
-                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`}
+                  href={resolveBackendPath(
+                    `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`,
+                  )}
                   target="_blank"
                   rel="noreferrer"
                   className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
@@ -183,7 +187,9 @@ export function PublishDialog({
                 </a>
                 <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
                 <a
-                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/bio`}
+                  href={resolveBackendPath(
+                    `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/bio`,
+                  )}
                   target="_blank"
                   rel="noreferrer"
                   className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
@@ -191,24 +197,26 @@ export function PublishDialog({
                   Link in Bio
                 </a>
                 <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
-                <a
-                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/admin`}
-                  target="_blank"
-                  rel="noreferrer"
+                <Link
+                  to={`/analytics/${encodeURIComponent(app.id)}`}
+                  onClick={onClose}
                   className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
                 >
                   Visitor Analytics
-                </a>
+                </Link>
                 <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
-                <a
-                  href={`/inbox/${encodeURIComponent(app.id)}`}
+                <Link
+                  to={`/inbox/${encodeURIComponent(app.id)}`}
+                  onClick={onClose}
                   className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
                 >
                   Messenger Inbox
-                </a>
+                </Link>
                 <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
                 <a
-                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/feed.json`}
+                  href={resolveBackendPath(
+                    `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/feed.json`,
+                  )}
                   target="_blank"
                   rel="noreferrer"
                   className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
@@ -217,7 +225,9 @@ export function PublishDialog({
                 </a>
                 <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
                 <a
-                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/sitemap.xml`}
+                  href={resolveBackendPath(
+                    `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/sitemap.xml`,
+                  )}
                   target="_blank"
                   rel="noreferrer"
                   className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
@@ -226,7 +236,9 @@ export function PublishDialog({
                 </a>
                 <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
                 <a
-                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/llms.txt`}
+                  href={resolveBackendPath(
+                    `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/llms.txt`,
+                  )}
                   target="_blank"
                   rel="noreferrer"
                   className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"
@@ -235,7 +247,9 @@ export function PublishDialog({
                 </a>
                 <span className="text-emerald-700/40 dark:text-emerald-300/40">•</span>
                 <a
-                  href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/rss.xml`}
+                  href={resolveBackendPath(
+                    `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/rss.xml`,
+                  )}
                   target="_blank"
                   rel="noreferrer"
                   className="font-medium text-emerald-700 underline underline-offset-2 hover:opacity-80 dark:text-emerald-300"

@@ -74,11 +74,7 @@ impl ICmsOpsBridge for CmsOpsStore {
                     && p.publish_state
                         .is_customer_visible(p.scheduled_publish_at, now)
             })
-            .map(|p| {
-                let mut clean = p.clone();
-                clean.draft_content = None;
-                clean
-            })
+            .map(crate::domain::types::redact_product_drafts)
             .collect())
     }
 
@@ -337,6 +333,30 @@ impl ICmsOpsBridge for CmsOpsStore {
         req: crate::domain::types::CheckoutCartRequest,
     ) -> Result<crate::domain::types::CmsOrder, FabricError> {
         self.checkout_cart_impl(slug, app_id, token, guest_token, req)
+    }
+
+    fn lookup_order_tracking(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        order_id: &str,
+        query: crate::domain::types::OrderTrackingQuery,
+    ) -> Result<crate::domain::types::PublicOrderStatusView, FabricError> {
+        self.lookup_order_tracking_impl(slug, app_id, token, guest_token, order_id, query)
+    }
+
+    fn reorder_into_cart(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        order_id: &str,
+        query: crate::domain::types::OrderTrackingQuery,
+    ) -> Result<crate::domain::types::CmsCart, FabricError> {
+        self.reorder_into_cart_impl(slug, app_id, token, guest_token, order_id, query)
     }
 
     fn create_promotion(
@@ -676,5 +696,80 @@ impl ICmsOpsBridge for CmsOpsStore {
         token: &str,
     ) -> Result<crate::domain::types::CatalogQualityReport, FabricError> {
         self.get_catalog_quality_impl(slug, token)
+    }
+
+    fn sync_cart(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: Option<&str>,
+        guest_token: Option<&str>,
+        req: crate::domain::types::CartSyncRequest,
+    ) -> Result<crate::domain::types::CmsCart, FabricError> {
+        self.sync_cart_impl(slug, app_id, token, guest_token, req)
+    }
+
+    fn request_order_tracking_link(
+        &self,
+        slug: &str,
+        app_id: &str,
+        order_id: &str,
+        public_base_url: &str,
+    ) -> Result<serde_json::Value, FabricError> {
+        self.request_order_tracking_link_impl(slug, app_id, order_id, public_base_url)
+    }
+
+    fn resend_order_email(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: &str,
+        order_id: &str,
+        public_base_url: &str,
+    ) -> Result<crate::domain::types::CmsEmailRecord, FabricError> {
+        self.resend_order_email_impl(slug, app_id, token, order_id, public_base_url)
+    }
+
+    fn list_order_emails(
+        &self,
+        slug: &str,
+        app_id: &str,
+        token: &str,
+        order_id: Option<&str>,
+    ) -> Result<Vec<crate::domain::types::CmsEmailRecord>, FabricError> {
+        self.list_order_emails_impl(slug, app_id, token, order_id)
+    }
+
+    fn ingest_inbound_email(
+        &self,
+        slug: &str,
+        app_id: &str,
+        req: crate::domain::types::InboundOrderEmailRequest,
+        public_base_url: &str,
+    ) -> Result<crate::domain::types::CmsEmailRecord, FabricError> {
+        self.ingest_inbound_email_impl(slug, app_id, req, public_base_url)
+    }
+
+    fn ensure_site_branding(
+        &self,
+        site_key: &str,
+        app_id: &str,
+        public_slug: &str,
+        site_title: &str,
+        published_url: Option<&str>,
+    ) {
+        self.ensure_site_branding_impl(site_key, app_id, public_slug, site_title, published_url);
+    }
+
+    fn has_d1_mirror(&self) -> bool {
+        self.d1_client.is_some()
+    }
+
+    fn reset_d1_sync_tracker(&self) {
+        crate::infrastructure::cms_ops_email_d1::reset_d1_sync_tracker();
+    }
+
+    fn take_d1_sync_status(&self) -> bool {
+        crate::infrastructure::cms_ops_email_d1::take_d1_sync_status()
     }
 }

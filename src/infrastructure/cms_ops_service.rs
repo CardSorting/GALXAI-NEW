@@ -388,11 +388,17 @@ impl CmsOpsStore {
                 "order already has a non-rejected return request".to_string(),
             ));
         }
-        let computed_refund = if !clean_items.is_empty() {
+        let mut computed_refund = if !clean_items.is_empty() {
             allocate_partial_return_refund_cents(&ord, &clean_items)?
         } else {
             req.refund_amount_cents
         };
+        if !clean_items.is_empty()
+            && computed_refund > remaining_eligible
+            && (computed_refund - remaining_eligible) <= 2
+        {
+            computed_refund = remaining_eligible;
+        }
         if computed_refund <= 0 || computed_refund > remaining_eligible {
             return Err(FabricError::Conflict(format!(
                 "requested return ({computed_refund}) exceeds remaining refundable balance ({remaining_eligible})"
@@ -555,7 +561,10 @@ impl CmsOpsStore {
             AuditOutcome::Allowed,
             Some(format!("status={target_status:?}")),
         );
+        let aid = state.app_id.clone();
         self.save_state(slug, state)?;
+        drop((_dist, _guard));
+        self.after_order_mutation_hooks(slug, &aid, &order_id, None, "");
         Ok(updated)
     }
 

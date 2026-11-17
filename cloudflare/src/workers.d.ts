@@ -120,3 +120,33 @@ interface ResponseInit {
   webSocket?: WebSocket;
 }
 
+interface EmailAddressSpec {
+  email: string;
+  name?: string;
+}
+
+interface CloudflareSendEmailMessage {
+  to: string | EmailAddressSpec | Array<string | EmailAddressSpec>;
+  from: string | EmailAddressSpec;
+  replyTo?: string | EmailAddressSpec;
+  subject: string;
+  text?: string;
+  html?: string;
+  headers?: Record<string, string>;
+}
+
+interface SendEmailBinding {
+  send(message: CloudflareSendEmailMessage): Promise<{ messageId?: string } | void>;
+}
+
+interface ForwardableEmailMessage {
+  readonly from: string;
+  readonly to: string;
+  readonly headers: Headers;
+  readonly raw: ReadableStream<Uint8Array>;
+  readonly rawSize?: number;
+  forward(rcptTo: string, headers?: Headers): Promise<void>;
+  reply(message: CloudflareSendEmailMessage): Promise<void>;
+  setReject(reason: string): void;
+}
+

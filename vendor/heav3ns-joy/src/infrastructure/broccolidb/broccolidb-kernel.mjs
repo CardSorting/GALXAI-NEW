@@ -322,17 +322,28 @@ export class BroccoliDatabaseKernel {
         return this.cas.read(hash);
     }
     async gc() {
-        const referencedHashes = new Set();
-        for (const table of this.tables.values()) {
-            for (const record of table.getAll()) {
-                for (const value of Object.values(record)) {
-                    if (typeof value === "string" && value.startsWith("CAS:")) {
-                        referencedHashes.add(value.substring(4));
-                    }
+        return this.mutex.runLocked(async () => {
+            const referencedHashes = new Set();
+            const collectRefs = (val) => {
+                if (typeof val === "string" && val.startsWith("CAS:")) {
+                    referencedHashes.add(val.substring(4));
+                }
+                else if (Array.isArray(val)) {
+                    for (const item of val)
+                        collectRefs(item);
+                }
+                else if (val && typeof val === "object") {
+                    for (const nested of Object.values(val))
+                        collectRefs(nested);
+                }
+            };
+            for (const table of this.tables.values()) {
+                for (const record of table.getAll()) {
+                    collectRefs(record);
                 }
             }
-        }
-        return this.cas.pruneUnreferenced(referencedHashes);
+            return this.cas.pruneUnreferenced(referencedHashes);
+        });
     }
     /**
      * Returns a lightweight operational report, not a full WAL replay, CAS scrub,

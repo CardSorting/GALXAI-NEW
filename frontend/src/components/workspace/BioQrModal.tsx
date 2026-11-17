@@ -4,6 +4,7 @@ import { Check, Copy, Download, Nfc, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { renderQrSvgDataUri } from "@/lib/qr-svg";
+import { resolveBackendOrigin, resolveBackendPath } from "@/lib/site-urls";
 
 export interface BioQrTarget {
   label: string;
@@ -41,8 +42,7 @@ export function BioQrModal({ target, onClose }: BioQrModalProps) {
 
   const buildChannelUrl = (via: "qr" | "nfc") => {
     if (!target) return "";
-    const origin =
-      typeof window !== "undefined" ? window.location.origin : "https://heav3ns.dev";
+    const origin = resolveBackendOrigin();
     if (target.publishedSlug && target.linkId && !target.url.startsWith("mailto:")) {
       return trackScans
         ? `${origin}/v1/cms/sites/${encodeURIComponent(target.publishedSlug)}/go/${encodeURIComponent(target.linkId)}?via=${via}`
@@ -202,7 +202,9 @@ export function BioQrModal({ target, onClose }: BioQrModalProps) {
           </Button>
           {target?.publishedSlug && (
             <a
-              href={`/v1/cms/sites/${encodeURIComponent(target.publishedSlug)}/contact.vcf`}
+              href={resolveBackendPath(
+                `/v1/cms/sites/${encodeURIComponent(target.publishedSlug)}/contact.vcf`,
+              )}
               download={`${target.publishedSlug}.vcf`}
               className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:border-primary/40"
             >

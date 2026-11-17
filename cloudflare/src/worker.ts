@@ -15,11 +15,30 @@ import {
   edgeErrorJson,
   handleEdgeAuthAndControlRoutes,
 } from "./worker_edge";
+import { handlePublicEdgeAuthRoutes } from "./worker_auth_routes";
+import { handleEdgeCommerceRoute, pruneStaleEdgeCarts } from "./worker_commerce";
+import {
+  handleInternalEmailSendRoute,
+  handleWorkerInboundEmail,
+} from "./worker_email";
 
 export type { Env };
 
 function resolveAllowedCorsOrigin(origin: string | null, env: Env): string | null {
   if (!origin) return null;
+  if (env.LOCAL_CONTAINER_URL) {
+    try {
+      const parsed = new URL(origin);
+      if (
+        parsed.protocol === "http:" &&
+        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+      ) {
+        return origin;
+      }
+    } catch {
+      // fall through to configured CORS allowlist
+    }
+  }
   const configured =
     env.GALXAI_CORS_ORIGINS ??
     (env.LOCAL_CONTAINER_URL ? "http://localhost:5173,http://127.0.0.1:5173" : "");
@@ -33,7 +52,9 @@ function resolveAllowedCorsOrigin(origin: string | null, env: Env): string | nul
 }
 
 function applyCorsHeaders(resp: Response, allowOrigin: string | null): Response {
-  if (!allowOrigin) return resp;
+  if (!allowOrigin || resp.status === 101 || (resp as { webSocket?: unknown }).webSocket) {
+    return resp;
+  }
   const headers = new Headers(resp.headers);
   headers.set("access-control-allow-origin", allowOrigin);
   headers.set("vary", "Origin");
@@ -134,9 +155,16 @@ export default {
       });
     }
 
+    if (url.pathname === "/internal/email/send" && request.method === "POST") {
+      return handleInternalEmailSendRoute(request, env);
+    }
+
     if (url.pathname.startsWith("/internal/")) {
       return edgeErrorJson(403, "forbidden", "external access to /internal/* blocked");
     }
+
+    const pubAuthResp = await handlePublicEdgeAuthRoutes(request, url, env);
+    if (pubAuthResp) return pubAuthResp;
 
     const isPublicCms = isPublicCmsSiteRoute(url.pathname);
     const principal = await authenticatePrincipal(request, env);
@@ -171,6 +199,7 @@ export default {
       "x-galxai-tenant-id",
       "x-galxai-role-id",
       "x-galxai-account-id",
+      "x-galxai-permissions",
       "x-galxai-internal-secret",
       "x-galxai-flight-role",
       "x-galxai-flight-run-id",
@@ -189,6 +218,7 @@ export default {
       if (principal.accountId) {
         fwdHeaders.set("x-galxai-account-id", principal.accountId);
       }
+      fwdHeaders.set("x-galxai-permissions", principal.permissions.join(","));
       if (env.GALXAI_INTERNAL_SECRET) {
         fwdHeaders.set("x-galxai-internal-secret", env.GALXAI_INTERNAL_SECRET);
       }
@@ -207,6 +237,16 @@ export default {
       if (edgeResp) return edgeResp;
     }
 
+    const commerceResp = await handleEdgeCommerceRoute(
+      request,
+      url,
+      env,
+      principal,
+      useEdgeControlPlane,
+      fwdHeaders
+    );
+    if (commerceResp) return commerceResp;
+
     let edgePolicy = "direct";
     let flightToRelease: { identity: string; payloadDigest?: string; runId: string } | null = null;
     let bufferedBody: ArrayBuffer | null = null;
@@ -218,10 +258,17 @@ export default {
       const bypass = request.headers.get("x-galxai-bypass") === "true";
       const idemKey =
         request.headers.get("idempotency-key") ?? request.headers.get("x-galxai-single-flight");
+      const contentLen = Number(request.headers.get("content-length") ?? "0");
+      if (Number.isFinite(contentLen) && contentLen > 1_048_576) {
+        return edgeErrorJson(413, "payload_too_large", "Run payload exceeds 1 MiB limit");
+      }
       if (bypass || !idemKey) {
         edgePolicy = "selective-bypass";
       } else {
         bufferedBody = await request.arrayBuffer();
+        if (bufferedBody.byteLength > 1_048_576) {
+          return edgeErrorJson(413, "payload_too_large", "Run payload exceeds 1 MiB limit");
+        }
         const payloadDigest = await edgeSha256Hex(new TextDecoder().decode(bufferedBody));
         const identity = `${tenantId}:${idemKey}`;
         const sfId = env.SINGLE_FLIGHT.idFromName(`${identity}:${payloadDigest}`);
@@ -269,7 +316,7 @@ export default {
     }
     fwdHeaders.set("x-galxai-policy", edgePolicy);
 
-    const containerId = env.GALXAI_CONTAINER.idFromName(tenantId ?? "galxai-primary");
+    const containerId = env.GALXAI_CONTAINER.idFromName("galxai-primary");
     const hasBody = request.method !== "GET" && request.method !== "HEAD";
     const fwdReq = bufferedBody
       ? new Request(request.url, { method: request.method, headers: fwdHeaders, body: bufferedBody })
@@ -323,7 +370,7 @@ export default {
         continue;
       }
 
-      const containerId = env.GALXAI_CONTAINER.idFromName(tenant_id);
+      const containerId = env.GALXAI_CONTAINER.idFromName("galxai-primary");
       const containerStub = env.GALXAI_CONTAINER.get(containerId);
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (env.GALXAI_INTERNAL_SECRET) {
@@ -359,16 +406,20 @@ export default {
     ).all<{ entry_id: string; tenant_id: string; run_id: string }>();
 
     for (const row of pending.results ?? []) {
-      await env.DB.batch([
-        env.DB.prepare(`UPDATE outbox_dispatch SET dispatched = 1 WHERE entry_id = ?1`).bind(
-          row.entry_id
-        ),
-        env.DB.prepare(
-          `UPDATE execution_runs SET status = 'DISPATCHED'
-           WHERE run_id = ?1 AND UPPER(status) = 'RESERVED'`
-        ).bind(row.run_id),
-      ]);
-      await env.DISPATCH_QUEUE.send({ tenant_id: row.tenant_id, run_id: row.run_id });
+      try {
+        await env.DISPATCH_QUEUE.send({ tenant_id: row.tenant_id, run_id: row.run_id });
+        await env.DB.batch([
+          env.DB.prepare(`UPDATE outbox_dispatch SET dispatched = 1 WHERE entry_id = ?1`).bind(
+            row.entry_id
+          ),
+          env.DB.prepare(
+            `UPDATE execution_runs SET status = 'DISPATCHED'
+             WHERE run_id = ?1 AND UPPER(status) = 'RESERVED'`
+          ).bind(row.run_id),
+        ]);
+      } catch {
+        // Leave dispatched = 0 so the next cron sweep retries enqueue safely
+      }
     }
 
     const staleRuns = await env.DB.prepare(
@@ -411,6 +462,20 @@ export default {
     } catch {
       // Best-effort sweep on cron tick
     }
+
+    try {
+      await pruneStaleEdgeCarts(env);
+    } catch {
+      // Best-effort edge cart sweep on cron tick
+    }
+  },
+
+  async email(
+    message: ForwardableEmailMessage,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    await handleWorkerInboundEmail(message, env, ctx);
   },
 };
 

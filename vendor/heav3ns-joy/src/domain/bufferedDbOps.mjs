@@ -126,7 +126,7 @@ export function applyValues(row, values) {
 export function applyOperationToRows(rows, op) {
   const values = op.values ? { ...op.values } : undefined;
   const conditions = normalizeWhere(op.where);
-  if (op.type === "insert" && values) return [...rows, values];
+  if (op.type === "insert" && values) return [...rows, applyValues({}, values)];
   if (op.type === "delete") return rows.filter((row) => !matches(row, conditions));
   if (op.type === "update" && values) return rows.map((row) => (matches(row, conditions) ? applyValues(row, values) : row));
   if (op.type === "upsert" && values) {

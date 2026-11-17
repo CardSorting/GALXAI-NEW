@@ -26,10 +26,12 @@
     "trinity:doctor": "node bin/joy-trinity.mjs doctor",
     "verify:press": "cd HEAV3NS-PRESS && cargo test",
     "verify:frontend": "cd frontend && npm run typecheck && npm test && npm run build",
+    "verify:worker": "./frontend/node_modules/.bin/tsc -p cloudflare/tsconfig.json --noEmit && node --test cloudflare/tests/*.test.mjs",
     "dev:local": "node bin/local-dev.mjs",
     "dev:local:worker": "node bin/local-dev.mjs --with-worker",
     "test:local": "node bin/local-test.mjs",
     "test:local:worker": "node bin/local-test.mjs --with-worker",
+    "test:journey": "node bin/e2e-journey-eval.mjs",
     "verify": "npm run fmt:check && npm test && npm run lint:clippy && npm run joy-check && npm run docs:check && node bin/joy-trinity.mjs selftest"
   },
   "keywords": [

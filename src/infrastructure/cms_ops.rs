@@ -16,6 +16,8 @@ use crate::domain::types::{
     ProductLifecycleStatus, PromotionKind, UserStatus,
 };
 use crate::infrastructure::cf_coordination::CloudflareCoordinationClient;
+use crate::infrastructure::cloudflare::CloudflareD1Client;
+use crate::infrastructure::cloudflare_email::CloudflareEmailClient;
 use crate::infrastructure::cms_coherence::{CoherenceCoordinator, DistributedLeaseGuard};
 use crate::infrastructure::distributed::RedisBus;
 use crate::plumbing::crypto::{constant_time_eq, sha256_hex};
@@ -38,6 +40,8 @@ pub(crate) struct CachedSiteEntry {
 pub struct CmsOpsStore {
     pub(crate) r2: R2ObjectStore,
     pub(crate) coordinator: Option<CoherenceCoordinator>,
+    pub(crate) email_client: Option<Arc<CloudflareEmailClient>>,
+    pub(crate) d1_client: Option<Arc<CloudflareD1Client>>,
     pub(crate) states: SharedState<HashMap<String, CachedSiteEntry>>,
     pub(crate) site_locks: SharedState<HashMap<String, Arc<Mutex<()>>>>,
 }
@@ -47,6 +51,8 @@ impl CmsOpsStore {
         Self {
             r2,
             coordinator: None,
+            email_client: None,
+            d1_client: None,
             states: SharedState::default(),
             site_locks: SharedState::default(),
         }
@@ -61,6 +67,8 @@ impl CmsOpsStore {
         Self {
             r2,
             coordinator: Some(CoherenceCoordinator::CloudflareDo(do_client)),
+            email_client: None,
+            d1_client: None,
             states: SharedState::default(),
             site_locks: SharedState::default(),
         }
@@ -71,9 +79,21 @@ impl CmsOpsStore {
         Self {
             r2,
             coordinator: Some(CoherenceCoordinator::Redis(redis)),
+            email_client: None,
+            d1_client: None,
             states: SharedState::default(),
             site_locks: SharedState::default(),
         }
+    }
+
+    pub fn with_email_client(mut self, client: Arc<CloudflareEmailClient>) -> Self {
+        self.email_client = Some(client);
+        self
+    }
+
+    pub fn with_d1_mirror(mut self, client: Arc<CloudflareD1Client>) -> Self {
+        self.d1_client = Some(client);
+        self
     }
 
     pub(crate) fn state_key(slug: &str) -> String {

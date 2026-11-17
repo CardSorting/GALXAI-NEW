@@ -169,6 +169,13 @@ export function useGalxaiWorkspace() {
   }, [resolvedTheme]);
 
   const updateSettings = (next: AppSettings) => {
+    if (next.tenantId !== settings.tenantId) {
+      deletedAppIdsRef.current.clear();
+      latestFilesRef.current = {};
+      setShards([]);
+      setPools([]);
+      setUsages([]);
+    }
     setSettings(next);
     client.updateSettings(next);
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); } catch {}

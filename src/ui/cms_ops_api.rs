@@ -10,7 +10,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::api::{extract_tenant, map_error};
+use crate::api::map_error;
 use crate::domain::cms::{
     AddTicketMessageRequest, AdjustInventoryRequest, ChangePasswordRequest, CmsAppRecord,
     CreateCustomerRequest, CreateOrderRequest, CreateProductRequest, CreateReturnRequest,
@@ -18,8 +18,10 @@ use crate::domain::cms::{
     IssueRefundRequest, LoginPortalRequest, ProcessReturnRequest, RegisterPortalUserRequest,
     ResolveTaskRequest, TransitionOrderRequest, UpdateTicketRequest, UpdateUserRoleRequest,
 };
+use crate::domain::interfaces::ICmsOpsBridge;
 use crate::domain::FabricError;
 use crate::execution::HeavensFabric;
+use crate::ui::auth_api::extract_principal_with_permission;
 use crate::ui::cms_portal_renderer::render_cms_portal_html;
 
 #[derive(Debug, Default, Deserialize)]
@@ -159,7 +161,9 @@ pub(crate) fn resolve_site_record(
     headers: &HeaderMap,
     site_ref: &str,
 ) -> Result<(String, CmsAppRecord), FabricError> {
-    let viewer_tenant = extract_tenant(headers, fabric).ok();
+    let viewer_tenant = extract_principal_with_permission(headers, fabric, "accounts:read")
+        .ok()
+        .map(|p| p.tenant_id);
     match fabric
         .cms_bridge
         .get_published_by_slug(site_ref, viewer_tenant.as_deref())
@@ -203,6 +207,42 @@ where
     }
 }
 
+pub(crate) async fn ops_json_d1<T, F>(
+    ok_status: StatusCode,
+    ops: std::sync::Arc<dyn ICmsOpsBridge>,
+    f: F,
+) -> Response
+where
+    T: serde::Serialize + Send + 'static,
+    F: FnOnce() -> Result<T, FabricError> + Send + 'static,
+{
+    let has_d1 = ops.has_d1_mirror();
+    match tokio::task::spawn_blocking(move || {
+        ops.reset_d1_sync_tracker();
+        let res = f();
+        let d1_synced = has_d1 && ops.take_d1_sync_status();
+        (res, d1_synced)
+    })
+    .await
+    {
+        Ok((Ok(val), d1_synced)) => {
+            let mut resp =
+                (ok_status, [(header::CACHE_CONTROL, "no-store")], Json(val)).into_response();
+            if d1_synced {
+                resp.headers_mut().insert(
+                    header::HeaderName::from_static("x-galxai-d1-synced"),
+                    header::HeaderValue::from_static("1"),
+                );
+            }
+            resp
+        }
+        Ok((Err(e), _)) => map_error(e),
+        Err(join_err) => map_error(FabricError::Internal(format!(
+            "ops execution task panicked or cancelled: {join_err}"
+        ))),
+    }
+}
+
 async fn ops_no_content<F>(f: F) -> Response
 where
     F: FnOnce() -> Result<(), FabricError> + Send + 'static,
@@ -238,7 +278,7 @@ async fn get_site_portal_handler(
     crate::ui::cms_host::ssr_html_response(
         StatusCode::OK,
         render_cms_portal_html(&app, display_slug, query.lang.as_deref(), accept_lang),
-        Some("no-store"),
+        Some("private, no-store"),
     )
 }
 
@@ -252,15 +292,9 @@ async fn register_portal_user_handler(
         Ok(r) => r,
         Err(e) => return map_error(e),
     };
-    let role_allows_admin_write = headers
-        .get("x-galxai-role-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_none_or(|r| matches!(r, "tenant_owner" | "platform_admin" | "operator"));
-    let is_owner = extract_tenant(&headers, &fabric)
+    let is_owner = extract_principal_with_permission(&headers, &fabric, "accounts:write")
         .ok()
-        .is_some_and(|t| t == app.tenant_id && role_allows_admin_write);
+        .is_some_and(|p| p.tenant_id == app.tenant_id);
     let actor_token = if is_owner {
         None
     } else {
@@ -311,8 +345,8 @@ async fn owner_sso_handler(
     headers: HeaderMap,
     Path(site_ref): Path<String>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let tenant_id = match extract_principal_with_permission(&headers, &fabric, "accounts:write") {
+        Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
     let app = match fabric
@@ -577,8 +611,9 @@ async fn create_order_handler(
         Ok(v) => v,
         Err(resp) => return *resp,
     };
+    crate::ui::cms_ops_c17_api::sync_app_branding(&fabric, &app, &slug);
     let ops = fabric.cms_ops.clone();
-    ops_json(StatusCode::CREATED, move || {
+    ops_json_d1(StatusCode::CREATED, ops.clone(), move || {
         ops.create_order(&site_key, &app.app_id, &token, req)
     })
     .await
@@ -590,12 +625,13 @@ async fn transition_order_handler(
     Path((slug, order_id)): Path<(String, String)>,
     Json(req): Json<TransitionOrderRequest>,
 ) -> Response {
-    let (site_key, _app, token) = match resolve_site_and_token(&fabric, &headers, &slug) {
+    let (site_key, app, token) = match resolve_site_and_token(&fabric, &headers, &slug) {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
+    crate::ui::cms_ops_c17_api::sync_app_branding(&fabric, &app, &slug);
     let ops = fabric.cms_ops.clone();
-    ops_json(StatusCode::OK, move || {
+    ops_json_d1(StatusCode::OK, ops.clone(), move || {
         ops.transition_order(&site_key, &token, &order_id, req)
     })
     .await
@@ -607,12 +643,13 @@ async fn fulfill_order_handler(
     Path((slug, order_id)): Path<(String, String)>,
     Json(req): Json<FulfillOrderRequest>,
 ) -> Response {
-    let (site_key, _app, token) = match resolve_site_and_token(&fabric, &headers, &slug) {
+    let (site_key, app, token) = match resolve_site_and_token(&fabric, &headers, &slug) {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
+    crate::ui::cms_ops_c17_api::sync_app_branding(&fabric, &app, &slug);
     let ops = fabric.cms_ops.clone();
-    ops_json(StatusCode::CREATED, move || {
+    ops_json_d1(StatusCode::CREATED, ops.clone(), move || {
         ops.fulfill_order(&site_key, &token, &order_id, req)
     })
     .await
@@ -624,12 +661,13 @@ async fn issue_refund_handler(
     Path((slug, order_id)): Path<(String, String)>,
     Json(req): Json<IssueRefundRequest>,
 ) -> Response {
-    let (site_key, _app, token) = match resolve_site_and_token(&fabric, &headers, &slug) {
+    let (site_key, app, token) = match resolve_site_and_token(&fabric, &headers, &slug) {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
+    crate::ui::cms_ops_c17_api::sync_app_branding(&fabric, &app, &slug);
     let ops = fabric.cms_ops.clone();
-    ops_json(StatusCode::CREATED, move || {
+    ops_json_d1(StatusCode::CREATED, ops.clone(), move || {
         ops.issue_refund(&site_key, &token, &order_id, req)
     })
     .await
@@ -709,12 +747,13 @@ async fn process_return_handler(
     Path((slug, return_id)): Path<(String, String)>,
     Json(req): Json<ProcessReturnRequest>,
 ) -> Response {
-    let (site_key, _app, token) = match resolve_site_and_token(&fabric, &headers, &slug) {
+    let (site_key, app, token) = match resolve_site_and_token(&fabric, &headers, &slug) {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
+    crate::ui::cms_ops_c17_api::sync_app_branding(&fabric, &app, &slug);
     let ops = fabric.cms_ops.clone();
-    ops_json(StatusCode::OK, move || {
+    ops_json_d1(StatusCode::OK, ops.clone(), move || {
         ops.process_return(&site_key, &token, &return_id, req)
     })
     .await

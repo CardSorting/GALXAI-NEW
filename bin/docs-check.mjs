@@ -94,8 +94,14 @@ function expectedConfigLayer(rel) {
   return undefined;
 }
 
+function stripCodeMarkdown(markdown) {
+  return markdown
+    .replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)/g, "\n")
+    .replace(/`[^`\n]+`/g, "");
+}
+
 function headings(markdown) {
-  return [...markdown.matchAll(/^#{2,3}\s+(.+?)\s*#*\s*$/gm)].map((match) =>
+  return [...stripCodeMarkdown(markdown).matchAll(/^#{2,3}\s+(.+?)\s*#*\s*$/gm)].map((match) =>
     match[1].replace(/^\d+(?:\.\d+)*[.)]?\s+/, "").trim().toLowerCase(),
   );
 }
@@ -116,7 +122,7 @@ function parseLinkTarget(raw) {
 function checkLinks(file, markdown) {
   const rel = relative(file);
   const pattern = /!?\[[^\]]*\]\(([^)\n]+)\)/g;
-  for (const match of markdown.matchAll(pattern)) {
+  for (const match of stripCodeMarkdown(markdown).matchAll(pattern)) {
     const target = parseLinkTarget(match[1]);
     if (!target || target.startsWith("#") || /^(https?:|mailto:|tel:|data:)/i.test(target)) continue;
     if (/^file:/i.test(target) || path.isAbsolute(target)) {

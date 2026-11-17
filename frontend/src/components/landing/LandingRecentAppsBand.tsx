@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ExternalLink, Globe, History, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { APP_ROUTES } from "@/lib/routes";
+import { resolveBackendPath } from "@/lib/site-urls";
 import { formatRelativeTime } from "@/lib/utils";
 import type { BuilderApp } from "@/types/galxai";
 
@@ -76,7 +77,9 @@ export function LandingRecentAppsBand({
                 <span>{formatRelativeTime(app.updated_at)}</span>
                 {app.published?.isPublished && app.published.slug && (
                   <a
-                    href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`}
+                    href={resolveBackendPath(
+                      `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`,
+                    )}
                     target="_blank"
                     rel="noreferrer"
                     aria-label={`Open live preview for ${app.name}`}

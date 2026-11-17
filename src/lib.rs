@@ -154,6 +154,14 @@ pub struct CloudflareBackendConfig {
     /// When set alongside `internal_secret`, replaces Redis completely with Cloudflare Durable Object SQLite CAS & leases.
     pub coordination_url: Option<String>,
     pub internal_secret: Option<String>,
+    /// Cloudflare Email Service (Beta): optional Worker `/internal/email/send` bridge URL (`[[send_email]]` binding).
+    pub email_worker_url: Option<String>,
+    /// Cloudflare Email Service REST API base override (defaults to `https://api.cloudflare.com/client/v4`).
+    pub email_base_url: Option<String>,
+    /// Verified sender address for Cloudflare Email Service (e.g. `orders@example.com`).
+    pub email_from: Option<String>,
+    /// Friendly display name for outbound Cloudflare Email Service receipts/alerts.
+    pub email_from_name: Option<String>,
 }
 
 impl std::fmt::Debug for CloudflareBackendConfig {
@@ -191,8 +199,8 @@ pub fn build_production_fabric_with_cloudflare(
     allow_loopback_http: bool,
     cf: &CloudflareBackendConfig,
 ) -> Result<HeavensFabric, domain::FabricError> {
-    let ledger = if let Some(db_id) = cf.d1_database_id.as_deref() {
-        let client = match cf.d1_base_url.as_deref() {
+    let (ledger, d1_mirror) = if let Some(db_id) = cf.d1_database_id.as_deref() {
+        let client = Arc::new(match cf.d1_base_url.as_deref() {
             Some(base) => infrastructure::CloudflareD1Client::with_base_url(
                 base,
                 &cf.account_id,
@@ -200,12 +208,15 @@ pub fn build_production_fabric_with_cloudflare(
                 &cf.api_token,
             ),
             None => infrastructure::CloudflareD1Client::new(&cf.account_id, db_id, &cf.api_token),
-        };
-        D1Ledger::with_cloudflare(data_dir.map(|d| d.join("d1")), Arc::new(client))?
+        });
+        (
+            D1Ledger::with_cloudflare(data_dir.map(|d| d.join("d1")), Arc::clone(&client))?,
+            Some(client),
+        )
     } else if let Some(dir) = data_dir {
-        D1Ledger::open(dir.join("d1"))?
+        (D1Ledger::open(dir.join("d1"))?, None)
     } else {
-        D1Ledger::new()
+        (D1Ledger::new(), None)
     };
 
     let r2 = if let (Some(bucket), Some(ak), Some(sk)) = (
@@ -255,7 +266,55 @@ pub fn build_production_fabric_with_cloudflare(
     let joyride = Arc::new(JoyRideEngine::default());
     let efficiency_metrics = SharedState::new(InfrastructureEfficiencyMetrics::default());
     let single_flight = Arc::new(SingleFlightCoordinator::new());
-    let (cms_bridge, cms_ops) = if let Some(coord_url) = cf.coordination_url.as_deref() {
+    let from_email = cf
+        .email_from
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("orders@galx.ai");
+    let from_name = cf
+        .email_from_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("GALXAI Storefront");
+    let email_client = if let Some(worker_url) = cf
+        .email_worker_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let secret = cf.internal_secret.as_deref().unwrap_or("");
+        Some(Arc::new(
+            infrastructure::CloudflareEmailClient::new_worker_bridge(
+                worker_url, secret, from_email, from_name,
+            ),
+        ))
+    } else if !cf.account_id.trim().is_empty()
+        && !cf.api_token.trim().is_empty()
+        && (cf.email_base_url.is_some() || cf.email_from.is_some())
+    {
+        let client = match cf.email_base_url.as_deref() {
+            Some(base) => infrastructure::CloudflareEmailClient::with_rest_base_url(
+                base,
+                &cf.account_id,
+                &cf.api_token,
+                from_email,
+                from_name,
+            ),
+            None => infrastructure::CloudflareEmailClient::new_rest(
+                &cf.account_id,
+                &cf.api_token,
+                from_email,
+                from_name,
+            ),
+        };
+        Some(Arc::new(client))
+    } else {
+        None
+    };
+
+    let (cms_bridge, mut ops_store) = if let Some(coord_url) = cf.coordination_url.as_deref() {
         let secret = cf.internal_secret.as_deref().unwrap_or("");
         let ops_do = Arc::new(infrastructure::CloudflareCoordinationClient::new(
             coord_url, "cms_ops", secret,
@@ -266,17 +325,21 @@ pub fn build_production_fabric_with_cloudflare(
                 r2.clone(),
                 press_do,
             )),
-            Arc::new(infrastructure::CmsOpsStore::with_cloudflare_do(
-                r2.clone(),
-                ops_do,
-            )),
+            infrastructure::CmsOpsStore::with_cloudflare_do(r2.clone(), ops_do),
         )
     } else {
         (
             Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone())),
-            Arc::new(infrastructure::CmsOpsStore::new(r2.clone())),
+            infrastructure::CmsOpsStore::new(r2.clone()),
         )
     };
+    if let Some(d1) = d1_mirror {
+        ops_store = ops_store.with_d1_mirror(d1);
+    }
+    if let Some(eml) = email_client {
+        ops_store = ops_store.with_email_client(eml);
+    }
+    let cms_ops = Arc::new(ops_store);
 
     let fabric = HeavensFabric::new(
         ledger,

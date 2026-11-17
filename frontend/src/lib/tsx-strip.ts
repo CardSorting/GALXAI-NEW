@@ -162,14 +162,21 @@ function stripTopLevelTypeDeclarations(source: string): string {
   const lines = source.split("\n");
   const out: string[] = [];
   let skipping: "interface" | "type" | null = null;
+  let seenOpenBrace = false;
   let braceDepth = 0;
 
   for (const line of lines) {
     if (!skipping) {
       if (/^\s*(?:export\s+)?interface\s+\w+/.test(line)) {
         skipping = "interface";
-        braceDepth = (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0);
-        if (braceDepth <= 0 && line.includes("}")) skipping = null;
+        const opens = line.match(/\{/g)?.length ?? 0;
+        const closes = line.match(/\}/g)?.length ?? 0;
+        seenOpenBrace = opens > 0;
+        braceDepth = opens - closes;
+        if (seenOpenBrace && braceDepth <= 0) {
+          skipping = null;
+          seenOpenBrace = false;
+        }
         continue;
       }
       if (/^\s*(?:export\s+)?type\s+\w+/.test(line)) {
@@ -181,7 +188,9 @@ function stripTopLevelTypeDeclarations(source: string): string {
         }
         if (rest.startsWith("=")) {
           skipping = "type";
-          braceDepth = (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0);
+          const opens = line.match(/\{/g)?.length ?? 0;
+          const closes = line.match(/\}/g)?.length ?? 0;
+          braceDepth = opens - closes;
           if (braceDepth <= 0 && line.trimEnd().endsWith(";")) skipping = null;
           continue;
         }
@@ -190,9 +199,13 @@ function stripTopLevelTypeDeclarations(source: string): string {
       continue;
     }
 
-    braceDepth += (line.match(/\{/g)?.length ?? 0) - (line.match(/\}/g)?.length ?? 0);
-    if (skipping === "interface" && braceDepth <= 0) {
+    const opens = line.match(/\{/g)?.length ?? 0;
+    const closes = line.match(/\}/g)?.length ?? 0;
+    if (opens > 0) seenOpenBrace = true;
+    braceDepth += opens - closes;
+    if (skipping === "interface" && seenOpenBrace && braceDepth <= 0) {
       skipping = null;
+      seenOpenBrace = false;
     } else if (skipping === "type" && braceDepth <= 0 && line.trimEnd().endsWith(";")) {
       skipping = null;
     }
@@ -379,7 +392,8 @@ export function stripTypeScriptSyntax(source: string): string {
     .replace(/^\s*import\s+(?:type\s+)?[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, "")
     .replace(/^\s*import\s+["'][^"']+["'];?\s*$/gm, "")
     .replace(/\bexport\s+default\s+/g, "")
-    .replace(/\bexport\s+(?=(?:const|let|var|function|async\s+function)\b)/g, "");
+    .replace(/\bexport\s+(?=(?:const|let|var|function|async\s+function)\b)/g, "")
+    .replace(/\s+\bas\s+const\b/g, "");
 
   code = stripGenericHookCalls(code);
   code = stripTypedVarDeclarations(code);

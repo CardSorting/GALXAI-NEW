@@ -1,6 +1,12 @@
 // [LAYER: UI]
 //! Reusable JSX fragment generator embedding Customer Auth & Staff RBAC Portal into every created CMS app.
 
+import {
+  buildCmsCartAndCheckoutJsx,
+  buildCmsRecentOrdersSection,
+} from "./cms-order-views-source.ts";
+import { buildCmsCartSyncSource } from "./cms-cart-sync-source.ts";
+
 export function buildCmsSpaLocaleSource(): string {
   return `interface SiteLocaleOption {
   code: string;
@@ -117,19 +123,24 @@ export function buildCmsClientPortalSection(): string {
               <div>
                 <h2 className="text-base font-bold tracking-tight">Account &amp; RBAC Portal</h2>
                 <p className="cms-muted text-xs mt-0.5">
-                  Customer storefront accounts are isolated from Staff Admin roles. Sign in below or open the full site Portal.
+                  Customer storefront accounts are isolated from Staff Admin roles. Sign in below or use dedicated Shop, Cart, Track Order, and Recent Orders routes.
                 </p>
               </div>
-              {liveSlug && (
-                <a
-                  href={"/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/portal"}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="accent-badge rounded-full px-3 py-1 text-xs font-semibold no-underline"
-                >
-                  Open Live Admin Portal ↗
-                </a>
-              )}
+              <div className="flex flex-wrap gap-1.5">
+                <button type="button" onClick={() => navigateTo("shop")} className="cms-surface border px-2.5 py-1 text-xs">Shop Catalog</button>
+                <button type="button" onClick={() => navigateTo("track")} className="cms-surface border px-2.5 py-1 text-xs">Track Order</button>
+                <button type="button" onClick={() => navigateTo("orders")} className="cms-surface border px-2.5 py-1 text-xs">Orders</button>
+                {liveSlug && (
+                  <a
+                    href={"/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/portal"}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="accent-badge rounded-full px-3 py-1 text-xs font-semibold no-underline"
+                  >
+                    Open Live Admin Portal ↗
+                  </a>
+                )}
+              </div>
             </div>
 
             {!portalUser ? (
@@ -276,122 +287,10 @@ export function buildCmsClientPortalSection(): string {
                 </div>
               </div>
 
-              {portalCartItems.length > 0 && (() => {
-                const cartCount = portalCartItems.reduce((s: number, i: ClientPortalCartItem) => s + i.quantity, 0);
-                const subtotalCents = portalCartItems.reduce((s: number, i: ClientPortalCartItem) => s + i.unit_price_cents * i.quantity, 0);
-                const discountCents = Math.min(portalPromoDiscountCents, subtotalCents);
-                const netSubCents = Math.max(0, subtotalCents - discountCents);
-                const estTaxCents = netSubCents > 0 ? Math.floor((netSubCents * 825 + 5000) / 10000) : 0;
-                const estTotalCents = netSubCents + estTaxCents;
-                return (
-                  <div className="cms-surface border p-3.5 space-y-3 text-xs">
-                    <div className="flex items-center justify-between font-semibold">
-                      <span>{"Shopping Cart (" + cartCount + (cartCount === 1 ? " item)" : " items)")}</span>
-                      <span>{"Subtotal $" + (subtotalCents / 100).toFixed(2)}</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {portalCartItems.map((item: ClientPortalCartItem) => {
-                        const itemKey = item.product_id + "::" + (item.variant_id || "default");
-                        return (
-                          <div key={itemKey} className="flex flex-wrap items-center justify-between gap-2 border-t border-current/10 pt-2">
-                            <div className="min-w-[140px]">
-                              <div className="font-medium">{item.title}</div>
-                              <div className="cms-muted font-mono text-[10px]">
-                                {item.sku + (item.variant_id ? (" · var:" + item.variant_id) : "") + " · $" + (item.unit_price_cents / 100).toFixed(2) + " ea"}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                aria-label={"Decrease quantity for " + item.title}
-                                onClick={() => void updatePortalCartQty(item, Math.max(0, item.quantity - 1))}
-                                className="cms-surface border px-2 py-0.5 text-xs font-semibold"
-                              >
-                                -
-                              </button>
-                              <span className="font-mono min-w-[24px] text-center">{item.quantity}</span>
-                              <button
-                                type="button"
-                                aria-label={"Increase quantity for " + item.title}
-                                onClick={() => void updatePortalCartQty(item, item.quantity + 1)}
-                                className="cms-surface border px-2 py-0.5 text-xs font-semibold"
-                              >
-                                +
-                              </button>
-                              <span className="font-mono w-16 text-right">{"$" + ((item.unit_price_cents * item.quantity) / 100).toFixed(2)}</span>
-                              <button
-                                type="button"
-                                aria-label={"Remove " + item.title}
-                                onClick={() => void removeFromPortalCart(item)}
-                                className="cms-surface border px-2 py-0.5 text-[11px] text-rose-500"
-                              >
-                                Remove
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div className="space-y-1 border-t border-current/10 pt-2 text-[11px]">
-                      {discountCents > 0 && (
-                        <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
-                          <span>Promo Discount</span>
-                          <span>{"-$" + (discountCents / 100).toFixed(2)}</span>
-                        </div>
-                      )}
-                      <div className="flex justify-between cms-muted">
-                        <span>Estimated Tax (8.25%)</span>
-                        <span>{"$" + (estTaxCents / 100).toFixed(2)}</span>
-                      </div>
-                      <div className="flex justify-between font-semibold text-xs">
-                        <span>Estimated Order Total (excl. shipping)</span>
-                        <span>{"$" + (estTotalCents / 100).toFixed(2)}</span>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <input
-                        type="text"
-                        value={portalPromoCode}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                          setPortalPromoCode(e.target.value);
-                          setPortalPromoDiscountCents(0);
-                          setPortalPromoNote("");
-                        }}
-                        placeholder="Promo code (e.g. WELCOME10)"
-                        className="cms-surface border px-2 py-1 text-xs flex-1 min-w-[140px]"
-                      />
-                      <button type="button" onClick={() => void validatePortalPromo()} className="cms-surface border px-2.5 py-1 text-xs">
-                        Apply Promo
-                      </button>
-                      {!portalUser && (
-                        <input
-                          type="email"
-                          value={portalGuestEmail}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPortalGuestEmail(e.target.value)}
-                          placeholder="Receipt email (optional)"
-                          className="cms-surface border px-2 py-1 text-xs min-w-[170px]"
-                        />
-                      )}
-                      <button type="button" onClick={() => void checkoutPortalCart()} className="accent-btn px-3 py-1 text-xs font-semibold">
-                        Checkout Cart
-                      </button>
-                    </div>
-                    {portalPromoNote && <div className="cms-muted text-[11px]">{portalPromoNote}</div>}
-                  </div>
-                );
-              })()}
+              ${buildCmsCartAndCheckoutJsx(true)}
 
-              {portalOrders.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold uppercase tracking-wider cms-muted">Recent Orders ({portalOrders.length})</div>
-                  {portalOrders.map((ord: ClientPortalOrder) => (
-                    <div key={ord.order_id} className="cms-surface border px-3 py-2 flex items-center justify-between text-xs">
-                      <span className="font-mono">{ord.order_id.slice(0, 14)}</span>
-                      <span>{"$" + (ord.total_cents / 100).toFixed(2)}</span>
-                      <span className="accent-badge rounded-full px-2 py-0.5 text-[10px]">{ord.status}</span>
-                    </div>
-                  ))}
-                </div>
+              {mergedOrdersList.length > 0 && (
+                ${buildCmsRecentOrdersSection()}
               )}
 
               {portalUser && portalUser.account_kind === "staff" && (
@@ -403,6 +302,64 @@ export function buildCmsClientPortalSection(): string {
                 </div>
               )}
             </div>
+          </section>`;
+}
+
+export function buildCmsDedicatedCommerceSections(): string {
+  return `
+          <section className="cms-surface border p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-bold tracking-tight">
+                  {activeSlug === "checkout" ? "Checkout" : activeSlug === "cart" ? "Shopping Cart" : "Storefront Catalog"}
+                </h2>
+                <p className="cms-muted text-xs">
+                  {activeSlug === "checkout" ? "Confirm delivery speed, payment method, and order totals." : "Browse products, manage cart items, and checkout in seconds."}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => navigateTo("shop")} className={activeSlug === "shop" ? "accent-btn px-3 py-1 text-xs font-semibold" : "cms-surface border px-3 py-1 text-xs"}>Catalog</button>
+                <button type="button" onClick={() => navigateTo("cart")} className={activeSlug === "cart" ? "accent-btn px-3 py-1 text-xs font-semibold" : "cms-surface border px-3 py-1 text-xs"}>{"Cart (" + totalCartCount + ")"}</button>
+                <button type="button" onClick={() => navigateTo("checkout")} className={activeSlug === "checkout" ? "accent-btn px-3 py-1 text-xs font-semibold" : "cms-surface border px-3 py-1 text-xs"}>Checkout</button>
+                <button type="button" onClick={() => navigateTo("track")} className="cms-surface border px-3 py-1 text-xs">Track Order</button>
+              </div>
+            </div>
+            {(portalErr || portalMsg) && (
+              <div className="space-y-1">
+                {portalErr && <p role="alert" className="text-xs text-rose-500 font-medium">{portalErr}</p>}
+                {portalMsg && <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">{portalMsg}</p>}
+              </div>
+            )}
+            {activeSlug === "shop" && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {portalProducts.map((prod: ClientPortalProduct) => {
+                  const variants = Array.isArray(prod.variants) ? prod.variants.filter((v: ClientPortalVariant) => !v.retired) : [];
+                  const selectedVarId = portalSelectedVariants[prod.product_id] || "";
+                  const activeVar = variants.find((v: ClientPortalVariant) => v.variant_id === selectedVarId) || null;
+                  const displayPrice = activeVar ? activeVar.price_cents : prod.price_cents;
+                  const displaySku = activeVar ? activeVar.sku : prod.sku;
+                  return (
+                    <div key={prod.product_id} className="cms-surface border p-3.5 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold">{prod.title}</div>
+                        <div className="cms-muted font-mono text-[10px]">{displaySku + " · $" + (displayPrice / 100).toFixed(2)}</div>
+                      </div>
+                      <button type="button" onClick={() => void addToPortalCart(prod)} className="accent-btn px-3 py-1 text-[11px] font-semibold">+ Cart</button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {portalCartItems.length === 0 && (
+              <div className="cms-surface border p-5 text-xs space-y-2">
+                <p className="cms-muted">Your cart is currently empty.</p>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => navigateTo("shop")} className="accent-btn px-3 py-1.5 text-xs font-semibold">Browse Products</button>
+                  <button type="button" onClick={() => navigateTo("orders")} className="cms-surface border px-3 py-1.5 text-xs">Recent Orders</button>
+                </div>
+              </div>
+            )}
+            ${buildCmsCartAndCheckoutJsx(true)}
           </section>`;
 }
 
@@ -443,6 +400,7 @@ export function buildCmsPortalRuntimeSource(): string {
       return "guest_" + Date.now().toString(36);
     }
   });
+${buildCmsCartSyncSource()}
 
   const hydratePortalCart = async (tokOverride: string) => {
     if (!liveSlug) return;
@@ -454,7 +412,12 @@ export function buildCmsPortalRuntimeSource(): string {
       if (!res.ok) return;
       const data = await res.json();
       if (data && Array.isArray(data.items)) {
+        if (data.items.length === 0) {
+          const restored = await syncLocalCartBackupIfEmpty(tok);
+          if (restored && restored.length > 0) { setPortalCartItems(restored); return; }
+        }
         setPortalCartItems(data.items);
+        saveLocalCartBackup(data.items, portalPromoCode);
       }
     } catch {}
   };
@@ -505,6 +468,8 @@ export function buildCmsPortalRuntimeSource(): string {
     setPortalUser(null);
     setPortalToken("");
     setPortalOrders([]);
+    setPortalCartItems([]);
+    saveLocalCartBackup([], "");
     try { localStorage.removeItem(portalTokenKey); } catch {}
     if (liveSlug) void hydratePortalCart("");
   };
@@ -577,6 +542,7 @@ export function buildCmsPortalRuntimeSource(): string {
       const cartData = await res.json().catch(() => null);
       if (res.ok && cartData && Array.isArray(cartData.items)) {
         setPortalCartItems(cartData.items);
+        saveLocalCartBackup(cartData.items, portalPromoCode);
         setPortalMsg("Added " + (activeVar ? prod.title + " (" + activeVarName + ")" : prod.title) + " to cart.");
         return;
       }
@@ -617,6 +583,7 @@ export function buildCmsPortalRuntimeSource(): string {
       const cartData = await res.json().catch(() => null);
       if (res.ok && cartData && Array.isArray(cartData.items)) {
         setPortalCartItems(cartData.items);
+        saveLocalCartBackup(cartData.items, portalPromoCode);
         setPortalMsg("Updated quantity for " + item.title + ".");
         return;
       }
@@ -649,6 +616,7 @@ export function buildCmsPortalRuntimeSource(): string {
       const cartData = await res.json().catch(() => null);
       if (res.ok && cartData && Array.isArray(cartData.items)) {
         setPortalCartItems(cartData.items);
+        saveLocalCartBackup(cartData.items, portalPromoCode);
         setPortalMsg("Removed " + item.title + " from cart.");
         return;
       }
@@ -712,6 +680,15 @@ export function buildCmsPortalRuntimeSource(): string {
     if (portalCartItems.length === 0) return;
     setPortalErr("");
     setPortalMsg("");
+    const shipCents = shippingMethod === "express" ? 1200 : 0;
+    const hasAddr = Boolean(shippingAddress.line1.trim() || shippingAddress.city.trim());
+    const addrPayload = hasAddr ? {
+      label: shippingAddress.label.trim() || "Primary",
+      line1: shippingAddress.line1.trim() || "Unspecified",
+      city: shippingAddress.city.trim() || "Online",
+      country: shippingAddress.country.trim() || "US",
+      postal_code: shippingAddress.postal_code.trim() || "00000",
+    } : undefined;
     if (liveSlug) {
       const headers: Record<string, string> = { "content-type": "application/json", "x-cart-token": guestCartId };
       if (portalToken) headers["x-portal-token"] = portalToken;
@@ -722,18 +699,28 @@ export function buildCmsPortalRuntimeSource(): string {
         body: JSON.stringify({
           guest_email: guestEmail,
           promo_code: portalPromoCode.trim() || undefined,
+          shipping_cents: shipCents,
+          payment_method: paymentMethod || "card",
+          shipping_address: addrPayload,
           idempotency_key: "chk_" + Date.now().toString(36),
         }),
       });
       const data = await res.json().catch(() => null);
       if (res.ok) {
         const ord = data && (data.order || (data.order_id ? data : null));
-        if (ord) setPortalOrders((prev: ClientPortalOrder[]) => [ord, ...prev]);
+        if (ord) {
+          setPortalOrders((prev: ClientPortalOrder[]) => [ord, ...prev]);
+          rememberRecentOrder(ord);
+        }
         setPortalCartItems([]);
+        saveLocalCartBackup([], "");
         setPortalPromoCode("");
         setPortalPromoNote("");
         setPortalPromoDiscountCents(0);
-        setPortalMsg(ord ? ("Order " + ord.order_id.slice(0, 14) + " confirmed.") : "Order confirmed.");
+        setPortalMsg(ord ? ("Order " + ord.order_id + " confirmed.") : "Order confirmed.");
+        if (ord && ord.order_id) {
+          navigateTo("orders/" + encodeURIComponent(ord.order_id) + (ord.tracking_token ? ("?token=" + encodeURIComponent(ord.tracking_token)) : ""));
+        }
         return;
       }
       setPortalErr((data && data.error && data.error.message) || "Checkout failed (" + res.status + ").");
@@ -743,14 +730,28 @@ export function buildCmsPortalRuntimeSource(): string {
     const discount = Math.min(portalPromoDiscountCents, subtotal);
     const netSub = Math.max(0, subtotal - discount);
     const tax = netSub > 0 ? Math.floor((netSub * 825 + 5000) / 10000) : 0;
-    const total = netSub + tax;
-    const mockOrd = { order_id: "ord_preview_" + Date.now().toString(36), total_cents: total, status: "confirmed", created_at: new Date().toISOString() };
+    const total = netSub + shipCents + tax;
+    const mockOrd = {
+      order_id: "ord_preview_" + Date.now().toString(36),
+      items: portalCartItems.map((i) => ({ ...i, line_total_cents: i.unit_price_cents * i.quantity })),
+      subtotal_cents: subtotal,
+      discount_cents: discount,
+      shipping_cents: shipCents,
+      tax_cents: tax,
+      total_cents: total,
+      shipping_address: addrPayload,
+      status: "confirmed",
+      created_at: new Date().toISOString(),
+    };
     setPortalOrders((prev: ClientPortalOrder[]) => [mockOrd, ...prev]);
+    rememberRecentOrder(mockOrd);
     setPortalCartItems([]);
+    saveLocalCartBackup([], "");
     setPortalPromoCode("");
     setPortalPromoNote("");
     setPortalPromoDiscountCents(0);
     setPortalMsg("Order " + mockOrd.order_id + " placed in preview.");
+    navigateTo("orders/" + encodeURIComponent(mockOrd.order_id));
   };
 
   const placePortalOrder = async (prod: ClientPortalProduct) => {
@@ -768,7 +769,9 @@ export function buildCmsPortalRuntimeSource(): string {
       const ord = await res.json().catch(() => null);
       if (res.ok && ord) {
         setPortalOrders((prev: ClientPortalOrder[]) => [ord, ...prev]);
+        rememberRecentOrder(ord);
         setPortalMsg("Order placed for " + prod.title + ".");
+        navigateTo("orders/" + encodeURIComponent(ord.order_id) + (ord.tracking_token ? ("?token=" + encodeURIComponent(ord.tracking_token)) : ""));
         return;
       }
       setPortalErr((ord && ord.error && ord.error.message) || "Order failed.");

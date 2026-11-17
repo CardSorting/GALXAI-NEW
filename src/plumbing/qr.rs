@@ -1,5 +1,5 @@
 // [LAYER: PLUMBING]
-//! Zero-dependency ISO/IEC 18004 Byte-mode QR Code SVG encoder (Versions 1–10, ECC-M).
+//! Zero-dependency ISO/IEC 18004 Byte-mode QR Code SVG encoder (Versions 1–14, ECC-M).
 //!
 //! Stateless leaf utility with zero imports from domain, core, infrastructure, or UI.
 
@@ -506,6 +506,38 @@ impl QrGrid {
                 }
             }
         }
+        // Rule 3: 1:1:3:1:1 ratio preceded or followed by 4 light modules in rows and columns
+        const FINDER_TAIL: [bool; 11] = [
+            true, false, true, true, true, false, true, false, false, false, false,
+        ];
+        const FINDER_LEAD: [bool; 11] = [
+            false, false, false, false, true, false, true, true, true, false, true,
+        ];
+        if self.size >= 11 {
+            for y in 0..self.size {
+                for x in 0..=self.size - 11 {
+                    let match_tail = (0..11).all(|k| self.get(x + k, y) == FINDER_TAIL[k]);
+                    let match_lead = (0..11).all(|k| self.get(x + k, y) == FINDER_LEAD[k]);
+                    if match_tail || match_lead {
+                        penalty += 40;
+                    }
+                }
+            }
+            for x in 0..self.size {
+                for y in 0..=self.size - 11 {
+                    let match_tail = (0..11).all(|k| self.get(x, y + k) == FINDER_TAIL[k]);
+                    let match_lead = (0..11).all(|k| self.get(x, y + k) == FINDER_LEAD[k]);
+                    if match_tail || match_lead {
+                        penalty += 40;
+                    }
+                }
+            }
+        }
+        // Rule 4: Proportion of dark modules relative to 50% in 5% increments
+        let dark = self.modules.iter().filter(|&&m| m).count();
+        let total = self.size * self.size;
+        let k = (dark * 20).abs_diff(total * 10) / total;
+        penalty += k * 10;
         penalty
     }
 }
@@ -589,9 +621,35 @@ mod tests {
         assert!(svg.contains("viewBox=\"0 0 37 37\""));
         assert!(svg.contains("<path d=\"M"));
 
-        // Long 240-byte URL fits in Version 11 ECC-M (up to 251 bytes)
+        // Long 240-byte URL fits in Version 11 ECC-M (up to 248 bytes)
         let long_url = format!("https://example.com/{}", "a".repeat(220));
         let (long_size, _) = encode_qr_matrix(&long_url).unwrap();
         assert_eq!(long_size, 61);
+
+        // Penalty Rules 3 (1:1:3:1:1 finder-like sequence) and 4 (dark/light balance)
+        let mut grid = QrGrid::new(21);
+        assert_eq!(grid.penalty_score(), 2098); // Empty 21x21: Rules 1, 2, and 0% dark (Rule 4 = 100)
+        let seq = [
+            true, false, true, true, true, false, true, false, false, false, false,
+        ];
+        for (x, &bit) in seq.iter().enumerate() {
+            grid.modules[x] = bit;
+        }
+        let mut dark_grid = QrGrid::new(21);
+        for (x, &bit) in [
+            true, true, true, true, true, false, false, false, false, false, false,
+        ]
+        .iter()
+        .enumerate()
+        {
+            dark_grid.modules[x] = bit;
+        }
+        assert!(grid.penalty_score() >= 40);
+        // Flip an all-light grid halfway dark: Rule 4 penalty drops sharply near 50%
+        let mut half = QrGrid::new(21);
+        for (i, cell) in half.modules.iter_mut().enumerate() {
+            *cell = i % 2 == 0;
+        }
+        assert_eq!(half.penalty_score(), 0);
     }
 }

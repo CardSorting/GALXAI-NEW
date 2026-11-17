@@ -37,6 +37,7 @@ pub struct PaymentWebhookRequest {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RecordShipmentEventRequest {
+    #[serde(default)]
     pub event_id: String,
     pub status: ShipmentStatus,
     pub detail: String,

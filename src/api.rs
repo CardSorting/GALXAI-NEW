@@ -1,9 +1,9 @@
 // [LAYER: UI]
 use async_stream::stream;
 use axum::{
-    extract::{Path, Request, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
-    middleware::{self, Next},
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    middleware,
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
@@ -51,78 +51,17 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .route("/v1/cache/invalidate", post(invalidate_cache_handler))
         .route("/v1/cache/explain/:key", get(explain_cache_key_handler))
         .route("/v1/compress", post(compress_payload_handler))
+        .merge(crate::ui::auth_router())
         .merge(crate::ui::cas_router())
         .merge(crate::ui::cms_router())
         .merge(crate::ui::cms_ops_router())
         .fallback(crate::ui::serve_published_host_handler)
-        .layer(middleware::from_fn(cors_middleware))
+        .layer(middleware::from_fn_with_state(
+            fabric.clone(),
+            crate::ui::auth_api::rbac_middleware,
+        ))
+        .layer(middleware::from_fn(crate::ui::auth_api::cors_middleware))
         .with_state(fabric)
-}
-
-fn resolve_allowed_cors_origin(origin: &str) -> Option<HeaderValue> {
-    let is_cf = std::env::var("GALXAI_CLOUDFLARE")
-        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
-        .unwrap_or(false);
-    let configured = std::env::var("GALXAI_CORS_ORIGINS").unwrap_or_else(|_| {
-        if is_cf {
-            String::new()
-        } else {
-            "http://localhost:5173,http://127.0.0.1:5173".to_string()
-        }
-    });
-    let entries: Vec<&str> = configured
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if entries.contains(&"*") {
-        return Some(HeaderValue::from_static("*"));
-    }
-    if entries.contains(&origin) {
-        return HeaderValue::from_str(origin).ok();
-    }
-    None
-}
-
-async fn cors_middleware(req: Request, next: Next) -> Response {
-    let origin = req
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let allowed = origin.as_deref().and_then(resolve_allowed_cors_origin);
-
-    if req.method() == Method::OPTIONS && origin.is_some() {
-        let mut resp = StatusCode::NO_CONTENT.into_response();
-        if let Some(allow_origin) = allowed {
-            let headers = resp.headers_mut();
-            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin);
-            headers.insert(
-                header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS"),
-            );
-            headers.insert(
-                header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static(
-                    "Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-GALXAI-Internal-Secret, X-GALXAI-Bypass, X-GALXAI-Single-Flight, X-Portal-Token, X-Cart-Token, X-Visitor-Token, X-Content-Sha256, X-Sha256, Digest",
-                ),
-            );
-            headers.insert(
-                header::ACCESS_CONTROL_MAX_AGE,
-                HeaderValue::from_static("86400"),
-            );
-            headers.insert(header::VARY, HeaderValue::from_static("Origin"));
-        }
-        return resp;
-    }
-
-    let mut resp = next.run(req).await;
-    if let Some(allow_origin) = allowed {
-        let headers = resp.headers_mut();
-        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin);
-        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
-    }
-    resp
 }
 
 pub(crate) fn verify_internal_secret(headers: &HeaderMap) -> bool {
@@ -161,6 +100,22 @@ pub(crate) fn extract_tenant(
         .or_else(|| auth.strip_prefix("bearer "))
         .ok_or(FabricError::Unauthorized)?;
     fabric.ledger.authenticate_token(token.trim())
+}
+
+pub(crate) fn validate_resource_id(raw: &str, kind: &str) -> Result<String, FabricError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+    {
+        return Err(FabricError::BadRequest(format!(
+            "invalid {kind} identifier"
+        )));
+    }
+    Ok(trimmed.to_string())
 }
 
 pub(crate) fn map_error(err: FabricError) -> Response {
@@ -222,10 +177,14 @@ async fn register_shard_handler(
         Ok(t) => t,
         Err(e) => return map_error(e),
     };
+    let shard_id = match validate_resource_id(&req.shard_id, "shard_id") {
+        Ok(id) => id,
+        Err(e) => return map_error(e),
+    };
 
     match fabric.shard_registry.register_shard(
         &tenant_id,
-        &req.shard_id,
+        &shard_id,
         req.provider,
         &req.api_key,
         req.max_concurrency,
@@ -256,9 +215,13 @@ async fn register_pool_handler(
         Ok(t) => t,
         Err(e) => return map_error(e),
     };
+    let pool_id = match validate_resource_id(&req.pool_id, "pool_id") {
+        Ok(id) => id,
+        Err(e) => return map_error(e),
+    };
 
     let pool = WorkloadPool {
-        pool_id: req.pool_id,
+        pool_id,
         tenant_id,
         name: req.name,
         required_capabilities: req.required_capabilities,
@@ -328,6 +291,10 @@ async fn get_run_status_handler(
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
+    let run_id = match validate_resource_id(&run_id, "run_id") {
+        Ok(id) => id,
+        Err(e) => return map_error(e),
+    };
     maybe_sync_ledger(&fabric).await;
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
@@ -384,12 +351,16 @@ async fn internal_execute_handler(
     if !verify_internal_secret(&headers) {
         return map_error(FabricError::Unauthorized);
     }
+    let tenant_id = match validate_resource_id(&payload.tenant_id, "tenant_id") {
+        Ok(id) => id,
+        Err(e) => return map_error(e),
+    };
+    let run_id = match validate_resource_id(&payload.run_id, "run_id") {
+        Ok(id) => id,
+        Err(e) => return map_error(e),
+    };
     match fabric
-        .execute_queued_run_with_attempt_async(
-            &payload.tenant_id,
-            &payload.run_id,
-            payload.attempt_id.as_deref(),
-        )
+        .execute_queued_run_with_attempt_async(&tenant_id, &run_id, payload.attempt_id.as_deref())
         .await
     {
         Ok(run) => (StatusCode::OK, Json(run)).into_response(),
@@ -402,6 +373,10 @@ async fn get_run_events_handler(
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
+    let run_id = match validate_resource_id(&run_id, "run_id") {
+        Ok(id) => id,
+        Err(e) => return map_error(e),
+    };
     maybe_sync_ledger(&fabric).await;
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
@@ -540,6 +515,10 @@ async fn get_run_result_handler(
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
+    let run_id = match validate_resource_id(&run_id, "run_id") {
+        Ok(id) => id,
+        Err(e) => return map_error(e),
+    };
     maybe_sync_ledger(&fabric).await;
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
@@ -557,6 +536,10 @@ async fn get_run_manifest_handler(
     headers: HeaderMap,
     Path(run_id): Path<String>,
 ) -> Response {
+    let run_id = match validate_resource_id(&run_id, "run_id") {
+        Ok(id) => id,
+        Err(e) => return map_error(e),
+    };
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
@@ -625,14 +608,36 @@ async fn set_tenant_tier_handler(
     headers: HeaderMap,
     Json(req): Json<SetTenantTierRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let principal = match crate::ui::auth_api::extract_principal(&headers, &fabric) {
+        Ok(p) => p,
         Err(e) => return map_error(e),
     };
+    if let Some(ref requested_acct) = req.account_id {
+        let req_acct = requested_acct.trim();
+        if principal.account_id.as_deref() != Some(req_acct) {
+            return map_error(FabricError::Forbidden(
+                "account_id override does not match authenticated principal".to_string(),
+            ));
+        }
+    }
+    if req
+        .max_shards_override
+        .is_some_and(|v| v == 0 || v > 10_000)
+        || req
+            .daily_run_limit_override
+            .is_some_and(|v| v == 0 || v > 10_000_000)
+        || req
+            .daily_token_limit_override
+            .is_some_and(|v| v == 0 || v > 1_000_000_000_000)
+    {
+        return map_error(FabricError::BadRequest(
+            "quota override values must be positive integers within safe limits".to_string(),
+        ));
+    }
 
     let assignment = AccountTierQuota {
-        tenant_id,
-        account_id: req.account_id,
+        tenant_id: principal.tenant_id,
+        account_id: principal.account_id,
         tier: req.tier,
         custom_max_shards: req.max_shards_override,
         custom_daily_run_limit: req.daily_run_limit_override,
@@ -650,6 +655,10 @@ async fn set_shard_quota_handler(
 ) -> Response {
     let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
+        Err(e) => return map_error(e),
+    };
+    let shard_id = match validate_resource_id(&shard_id, "shard_id") {
+        Ok(id) => id,
         Err(e) => return map_error(e),
     };
 

@@ -1,5 +1,7 @@
 // [LAYER: UI]
 import { useEffect, useMemo, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { resolveBackendOrigin, resolveBackendPath } from "@/lib/site-urls";
 import {
   Copy,
   ExternalLink,
@@ -66,6 +68,7 @@ export function CmsStudioPane({
   onUpdateFile,
   onAskAgent,
 }: CmsStudioPaneProps) {
+  const { appId = "" } = useParams<{ appId?: string }>();
   const [internalSection, setInternalSection] = useState<StudioSection>("pages");
   const section = activeSection ?? internalSection;
   const setSection = (next: StudioSection) => {
@@ -373,7 +376,7 @@ export function CmsStudioPane({
           {publishedSlug && (
             <>
               <a
-                href={`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/preview`}
+                href={resolveBackendPath(`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/preview`)}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/15 transition-colors"
@@ -382,7 +385,7 @@ export function CmsStudioPane({
                 <ExternalLink className="h-2.5 w-2.5" />
               </a>
               <a
-                href={`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/bio`}
+                href={resolveBackendPath(`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/bio`)}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors"
@@ -395,7 +398,7 @@ export function CmsStudioPane({
                 onClick={() =>
                   setQrTarget({
                     label: `${theme.siteTitle} · Link in Bio`,
-                    url: `${window.location.origin}/v1/cms/sites/${encodeURIComponent(publishedSlug)}/bio`,
+                    url: `${resolveBackendOrigin()}/v1/cms/sites/${encodeURIComponent(publishedSlug)}/bio`,
                     publishedSlug,
                   })
                 }
@@ -404,15 +407,14 @@ export function CmsStudioPane({
                 <QrCode className="h-2.5 w-2.5 text-primary" />
                 <span>Bio QR</span>
               </button>
-              <a
-                href={`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/admin`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors"
-              >
-                <span>Analytics</span>
-                <ExternalLink className="h-2.5 w-2.5" />
-              </a>
+              {appId && (
+                <Link
+                  to={`/analytics/${encodeURIComponent(appId)}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors"
+                >
+                  <span>Analytics</span>
+                </Link>
+              )}
             </>
           )}
           <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">

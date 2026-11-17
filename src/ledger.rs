@@ -9,13 +9,12 @@ use uuid::Uuid;
 
 use crate::domain::types::{
     AccountTierQuota, AttributionRecord, Capability, ExecutionRun, FabricError,
-    OutboxDispatchEntry, ProviderKind, RunStatus, Shard, ShardQuotaState, WorkloadPool,
+    OutboxDispatchEntry, PlatformAccountRecord, PlatformApiTokenRecord, PlatformAuditRecord,
+    PlatformTenantRecord, ProviderKind, RunStatus, Shard, ShardAvailability, ShardQuotaState,
+    WorkloadPool,
 };
 use crate::infrastructure::{wal_entry_to_d1_sql, CloudflareD1Client};
-use crate::plumbing::{
-    crypto::{constant_time_eq, sha256_hex},
-    sync::SharedState,
-};
+use crate::plumbing::{crypto::sha256_hex, sync::SharedState};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct LedgerState {
@@ -39,6 +38,18 @@ pub(crate) struct LedgerState {
         with = "crate::infrastructure::ledger_snapshot::tuple_key_map"
     )]
     pub(crate) shard_quotas: HashMap<(String, String), ShardQuotaState>,
+    #[serde(default)]
+    pub(crate) platform_accounts: HashMap<String, PlatformAccountRecord>,
+    #[serde(default)]
+    pub(crate) platform_tenants: HashMap<String, PlatformTenantRecord>,
+    #[serde(default)]
+    pub(crate) platform_api_tokens: HashMap<String, PlatformApiTokenRecord>,
+    #[serde(default)]
+    pub(crate) platform_audit_log: Vec<PlatformAuditRecord>,
+    #[serde(skip)]
+    pub(crate) auth_login_failures: HashMap<String, (u32, Option<DateTime<Utc>>)>,
+    #[serde(skip)]
+    pub(crate) inflight_quota_runs: HashMap<(String, String), std::collections::HashSet<String>>,
     #[serde(skip)]
     pub(crate) last_applied_seq: u64,
     #[serde(skip)]
@@ -66,6 +77,10 @@ pub(crate) struct PersistedLedgerSnapshot<'a> {
     pub(crate) tenant_daily_usage: &'a HashMap<(String, String), (u64, u64)>,
     #[serde(with = "crate::infrastructure::ledger_snapshot::tuple_key_map")]
     pub(crate) shard_quotas: &'a HashMap<(String, String), ShardQuotaState>,
+    pub(crate) platform_accounts: &'a HashMap<String, PlatformAccountRecord>,
+    pub(crate) platform_tenants: &'a HashMap<String, PlatformTenantRecord>,
+    pub(crate) platform_api_tokens: &'a HashMap<String, PlatformApiTokenRecord>,
+    pub(crate) platform_audit_log: &'a Vec<PlatformAuditRecord>,
     #[serde(default)]
     pub(crate) compacted_seq: u64,
 }
@@ -93,6 +108,14 @@ pub(crate) struct LoadedLedgerSnapshot {
         with = "crate::infrastructure::ledger_snapshot::tuple_key_map"
     )]
     pub(crate) shard_quotas: HashMap<(String, String), ShardQuotaState>,
+    #[serde(default)]
+    pub(crate) platform_accounts: HashMap<String, PlatformAccountRecord>,
+    #[serde(default)]
+    pub(crate) platform_tenants: HashMap<String, PlatformTenantRecord>,
+    #[serde(default)]
+    pub(crate) platform_api_tokens: HashMap<String, PlatformApiTokenRecord>,
+    #[serde(default)]
+    pub(crate) platform_audit_log: Vec<PlatformAuditRecord>,
     #[serde(default)]
     pub(crate) compacted_seq: u64,
 }
@@ -155,6 +178,22 @@ pub(crate) enum LedgerWalEntry {
     },
     InvalidateIdempotentRun {
         run_id: String,
+    },
+    UpsertPlatformSignup {
+        account: PlatformAccountRecord,
+        tenant: PlatformTenantRecord,
+        token: PlatformApiTokenRecord,
+        assignment: AccountTierQuota,
+    },
+    UpsertPlatformToken {
+        token: PlatformApiTokenRecord,
+    },
+    RevokePlatformToken {
+        token_hash: String,
+        revoked_at: String,
+    },
+    AppendPlatformAudit {
+        record: PlatformAuditRecord,
     },
 }
 
@@ -342,6 +381,12 @@ impl D1Ledger {
                     }
                 }
             }
+            other @ (LedgerWalEntry::UpsertPlatformSignup { .. }
+            | LedgerWalEntry::UpsertPlatformToken { .. }
+            | LedgerWalEntry::RevokePlatformToken { .. }
+            | LedgerWalEntry::AppendPlatformAudit { .. }) => {
+                crate::infrastructure::ledger_auth::apply_auth_wal_entry(state, other);
+            }
         }
     }
 
@@ -408,23 +453,10 @@ impl D1Ledger {
     }
 
     pub fn authenticate_token(&self, token: &str) -> Result<String, FabricError> {
-        let hashed = format!("sha256:{}", sha256_hex(token.as_bytes()));
-        let guard = self.state.read();
-        guard
-            .tenant_tokens
-            .iter()
-            .find(|(stored, _)| {
-                if stored.starts_with("sha256:") {
-                    constant_time_eq(stored.as_bytes(), hashed.as_bytes())
-                } else {
-                    constant_time_eq(stored.as_bytes(), token.as_bytes())
-                }
-            })
-            .map(|(_, tenant_id)| tenant_id.clone())
-            .ok_or(FabricError::Unauthorized)
+        self.authenticate_principal(token).map(|p| p.tenant_id)
     }
 
-    pub fn upsert_shard(&self, shard: Shard) -> Result<(), FabricError> {
+    pub fn upsert_shard(&self, mut shard: Shard) -> Result<(), FabricError> {
         let mut guard = self.state.write();
         if let Some(existing) = guard.shards.get(&shard.shard_id) {
             if existing.tenant_id != shard.tenant_id {
@@ -433,6 +465,16 @@ impl D1Ledger {
                     actual: shard.tenant_id,
                 });
             }
+            // Preserve live concurrency leases, active cooldowns, and recent failures atomically under lock.
+            shard.active_leases = existing.active_leases.clone();
+            let now = Utc::now();
+            shard.cooldown_until = existing.cooldown_until.filter(|until| *until > now);
+            shard.availability = if shard.cooldown_until.is_some() {
+                ShardAvailability::Cooldown
+            } else {
+                ShardAvailability::Eligible
+            };
+            shard.failure_history = existing.failure_history.clone();
         }
         let cred = PersistedCredential {
             revision: shard.credential.revision,
@@ -591,6 +633,36 @@ impl D1Ledger {
         )
     }
 
+    pub(crate) fn build_new_execution_run(
+        tenant_id: &str,
+        idempotency_key: Option<String>,
+        model: String,
+        provider: Option<ProviderKind>,
+        required_capabilities: Vec<Capability>,
+        requested_pool_id: Option<String>,
+    ) -> ExecutionRun {
+        ExecutionRun {
+            run_id: format!("run_{}", Uuid::new_v4().simple()),
+            tenant_id: tenant_id.to_string(),
+            idempotency_key,
+            pool_id: None,
+            requested_pool_id,
+            shard_id: None,
+            lease_id: None,
+            provider,
+            requested_provider: provider,
+            model,
+            required_capabilities,
+            status: RunStatus::Created,
+            attempt_id: None,
+            result_manifest_key: None,
+            usage: None,
+            error_message: None,
+            created_at: Utc::now(),
+            completed_at: None,
+        }
+    }
+
     pub fn create_or_get_idempotent_run_with_pool(
         &self,
         tenant_id: &str,
@@ -612,35 +684,20 @@ impl D1Ledger {
                 }
             }
         }
-
-        let run_id = format!("run_{}", Uuid::new_v4().simple());
-        let run = ExecutionRun {
-            run_id: run_id.clone(),
-            tenant_id: tenant_id.to_string(),
-            idempotency_key: idempotency_key.clone(),
-            pool_id: None,
-            requested_pool_id,
-            shard_id: None,
-            lease_id: None,
-            provider,
-            requested_provider: provider,
+        let run = Self::build_new_execution_run(
+            tenant_id,
+            idempotency_key.clone(),
             model,
+            provider,
             required_capabilities,
-            status: RunStatus::Created,
-            attempt_id: None,
-            result_manifest_key: None,
-            usage: None,
-            error_message: None,
-            created_at: Utc::now(),
-            completed_at: None,
-        };
-
+            requested_pool_id,
+        );
         if let Some(key) = idempotency_key {
             guard
                 .idempotency_index
-                .insert((tenant_id.to_string(), key), run_id.clone());
+                .insert((tenant_id.to_string(), key), run.run_id.clone());
         }
-        guard.runs.insert(run_id, run.clone());
+        guard.runs.insert(run.run_id.clone(), run.clone());
         self.append_wal_locked(&LedgerWalEntry::CreateRun { run: run.clone() }, &mut guard);
         (run, true)
     }
@@ -677,6 +734,13 @@ impl D1Ledger {
             run.completed_at = Some(Utc::now());
         }
         let updated = run.clone();
+        if target.is_terminal() {
+            for ((tid, _), set) in guard.inflight_quota_runs.iter_mut() {
+                if tid == tenant_id {
+                    set.remove(run_id);
+                }
+            }
+        }
         self.append_wal_locked(
             &LedgerWalEntry::TransitionRunStatus {
                 run_id: updated.run_id.clone(),
@@ -687,60 +751,5 @@ impl D1Ledger {
             &mut guard,
         );
         Ok(updated)
-    }
-
-    /// Transactional commit of reservation AND outbox dispatch intent so a reserved run
-    /// cannot disappear between DB write and queue publication.
-    pub fn commit_reservation_and_outbox(
-        &self,
-        tenant_id: &str,
-        run_id: &str,
-        pool_id: &str,
-        shard_id: &str,
-        lease_id: &str,
-        provider: ProviderKind,
-    ) -> Result<(ExecutionRun, OutboxDispatchEntry), FabricError> {
-        let mut guard = self.state.write();
-        let run = guard
-            .runs
-            .get_mut(run_id)
-            .ok_or_else(|| FabricError::RunNotFound(run_id.to_string()))?;
-        if run.tenant_id != tenant_id {
-            return Err(FabricError::CrossTenantAccess {
-                expected: tenant_id.to_string(),
-                actual: run.tenant_id.clone(),
-            });
-        }
-        if !run.status.can_transition_to(RunStatus::Reserved) {
-            return Err(FabricError::InvalidStateTransition {
-                from: run.status,
-                to: RunStatus::Reserved,
-            });
-        }
-
-        run.pool_id = Some(pool_id.to_string());
-        run.shard_id = Some(shard_id.to_string());
-        run.lease_id = Some(lease_id.to_string());
-        run.provider = Some(provider);
-        run.status = RunStatus::Reserved;
-
-        let updated_run = run.clone();
-        let outbox_entry = OutboxDispatchEntry {
-            entry_id: format!("outbox_{}", Uuid::new_v4().simple()),
-            run_id: run_id.to_string(),
-            tenant_id: tenant_id.to_string(),
-            created_at: Utc::now(),
-            dispatched: false,
-        };
-        guard.outbox.push(outbox_entry.clone());
-        self.append_wal_locked(
-            &LedgerWalEntry::CommitReservationAndOutbox {
-                run: updated_run.clone(),
-                outbox: outbox_entry.clone(),
-            },
-            &mut guard,
-        );
-
-        Ok((updated_run, outbox_entry))
     }
 }

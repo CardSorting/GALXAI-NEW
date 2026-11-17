@@ -15,3 +15,7 @@ mod part5;
 pub use part5::*;
 mod part6;
 pub use part6::*;
+mod part7;
+pub use part7::*;
+mod part8;
+pub use part8::*;

@@ -14,6 +14,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
+import { resolveBackendPath } from "@/lib/site-urls";
 import { useToast } from "@/components/ui/Toast";
 import { BuilderChatPane } from "@/components/workspace/BuilderChatPane";
 import {
@@ -35,6 +36,10 @@ import { WorkspaceDialogs } from "@/components/workspace/WorkspaceDialogs";
 import { WorkspaceEmptyView } from "@/components/workspace/WorkspaceEmptyView";
 import { WorkspaceHeader } from "@/components/workspace/WorkspaceHeader";
 import { buildPreviewHtml } from "@/lib/app-builder";
+import {
+  PREVIEW_IFRAME_SANDBOX,
+  validatePreviewBridgeMessage,
+} from "@/lib/preview-sandbox";
 import { ALL_CMS_LOCALE_CODES, normalizeCmsLocale } from "@/lib/cms-i18n";
 import { extractMicroThemeFromFiles } from "@/lib/micro-cms-sync";
 import { cn } from "@/lib/utils";
@@ -176,6 +181,7 @@ export function WorkspaceView({
   const [consoleOpen, setConsoleOpen] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   const isDraggingRef = useRef(false);
 
   const themeMeta = useMemo(
@@ -234,34 +240,27 @@ export function WorkspaceView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [visualEditMode]);
 
-  // Listen for iframe console/error bridge messages
+  // Listen for iframe console/error bridge messages (strictly bound to this iframe Window)
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
-      const data = ev.data;
-      if (
-        !data ||
-        typeof data !== "object" ||
-        data.source !== "galxai-preview" ||
-        !app ||
-        !data.previewId ||
-        data.previewId !== app.id
-      ) {
-        return;
-      }
-      if (data.type === "element-selected" && data.target) {
-        setSelectedTarget(data.target as SelectedElementTarget);
+      const msg = validatePreviewBridgeMessage(
+        ev,
+        iframeRef.current?.contentWindow ?? null,
+        app?.id ?? "",
+      );
+      if (!msg) return;
+      if (msg.kind === "element") {
+        setSelectedTarget(msg.target);
         setVisualEditMode(false);
         setMobilePane("chat");
         return;
       }
-      const level =
-        data.level === "error" || data.level === "warn" ? data.level : "log";
       setConsoleEntries((prev) => [
         ...prev.slice(-99),
         {
           id: `c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          level,
-          message: String(data.message ?? ""),
+          level: msg.level,
+          message: msg.message,
           timestamp: new Date().toLocaleTimeString([], {
             hour12: false,
             hour: "2-digit",
@@ -270,13 +269,13 @@ export function WorkspaceView({
           }),
         },
       ]);
-      if (level === "error") {
+      if (msg.level === "error") {
         setConsoleOpen(true);
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [app]);
+  }, [app?.id]);
 
   useEffect(() => {
     setConsoleEntries([]);
@@ -333,7 +332,7 @@ export function WorkspaceView({
       window.location.protocol.startsWith("http")
     ) {
       window.open(
-        `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`,
+        resolveBackendPath(`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`),
         "_blank",
         "noopener,noreferrer",
       );
@@ -528,10 +527,11 @@ export function WorkspaceView({
                 )}
               >
                 <iframe
+                  ref={iframeRef}
                   key={`${app.id}-${app.activeVersion}-${previewLocale}-${previewKey}`}
                   title={`${app.name} Live Preview`}
                   srcDoc={debouncedPreviewHtml}
-                  sandbox="allow-scripts allow-forms allow-modals"
+                  sandbox={PREVIEW_IFRAME_SANDBOX}
                   className="h-full w-full border-0"
                 />
               </div>

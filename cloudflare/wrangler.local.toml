@@ -10,6 +10,12 @@ compatibility_flags = ["nodejs_compat"]
 GALXAI_RUNTIME = "heav3ns-micro"
 CF_AI_GATEWAY_ID = "galxai-gateway-local"
 LOCAL_CONTAINER_URL = "http://127.0.0.1:8080"
+GALXAI_EMAIL_FROM = "orders@galxai.local"
+GALXAI_EMAIL_FROM_NAME = "GALXAI Local Storefront"
+
+# Bind Cloudflare Email Service (Beta): local wrangler dev simulates outbound sends
+[[send_email]]
+name = "EMAIL"
 
 [[d1_databases]]
 binding = "DB"

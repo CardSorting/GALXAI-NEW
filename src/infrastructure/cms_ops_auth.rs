@@ -166,7 +166,11 @@ impl CmsOpsStore {
             ));
         }
         let display_name = validate_display_name(&req.display_name)?;
-        if state.users.iter().any(|u| u.email == email) {
+        if state
+            .users
+            .iter()
+            .any(|u| !u.user_id.starts_with("usr_guest_") && u.email == email)
+        {
             return Err(FabricError::Conflict(format!(
                 "user with email '{email}' already exists on site '{slug}'"
             )));
@@ -223,35 +227,26 @@ impl CmsOpsStore {
         let user_id = format!("usr_{}", Uuid::new_v4().simple());
 
         let customer_id = if !desired_role.is_staff() {
-            let cid = if let Some(existing) = state
-                .customers
-                .iter_mut()
-                .find(|c| c.user_id.is_none() && c.email == email)
-            {
-                existing.user_id = Some(user_id.clone());
-                existing.updated_at = now;
-                existing.customer_id.clone()
-            } else {
-                let new_cid = format!("cust_{}", Uuid::new_v4().simple());
-                state.customers.push(CmsCustomer {
-                    customer_id: new_cid.clone(),
-                    user_id: Some(user_id.clone()),
-                    email: email.clone(),
-                    name: display_name.clone(),
-                    segment: if desired_role == CmsRole::CustomerVip {
-                        "VIP".to_string()
-                    } else {
-                        "Standard".to_string()
-                    },
-                    status: "active".to_string(),
-                    addresses: Vec::new(),
-                    internal_notes: Vec::new(),
-                    created_at: now,
-                    updated_at: now,
-                });
-                new_cid
-            };
-            Some(cid)
+            // Do not auto-link historic unverified guest customer records (`user_id.is_none()`)
+            // by email alone during self-registration; create a distinct customer profile.
+            let new_cid = format!("cust_{}", Uuid::new_v4().simple());
+            state.customers.push(CmsCustomer {
+                customer_id: new_cid.clone(),
+                user_id: Some(user_id.clone()),
+                email: email.clone(),
+                name: display_name.clone(),
+                segment: if desired_role == CmsRole::CustomerVip {
+                    "VIP".to_string()
+                } else {
+                    "Standard".to_string()
+                },
+                status: "active".to_string(),
+                addresses: Vec::new(),
+                internal_notes: Vec::new(),
+                created_at: now,
+                updated_at: now,
+            });
+            Some(new_cid)
         } else {
             None
         };
@@ -325,7 +320,11 @@ impl CmsOpsStore {
             }
         }
 
-        let Some(idx) = state.users.iter().position(|u| u.email == email) else {
+        let Some(idx) = state
+            .users
+            .iter()
+            .position(|u| !u.user_id.starts_with("usr_guest_") && u.email == email)
+        else {
             constant_time_dummy_verify(&req.password);
             // Unknown-email sprays do not consume tracked user lockout slots.
             Self::push_audit(

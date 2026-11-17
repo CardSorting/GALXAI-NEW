@@ -214,12 +214,35 @@ pub fn sanitize_rich_text_html(raw: &str) -> Result<String, FabricError> {
         "<source",
         "<button",
         "<input",
+        "<textarea",
+        "<select",
+        "<template",
+        "<slot",
+        "<noscript",
+        "<title",
+        "<xmp",
+        "<plaintext",
+        "<portal",
+        "<frame",
+        "<frameset",
+        "<applet",
+        "<body",
+        "<html",
+        "<head",
+        "<dialog",
         "<marquee",
         "javascript:",
         "vbscript:",
         "data:text/html",
+        "data:text/javascript",
+        "data:application/javascript",
+        "data:text/xml",
+        "data:application/xml",
         "data:image/svg",
         "data:application/xhtml",
+        "formaction=",
+        "xlink:href",
+        "xmlns=",
         "srcdoc=",
         "style=",
     ] {
@@ -229,30 +252,33 @@ pub fn sanitize_rich_text_html(raw: &str) -> Result<String, FabricError> {
             )));
         }
     }
-    // Reject any inline HTML event handler attributes (on<name>=...) regardless of tag or whitespace.
-    let bytes = lower.as_bytes();
-    for idx in 0..bytes.len() {
-        if idx + 4 <= bytes.len()
-            && bytes[idx] == b'o'
-            && bytes[idx + 1] == b'n'
-            && bytes[idx + 2].is_ascii_alphabetic()
-        {
-            let prev_ok = idx == 0
-                || !bytes[idx - 1].is_ascii_alphanumeric()
-                    && bytes[idx - 1] != b'-'
-                    && bytes[idx - 1] != b'_';
-            if prev_ok {
-                let mut j = idx + 2;
-                while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
-                    j += 1;
-                }
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j] == b'=' {
-                    return Err(FabricError::BadRequest(
-                        "unsafe inline event handler rejected in product content".to_string(),
-                    ));
+    // Strip control chars (e.g. decoded &#9; tabs inside `oncl&#9;ick=`) while preserving word boundaries.
+    let lower_no_ctrl: String = lower.chars().filter(|c| !c.is_control()).collect();
+    for candidate in [lower.as_str(), lower_no_ctrl.as_str()] {
+        let bytes = candidate.as_bytes();
+        for idx in 0..bytes.len() {
+            if idx + 4 <= bytes.len()
+                && bytes[idx] == b'o'
+                && bytes[idx + 1] == b'n'
+                && bytes[idx + 2].is_ascii_alphabetic()
+            {
+                let prev_ok = idx == 0
+                    || (!bytes[idx - 1].is_ascii_alphanumeric()
+                        && bytes[idx - 1] != b'-'
+                        && bytes[idx - 1] != b'_');
+                if prev_ok {
+                    let mut j = idx + 2;
+                    while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                        j += 1;
+                    }
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b'=' {
+                        return Err(FabricError::BadRequest(
+                            "unsafe inline event handler rejected in product content".to_string(),
+                        ));
+                    }
                 }
             }
         }

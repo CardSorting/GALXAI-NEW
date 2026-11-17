@@ -178,6 +178,80 @@ function startLocalOpenAiSseServer() {
   });
 }
 
+async function runPlatformAuthSuite(baseUrl, { label = "default" } = {}) {
+  const email = `e2e.${Date.now()}.${Math.floor(Math.random() * 10000)}@galx.local`;
+  const password = "LocalE2ePassword!99";
+
+  const signupRes = await fetch(`${baseUrl}/v1/auth/signup`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      email,
+      display_name: "Local E2E Owner",
+      password,
+      workspace_name: `Local Lab ${label}`,
+      plan_tier: "pro",
+    }),
+  });
+  assert.equal(signupRes.status, 201, `[${label}] /v1/auth/signup should return 201`);
+  const signupJson = await signupRes.json();
+  assert.ok(signupJson.bearer_token, "signup must return bearer_token");
+  assert.equal(signupJson.role_id, "tenant_owner");
+
+  const loginRes = await fetch(`${baseUrl}/v1/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  assert.equal(loginRes.status, 200, `[${label}] /v1/auth/login should return 200`);
+  const loginJson = await loginRes.json();
+  assert.equal(loginJson.tenant_id, signupJson.tenant_id);
+
+  const meRes = await fetch(`${baseUrl}/v1/auth/me`, {
+    headers: { authorization: `Bearer ${loginJson.bearer_token}` },
+  });
+  assert.equal(meRes.status, 200, `[${label}] /v1/auth/me should return 200`);
+
+  const mintRes = await fetch(`${baseUrl}/v1/auth/tokens`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${signupJson.bearer_token}`,
+    },
+    body: JSON.stringify({ label: "local-auditor", role_id: "auditor_readonly" }),
+  });
+  assert.equal(mintRes.status, 201, `[${label}] /v1/auth/tokens should return 201`);
+  const mintJson = await mintRes.json();
+
+  const audRead = await fetch(`${baseUrl}/v1/shards`, {
+    headers: { authorization: `Bearer ${mintJson.bearer_token}` },
+  });
+  assert.equal(audRead.status, 200, `[${label}] auditor_readonly GET /v1/shards should return 200`);
+
+  const audWrite = await fetch(`${baseUrl}/v1/shards`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${mintJson.bearer_token}`,
+    },
+    body: JSON.stringify({ shard_id: "denied-aud", provider: "openai", api_key: "sk-denied" }),
+  });
+  assert.equal(audWrite.status, 403, `[${label}] auditor_readonly POST /v1/shards must return 403`);
+
+  const logoutRes = await fetch(`${baseUrl}/v1/auth/logout`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${loginJson.bearer_token}` },
+  });
+  assert.equal(logoutRes.status, 204, `[${label}] /v1/auth/logout should return 204`);
+
+  const afterLogout = await fetch(`${baseUrl}/v1/auth/me`, {
+    headers: { authorization: `Bearer ${loginJson.bearer_token}` },
+  });
+  assert.equal(afterLogout.status, 401, `[${label}] logged-out token must return 401`);
+
+  return { email, password, tenantId: signupJson.tenant_id };
+}
+
 async function runCoreApiSuite(baseUrl, { endpointUrl = null, label = "default" } = {}) {
   console.log(`[local-test:${label}] Running E2E suite against ${baseUrl}`);
 
@@ -201,6 +275,8 @@ async function runCoreApiSuite(baseUrl, { endpointUrl = null, label = "default" 
 
   const unauth = await fetch(`${baseUrl}/v1/shards`);
   assert.equal(unauth.status, 401, "/v1/shards without token should return 401");
+
+  const platformAuth = await runPlatformAuthSuite(baseUrl, { label });
 
   const shardId = `shard_local_${Date.now()}`;
   const shardRes = await api(baseUrl, "/v1/shards", {
@@ -390,7 +466,7 @@ async function runCoreApiSuite(baseUrl, { endpointUrl = null, label = "default" 
   }
 
   console.log(`[local-test:${label}] PASS`);
-  return { shardId, runId, appId, cmsSlug };
+  return { shardId, runId, appId, cmsSlug, platformAuth };
 }
 
 async function main() {
@@ -586,7 +662,18 @@ async function main() {
     assert.equal(cmsAfter.status, 200, "Persisted CMS app must survive server restart");
     const siteAfter = await api(baseUrl2, `/v1/cms/sites/${persisted.cmsSlug}`);
     assert.equal(siteAfter.status, 200, "Published CMS site must survive server restart");
-    console.log("[local-test:restart-recovery] PASS: shards, run results, and published CMS app survived cold restart.");
+    const relogin = await fetch(`${baseUrl2}/v1/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: persisted.platformAuth.email,
+        password: persisted.platformAuth.password,
+      }),
+    });
+    assert.equal(relogin.status, 200, "Persisted platform account must login after cold restart");
+    const reloginJson = await relogin.json();
+    assert.equal(reloginJson.tenant_id, persisted.platformAuth.tenantId);
+    console.log("[local-test:restart-recovery] PASS: shards, run results, CMS app, and platform auth survived cold restart.");
   } finally {
     await stopProc(proc2);
     fs.rmSync(dataDir, { recursive: true, force: true });

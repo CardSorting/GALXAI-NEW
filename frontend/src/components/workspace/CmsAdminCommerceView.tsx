@@ -1,9 +1,10 @@
 // [LAYER: UI]
 import { useState } from "react";
-import { ShoppingBag, Truck, UserCheck } from "lucide-react";
+import { Eye, ShoppingBag, Truck, UserCheck } from "lucide-react";
 import { ConfirmButton, Input, Select } from "@/components/ui/FormControls";
 import { useToast } from "@/components/ui/Toast";
 import { CmsAdminCatalogSection } from "@/components/workspace/CmsAdminCatalogSection";
+import { OrderLifecycleDrawer } from "@/components/workspace/OrderLifecycleDrawer";
 import {
   formatCents,
   type CatalogQualityReportRecord,
@@ -66,6 +67,13 @@ interface CmsAdminCommerceViewProps {
   onFulfillOrder: (orderId: string, carrier: string, tracking: string) => Promise<void>;
   onCancelOrder: (orderId: string) => Promise<void>;
   onRefundOrder: (orderId: string, amountCents: number, reason: string) => Promise<void>;
+  baseUrl?: string;
+  siteRef?: string;
+  token?: string;
+  tenantBearer?: string;
+  selectedOrderId?: string | null;
+  onSelectOrderId?: (orderId: string | null) => void;
+  onMutated?: () => Promise<void>;
 }
 
 export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
@@ -84,6 +92,13 @@ export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
     onFulfillOrder,
     onCancelOrder,
     onRefundOrder,
+    baseUrl = "",
+    siteRef = "",
+    token = "",
+    tenantBearer,
+    selectedOrderId: controlledOrderId,
+    onSelectOrderId,
+    onMutated,
   } = props;
 
   const { toast } = useToast();
@@ -99,7 +114,11 @@ export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
   const [carrier, setCarrier] = useState("FedEx Priority");
   const [orderQuery, setOrderQuery] = useState("");
   const [orderStatusFilter, setOrderStatusFilter] = useState("all");
+  const [localOrderId, setLocalOrderId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  const activeOrderId = controlledOrderId !== undefined ? controlledOrderId : localOrderId;
+  const setActiveOrderId = onSelectOrderId ?? setLocalOrderId;
 
   const run = async (fn: () => Promise<void>, successTitle?: string) => {
     setErr(null);
@@ -243,7 +262,16 @@ export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
 
   const oq = orderQuery.trim().toLowerCase();
   const filteredOrders = orders.filter((o) => {
-    if (orderStatusFilter !== "all" && o.status !== orderStatusFilter) return false;
+    if (orderStatusFilter === "needs_action") {
+      const needsShip =
+        o.status !== "fulfilled" &&
+        o.status !== "completed" &&
+        o.status !== "cancelled" &&
+        o.status !== "refunded";
+      if (!needsShip) return false;
+    } else if (orderStatusFilter !== "all" && o.status !== orderStatusFilter) {
+      return false;
+    }
     if (!oq) return true;
     return (
       o.order_id.toLowerCase().includes(oq) ||
@@ -251,9 +279,48 @@ export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
     );
   });
 
+  const inspectedOrder = activeOrderId
+    ? orders.find((o) => o.order_id === activeOrderId) ?? null
+    : null;
+  const inspectedOrderShipments = inspectedOrder
+    ? shipments.filter((s) => s.order_id === inspectedOrder.order_id)
+    : [];
+  const pendingCaptureCount = orders.filter(
+    (o) => o.payment_status === "authorized" || o.payment_status === "pending",
+  ).length;
+  const readyToFulfillCount = orders.filter(
+    (o) =>
+      o.status !== "fulfilled" &&
+      o.status !== "completed" &&
+      o.status !== "cancelled" &&
+      o.status !== "refunded" &&
+      (o.payment_status === "captured" || o.payment_status === "partially_refunded"),
+  ).length;
+  const deliveredShipmentsCount = shipments.filter(
+    (s) => s.shipment_status === "delivered" || s.status === "delivered",
+  ).length;
+
   return (
     <div className="space-y-4">
       {err && <div role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">{err}</div>}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border border-border bg-card p-3">
+          <div className="text-[11px] text-muted-foreground">Total Orders</div>
+          <div className="text-lg font-bold">{orders.length}</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-3">
+          <div className="text-[11px] text-muted-foreground">Awaiting Capture</div>
+          <div className="text-lg font-bold">{pendingCaptureCount}</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-3">
+          <div className="text-[11px] text-muted-foreground">Ready to Fulfill</div>
+          <div className="text-lg font-bold">{readyToFulfillCount}</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-3">
+          <div className="text-[11px] text-muted-foreground">Delivered Shipments</div>
+          <div className="text-lg font-bold">{deliveredShipmentsCount}</div>
+        </div>
+      </div>
       <div className="rounded-xl border border-border bg-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -272,9 +339,10 @@ export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
               aria-label="Filter by order status"
               value={orderStatusFilter}
               onChange={(e) => setOrderStatusFilter(e.target.value)}
-              className="w-32 h-7"
+              className="w-36 h-7"
             >
               <option value="all">All statuses</option>
+              <option value="needs_action">Needs Action</option>
               <option value="pending">Pending</option>
               <option value="confirmed">Confirmed</option>
               <option value="processing">Processing</option>
@@ -315,9 +383,15 @@ export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
               ) : (
                 filteredOrders.map((o) => {
                   const shp = shipments.find((s) => s.order_id === o.order_id);
+                  const scanCount = shp?.events?.length ?? 0;
                   return (
                     <tr key={o.order_id} className="border-b border-border/60">
-                      <td className="py-2 font-mono text-[11px]">{o.order_id.slice(0, 14)}</td>
+                      <td className="py-2 font-mono text-[11px]">
+                        <div>{o.order_id.slice(0, 14)}</div>
+                        <div className="text-[10px] text-muted-foreground">
+                          {new Date(o.created_at).toLocaleDateString()}
+                        </div>
+                      </td>
                       <td className="py-2">
                         <div>{o.items.map((i) => `${i.quantity}x ${i.title}`).join(", ")}</div>
                         <div className="font-semibold">{formatCents(o.total_cents)}</div>
@@ -333,6 +407,8 @@ export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                             <Truck className="h-3 w-3" />
                             {shp.carrier}: {shp.tracking_number}
+                            {shp.shipment_status ? ` (${shp.shipment_status.replace(/_/g, " ")})` : ""}
+                            {scanCount > 0 ? ` · ${scanCount} scan${scanCount === 1 ? "" : "s"}` : ""}
                           </span>
                         ) : (
                           has("fulfillment:ship") &&
@@ -352,6 +428,14 @@ export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
                             </button>
                           )
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveOrderId(o.order_id)}
+                          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] hover:bg-muted cursor-pointer"
+                        >
+                          <Eye className="h-3 w-3" />
+                          Inspect &amp; Track
+                        </button>
                         {has("payments:refund") && o.payment_status !== "refunded" && (
                           <ConfirmButton
                             label="Full Refund"
@@ -378,6 +462,22 @@ export function CmsAdminCommerceView(props: CmsAdminCommerceViewProps) {
           </table>
         </div>
       </div>
+      <OrderLifecycleDrawer
+        open={Boolean(inspectedOrder)}
+        onClose={() => setActiveOrderId(null)}
+        baseUrl={baseUrl}
+        siteRef={siteRef}
+        token={token}
+        tenantBearer={tenantBearer}
+        order={inspectedOrder}
+        shipments={inspectedOrderShipments}
+        permissions={permissions}
+        isCustomer={isCustomer}
+        onFulfillOrder={onFulfillOrder}
+        onCancelOrder={onCancelOrder}
+        onRefundOrder={onRefundOrder}
+        onMutated={onMutated ?? (async () => {})}
+      />
     </div>
   );
 }

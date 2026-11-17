@@ -28,9 +28,16 @@ impl CloudflareAiGateway {
         })?;
         let acct = account_id.trim();
         let gw = gateway_id.split('/').next().unwrap_or("").trim();
-        if acct.is_empty() || gw.is_empty() {
+        let valid_seg = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                && !s.contains("..")
+        };
+        if !valid_seg(acct) || !valid_seg(gw) {
             return Err(FabricError::BadRequest(format!(
-                "Invalid Cloudflare AI Gateway '{raw}': empty account_id or gateway_id"
+                "Invalid Cloudflare AI Gateway '{raw}': invalid account_id or gateway_id"
             )));
         }
         Ok(Self {

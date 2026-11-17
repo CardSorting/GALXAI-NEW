@@ -657,4 +657,37 @@ impl CmsChatStore {
         self.persist_threads(slug, &threads)?;
         Ok(updated)
     }
+
+    pub(crate) fn delete_site(&self, app_id: &str, slug: &str) {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let threads = self.load_threads(slug);
+        self.threads_cache.write().remove(slug);
+        self.messages_cache
+            .write()
+            .retain(|k, _| !k.starts_with(&format!("{slug}:")));
+        self.presence.write().remove(app_id);
+        let _ = self.r2.delete_bytes(&Self::threads_r2_key(slug));
+        let _ = self.r2.delete_bytes(&Self::presence_r2_key(app_id));
+        let mut keys = vec![
+            format!("galxai:cms_chat:threads:{slug}"),
+            format!("galxai:cms_chat:presence:{app_id}"),
+        ];
+        for t in &threads {
+            let _ = self
+                .r2
+                .delete_bytes(&Self::messages_r2_key(slug, &t.thread_id));
+            keys.push(format!("galxai:cms_chat:msgs:{slug}:{}", t.thread_id));
+        }
+        if let Some(ref coord) = self.coordinator {
+            let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let _ = coord.del_and_publish_sync(
+                &key_refs,
+                "galxai:cms_chat:invalidate",
+                slug.as_bytes(),
+            );
+        }
+    }
 }

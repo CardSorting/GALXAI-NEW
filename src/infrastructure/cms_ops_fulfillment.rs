@@ -271,7 +271,10 @@ impl CmsOpsStore {
             AuditOutcome::Allowed,
             None,
         );
+        let aid = state.app_id.clone();
         self.save_state(slug, state)?;
+        drop((_dist, _guard));
+        self.after_order_mutation_hooks(slug, &aid, order_id, Some("shipment_dispatched"), "");
         Ok(shipment)
     }
 
@@ -376,19 +379,19 @@ impl CmsOpsStore {
             ord.fulfillment_status,
             FulfillmentStatus::PartiallyFulfilled | FulfillmentStatus::Fulfilled
         );
-        let item_qtys: Vec<(String, i64)> = if !return_items.is_empty() {
+        let item_qtys: Vec<(String, Option<String>, i64)> = if !return_items.is_empty() {
             return_items
                 .iter()
-                .map(|ri| (ri.product_id.clone(), ri.quantity))
+                .map(|ri| (ri.product_id.clone(), ri.variant_id.clone(), ri.quantity))
                 .collect()
         } else {
             ord.items
                 .iter()
-                .map(|li| (li.product_id.clone(), li.quantity))
+                .map(|li| (li.product_id.clone(), li.variant_id.clone(), li.quantity))
                 .collect()
         };
         let has_shipments = state.shipments.iter().any(|s| s.order_id == order_id);
-        for (pid, qty) in item_qtys {
+        for (pid, vid, qty) in item_qtys {
             let mut unshipped_released = 0i64;
             let mut to_rel = qty;
             for res in &mut state.reservations {
@@ -413,45 +416,81 @@ impl CmsOpsStore {
                     }
                 }
             }
-            let shipped_for_pid: i64 = if has_shipments {
+            let shipped_for_item: i64 = if has_shipments {
                 state
                     .shipments
                     .iter()
                     .filter(|s| s.order_id == order_id)
                     .flat_map(|s| &s.shipped_items)
-                    .filter(|li| li.product_id == pid)
+                    .filter(|li| {
+                        li.product_id == pid
+                            && vid
+                                .as_deref()
+                                .is_none_or(|v| li.variant_id.as_deref() == Some(v))
+                    })
                     .map(|li| li.quantity)
                     .sum()
             } else if was_fulfilled {
                 ord.items
                     .iter()
-                    .filter(|li| li.product_id == pid)
+                    .filter(|li| {
+                        li.product_id == pid
+                            && vid
+                                .as_deref()
+                                .is_none_or(|v| li.variant_id.as_deref() == Some(v))
+                    })
                     .map(|li| li.quantity)
                     .sum()
             } else {
                 0
             };
-            let prior_physically_returned: i64 = state
-                .movements
-                .iter()
-                .filter(|m| {
-                    m.product_id == pid
-                        && m.reference_id.as_deref() != Some(return_id)
-                        && matches!(
-                            m.kind,
-                            MovementKind::ReturnRestock
-                                | MovementKind::ReturnWriteOff
-                                | MovementKind::ReturnQuarantine
-                        )
-                        && state.returns.iter().any(|r| {
-                            r.order_id == order_id
-                                && r.return_id.as_str() == m.reference_id.as_deref().unwrap_or("")
-                                && r.status != crate::domain::types::ReturnStatus::Rejected
-                        })
-                })
-                .map(|m| m.delta)
-                .sum();
-            let net_shipped = shipped_for_pid.saturating_sub(prior_physically_returned);
+            let prior_physically_returned: i64 = if vid.is_some() {
+                state
+                    .returns
+                    .iter()
+                    .filter(|r| {
+                        r.order_id == order_id
+                            && r.return_id != return_id
+                            && r.status != crate::domain::types::ReturnStatus::Rejected
+                            && state.movements.iter().any(|m| {
+                                m.product_id == pid
+                                    && m.reference_id.as_deref() == Some(r.return_id.as_str())
+                                    && matches!(
+                                        m.kind,
+                                        MovementKind::ReturnRestock
+                                            | MovementKind::ReturnWriteOff
+                                            | MovementKind::ReturnQuarantine
+                                    )
+                            })
+                    })
+                    .flat_map(|r| r.items.iter())
+                    .filter(|ri| ri.product_id == pid && ri.variant_id == vid)
+                    .map(|ri| ri.quantity)
+                    .sum()
+            } else {
+                state
+                    .movements
+                    .iter()
+                    .filter(|m| {
+                        m.product_id == pid
+                            && m.reference_id.as_deref() != Some(return_id)
+                            && matches!(
+                                m.kind,
+                                MovementKind::ReturnRestock
+                                    | MovementKind::ReturnWriteOff
+                                    | MovementKind::ReturnQuarantine
+                            )
+                            && state.returns.iter().any(|r| {
+                                r.order_id == order_id
+                                    && r.return_id.as_str()
+                                        == m.reference_id.as_deref().unwrap_or("")
+                                    && r.status != crate::domain::types::ReturnStatus::Rejected
+                            })
+                    })
+                    .map(|m| m.delta)
+                    .sum()
+            };
+            let net_shipped = shipped_for_item.saturating_sub(prior_physically_returned);
             let physically_returned = if was_fulfilled {
                 qty.saturating_sub(unshipped_released).min(net_shipped)
             } else {
@@ -551,7 +590,67 @@ impl CmsOpsStore {
             AuditOutcome::Allowed,
             None,
         );
+        let aid = state.app_id.clone();
         self.save_state(slug, state)?;
+        drop((_dist, _guard));
+        self.after_order_mutation_hooks(slug, &aid, order_id, None, "");
         Ok(refund)
+    }
+
+    pub(crate) fn release_order_promo(state: &mut OpsSiteState, order_idx: usize) {
+        if let Some(code) = state
+            .orders
+            .get_mut(order_idx)
+            .and_then(|o| o.promo_code.take())
+        {
+            if let Some(promo) = state
+                .promotions
+                .iter_mut()
+                .find(|p| p.code.eq_ignore_ascii_case(&code))
+            {
+                promo.used_count = promo.used_count.saturating_sub(1);
+            }
+        }
+    }
+
+    pub(crate) fn release_order_reservations(
+        state: &mut OpsSiteState,
+        order_id: &str,
+        actor_user_id: &str,
+        now: chrono::DateTime<Utc>,
+    ) {
+        let mut releases = Vec::new();
+        for res in &mut state.reservations {
+            if res.order_id == order_id && res.active {
+                res.active = false;
+                if let Some(lvl) = state
+                    .inventory
+                    .iter_mut()
+                    .find(|l| l.product_id == res.product_id && l.warehouse_id == res.warehouse_id)
+                {
+                    lvl.reserved = lvl.reserved.saturating_sub(res.quantity);
+                    lvl.updated_at = now;
+                }
+                releases.push((
+                    res.product_id.clone(),
+                    res.warehouse_id.clone(),
+                    res.quantity,
+                ));
+            }
+        }
+        for (prod_id, wh_id, qty) in releases {
+            Self::push_movement(
+                state,
+                &prod_id,
+                &wh_id,
+                MovementKind::Release,
+                qty,
+                Some(order_id.to_string()),
+                format!("Released reservation on {order_id}"),
+                actor_user_id,
+            );
+            Self::sync_search_projection_for_product(state, &prod_id);
+        }
+        Self::prune_closed_reservations(state);
     }
 }

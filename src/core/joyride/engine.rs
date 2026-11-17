@@ -160,9 +160,9 @@ impl JoyRideEngine {
             }
         };
 
-        // Tenant Boundary Check: verify owner matches requesting tenant
+        // Tenant Boundary Check: fail closed whenever entry owner does not match requesting tenant
         if let Some(tenant_id) = requesting_tenant {
-            if !entry.owner_task_id.is_empty() && entry.owner_task_id != tenant_id {
+            if tenant_id.is_empty() || entry.owner_task_id != tenant_id {
                 guard.cross_tenant_access_denied_count += 1;
                 guard.miss_count += 1;
                 return None;
@@ -721,9 +721,9 @@ impl JoyRideEngine {
             None => return crate::core::joyride::explain::missing_explain(key),
         };
 
-        // Tenant Boundary: if caller provided tenant, reject cross-tenant reconnaissance
+        // Tenant Boundary: fail closed against cross-tenant or unowned reconnaissance
         if let Some(req_tenant) = requesting_tenant {
-            if !entry.owner_task_id.is_empty() && entry.owner_task_id != req_tenant {
+            if req_tenant.is_empty() || entry.owner_task_id != req_tenant {
                 return crate::core::joyride::explain::missing_explain(key);
             }
         }

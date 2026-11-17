@@ -73,10 +73,14 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
   const tab: AdminTab = rawTab && ["overview", "customers", "catalog", "orders", "tickets", "returns", "tasks", "rbac", "audit"].includes(rawTab)
     ? rawTab
     : "overview";
+  const selectedOrderId = searchParams.get("order");
   const setTab = useCallback(
-    (next: AdminTab) => {
-      setSearchParams({ tab: next }, { replace: true });
-    },
+    (next: AdminTab) => setSearchParams({ tab: next }, { replace: true }),
+    [setSearchParams],
+  );
+  const selectOrder = useCallback(
+    (oid: string | null) =>
+      setSearchParams(oid ? { tab: "orders", order: oid } : { tab: "orders" }, { replace: true }),
     [setSearchParams],
   );
   const [inspectProductId, setInspectProductId] = useState<string | null>(null);
@@ -629,6 +633,13 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
                   });
                   await loadSnapshot(token);
                 }}
+                baseUrl={baseUrl}
+                siteRef={siteRef}
+                token={token}
+                tenantBearer={tenantBearer}
+                selectedOrderId={selectedOrderId}
+                onSelectOrderId={selectOrder}
+                onMutated={() => loadSnapshot(token)}
                 onCancelOrder={async (orderId) => {
                   await siteFetch(`/ops/orders/${orderId}/status`, {
                     method: "POST",
@@ -651,6 +662,7 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
             {(activeTab === "tickets" || activeTab === "returns" || activeTab === "tasks" || activeTab === "audit") && (
               <CmsAdminSupportView
                 mode={activeTab}
+                onOpenOrder={(oid) => selectOrder(oid)}
                 viewer={snapshot.viewer}
                 permissions={perms}
                 customers={snapshot.customers}

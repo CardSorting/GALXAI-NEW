@@ -5,33 +5,10 @@ import {
   type Env,
   recordAuthAudit,
 } from "./worker_auth";
-import { safeJsonParse } from "./shared";
+import { handleAuthedEdgeTokenRoutes } from "./worker_auth_routes";
+import { edgeErrorJson, safeJsonParse, tryParseJsonObject } from "./shared";
 
-export function edgeErrorJson(
-  status: number,
-  code: string,
-  message: string,
-  extra?: Record<string, unknown>
-): Response {
-  return Response.json(
-    {
-      error: { code, message },
-      ...(extra ?? {}),
-    },
-    { status }
-  );
-}
-
-export function tryParseJsonObject(raw: string): Record<string, unknown> | null {
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
+export { edgeErrorJson, tryParseJsonObject };
 
 export function safePathSegment(raw: string): string | null {
   try {
@@ -177,6 +154,9 @@ export async function handleEdgeAuthAndControlRoutes(
     );
     return Response.json({ status: "revoked", token_id: body.token_id });
   }
+
+  const tokenRouteResp = await handleAuthedEdgeTokenRoutes(request, url, env, principal);
+  if (tokenRouteResp) return tokenRouteResp;
 
   if (!useEdgeControlPlane) {
     return null;
@@ -356,6 +336,26 @@ export async function handleEdgeAuthAndControlRoutes(
     if (!["free", "standard", "pro", "enterprise"].includes(tierId)) {
       return edgeErrorJson(400, "bad_request", "Unsupported inference tier");
     }
+    const parsePositiveOptInt = (v: unknown, field: string): number | null | Response => {
+      if (v === undefined || v === null) return null;
+      if (typeof v !== "number" || !Number.isInteger(v) || v <= 0) {
+        return edgeErrorJson(400, "bad_request", `${field} must be a positive integer`);
+      }
+      return v;
+    };
+    const maxShardsOv = parsePositiveOptInt(parsed.max_shards_override, "max_shards_override");
+    if (maxShardsOv instanceof Response) return maxShardsOv;
+    const dailyRunOv = parsePositiveOptInt(
+      parsed.daily_run_limit_override,
+      "daily_run_limit_override"
+    );
+    if (dailyRunOv instanceof Response) return dailyRunOv;
+    const dailyTokenOv = parsePositiveOptInt(
+      parsed.daily_token_limit_override,
+      "daily_token_limit_override"
+    );
+    if (dailyTokenOv instanceof Response) return dailyTokenOv;
+
     await env.DB.prepare(
       `INSERT INTO account_tier_assignments
        (tenant_id, account_id, tier_id, custom_max_shards, custom_daily_run_limit, custom_daily_token_limit)
@@ -372,16 +372,16 @@ export async function handleEdgeAuthAndControlRoutes(
         tenantId,
         principal.accountId ?? null,
         tierId,
-        parsed.max_shards_override ?? null,
-        parsed.daily_run_limit_override ?? null,
-        parsed.daily_token_limit_override ?? null
+        maxShardsOv,
+        dailyRunOv,
+        dailyTokenOv
       )
       .run();
     await env.DB.prepare(`UPDATE tenants SET plan_tier = ?1 WHERE tenant_id = ?2`)
       .bind(tierId, tenantId)
       .run();
     try {
-      const containerId = env.GALXAI_CONTAINER.idFromName(tenantId);
+      const containerId = env.GALXAI_CONTAINER.idFromName("galxai-primary");
       const syncResp = await env.GALXAI_CONTAINER.get(containerId).fetch(
         new Request(url.toString(), { method: "PUT", headers: fwdHeaders, body: bodyText })
       );
@@ -392,9 +392,9 @@ export async function handleEdgeAuthAndControlRoutes(
     return Response.json({
       tenant_id: tenantId,
       tier: tierId,
-      max_shards_override: parsed.max_shards_override ?? null,
-      daily_run_limit_override: parsed.daily_run_limit_override ?? null,
-      daily_token_limit_override: parsed.daily_token_limit_override ?? null,
+      max_shards_override: maxShardsOv,
+      daily_run_limit_override: dailyRunOv,
+      daily_token_limit_override: dailyTokenOv,
     });
   }
 
@@ -420,6 +420,14 @@ export async function handleEdgeAuthAndControlRoutes(
     if (!parsed) {
       return edgeErrorJson(400, "bad_request", "invalid JSON body");
     }
+    for (const [k, v] of [
+      ["daily_run_limit", parsed.daily_run_limit],
+      ["daily_token_limit", parsed.daily_token_limit],
+    ] as const) {
+      if (v !== undefined && v !== null && (typeof v !== "number" || !Number.isInteger(v) || v <= 0)) {
+        return edgeErrorJson(400, "bad_request", `${k} must be a positive integer`);
+      }
+    }
     const windowDate = new Date().toISOString().slice(0, 10);
     await env.DB.prepare(
       `INSERT INTO shard_quotas (tenant_id, shard_id, window_date, daily_run_limit, daily_token_limit)
@@ -441,7 +449,7 @@ export async function handleEdgeAuthAndControlRoutes(
       )
       .run();
     try {
-      const containerId = env.GALXAI_CONTAINER.idFromName(tenantId);
+      const containerId = env.GALXAI_CONTAINER.idFromName("galxai-primary");
       const syncResp = await env.GALXAI_CONTAINER.get(containerId).fetch(
         new Request(url.toString(), { method: "PUT", headers: fwdHeaders, body: bodyText })
       );

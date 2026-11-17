@@ -402,6 +402,16 @@ impl R2ObjectStore {
                 }
             }
         }
+        if let Some(ref cf) = self.cf_r2 {
+            if let Some((etag, Some(bytes))) =
+                cf_head_and_fetch_if_stale(cf, key.to_string(), None)?
+            {
+                self.cf_etags.write().insert(key.to_string(), etag);
+                self.persist_local_object(key, &bytes);
+                self.insert_cached_object(key.to_string(), bytes.clone());
+                return Ok(bytes);
+            }
+        }
         Err(FabricError::ArtifactNotFound(key.to_string()))
     }
 
@@ -528,11 +538,20 @@ impl R2ObjectStore {
 
     /// Async read-through: checks memory, then local disk, then remote Cloudflare R2.
     pub async fn get_bytes_async(&self, key: &str) -> Result<Vec<u8>, FabricError> {
-        if let Ok(bytes) = self.get_bytes(key) {
+        if let Some(bytes) = self.objects.read().get(key).cloned() {
             return Ok(bytes);
+        }
+        if let Some(ref root) = self.root_dir {
+            if let Some(path) = Self::safe_object_path(root, key) {
+                if let Ok(bytes) = fs::read(&path) {
+                    self.insert_cached_object(key.to_string(), bytes.clone());
+                    return Ok(bytes);
+                }
+            }
         }
         if let Some(ref cf) = self.cf_r2 {
             if let Some(bytes) = cf.get_object(key).await? {
+                self.persist_local_object(key, &bytes);
                 self.insert_cached_object(key.to_string(), bytes.clone());
                 return Ok(bytes);
             }

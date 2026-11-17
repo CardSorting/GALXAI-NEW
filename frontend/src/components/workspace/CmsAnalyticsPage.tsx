@@ -1,11 +1,13 @@
 // [LAYER: UI]
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { BarChart3, ExternalLink, MousePointerClick, RefreshCw, Users } from "lucide-react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { WorkspaceSubHeader } from "@/components/workspace/WorkspaceSubHeader";
 import { GalxaiClient } from "@/lib/galxai-client";
 import { extractMicroPagesFromFiles } from "@/lib/micro-cms-sync";
+import { APP_ROUTES } from "@/lib/routes";
+import { resolveBackendPath } from "@/lib/site-urls";
 import type { AppSettings, BuilderApp, CmsSiteAnalytics } from "@/types/galxai";
 
 interface CmsAnalyticsPageProps {
@@ -79,7 +81,10 @@ export function CmsAnalyticsPage({ apps, settings }: CmsAnalyticsPageProps) {
             {slug && (
               <>
                 <a
-                  href={`/v1/cms/sites/${encodeURIComponent(slug)}/bio`}
+                  href={resolveBackendPath(
+                    `/v1/cms/sites/${encodeURIComponent(slug)}/bio`,
+                    settings.apiBaseUrl,
+                  )}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-primary px-2.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
@@ -87,15 +92,12 @@ export function CmsAnalyticsPage({ apps, settings }: CmsAnalyticsPageProps) {
                   <span>Link in Bio</span>
                   <ExternalLink className="h-3 w-3" />
                 </a>
-                <a
-                  href={`/v1/cms/sites/${encodeURIComponent(slug)}/admin`}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <Link
+                  to={`${APP_ROUTES.admin}/${encodeURIComponent(appId)}`}
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/60"
                 >
-                  <span>SSR Admin</span>
-                  <ExternalLink className="h-3 w-3" />
-                </a>
+                  <span>Admin Console</span>
+                </Link>
               </>
             )}
             <Button

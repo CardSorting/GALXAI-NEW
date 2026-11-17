@@ -241,6 +241,11 @@ impl D1Ledger {
             },
             &mut guard,
         );
+        for ((tid, _), set) in guard.inflight_quota_runs.iter_mut() {
+            if tid == tenant_id {
+                set.remove(run_id);
+            }
+        }
         drop(guard);
 
         self.record_inference_usage_quota(tenant_id, &quota_shard_id, total_tokens);
@@ -412,6 +417,10 @@ impl D1Ledger {
                 }
             }
         }
+
+        loaded_count += super::ledger_hydration::hydrate_platform_auth_from_d1(self, d1)
+            .await
+            .unwrap_or(0);
 
         Ok(loaded_count)
     }

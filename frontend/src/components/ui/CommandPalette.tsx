@@ -20,6 +20,7 @@ import {
   Sun,
 } from "lucide-react";
 import { APP_ROUTES } from "@/lib/routes";
+import { resolveBackendPath } from "@/lib/site-urls";
 import { cn } from "@/lib/utils";
 import type { BuilderApp, NavSection } from "@/types/galxai";
 
@@ -141,20 +142,56 @@ export function CommandPalette({
 
     const previewItems: CommandItem[] = apps
       .filter((app) => app.published?.isPublished && app.published.slug)
-      .map((app) => ({
-        id: `preview-${app.id}`,
-        group: "Actions",
-        label: `Open Live Preview: ${app.name}`,
-        hint: app.published?.domain ?? app.published?.slug,
-        icon: ExternalLink,
-        onSelect: () => {
-          window.open(
-            `/v1/cms/sites/${encodeURIComponent(app.published!.slug)}/preview`,
-            "_blank",
-            "noopener,noreferrer",
-          );
+      .flatMap((app) => [
+        {
+          id: `preview-${app.id}`,
+          group: "Actions" as const,
+          label: `Open Live Preview: ${app.name}`,
+          hint: app.published?.domain ?? app.published?.slug,
+          icon: ExternalLink,
+          onSelect: () => {
+            window.open(
+              resolveBackendPath(
+                `/v1/cms/sites/${encodeURIComponent(app.published!.slug)}/preview`,
+              ),
+              "_blank",
+              "noopener,noreferrer",
+            );
+          },
         },
-      }));
+        {
+          id: `shop-portal-${app.id}`,
+          group: "Actions" as const,
+          label: `Open Storefront Shop & Cart: ${app.name}`,
+          hint: "Catalog, Cart & Checkout",
+          icon: ExternalLink,
+          onSelect: () => {
+            window.open(
+              resolveBackendPath(
+                `/v1/cms/sites/${encodeURIComponent(app.published!.slug)}/portal?view=shop`,
+              ),
+              "_blank",
+              "noopener,noreferrer",
+            );
+          },
+        },
+        {
+          id: `track-orders-${app.id}`,
+          group: "Actions" as const,
+          label: `Track Customer Orders: ${app.name}`,
+          hint: "Public Order Status Lookup",
+          icon: ExternalLink,
+          onSelect: () => {
+            window.open(
+              resolveBackendPath(
+                `/v1/cms/sites/${encodeURIComponent(app.published!.slug)}/portal?view=track`,
+              ),
+              "_blank",
+              "noopener,noreferrer",
+            );
+          },
+        },
+      ]);
 
     const workspaceActions: CommandItem[] =
       activeAppId && onOpenWorkspaceAction

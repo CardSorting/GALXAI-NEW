@@ -92,18 +92,22 @@ impl CmsOpsStore {
         state: &mut crate::domain::types::OpsSiteState,
         product_id: &str,
     ) {
-        let total_avail: i64 = state
-            .inventory
-            .iter()
-            .filter(|l| l.product_id == product_id)
-            .map(InventoryLevel::available)
-            .sum();
         if let Some(prod) = state
             .products
             .iter()
             .find(|p| p.product_id == product_id)
             .cloned()
         {
+            let total_avail: i64 = if !prod.active || prod.publish_state == PublishState::Retired {
+                0
+            } else {
+                state
+                    .inventory
+                    .iter()
+                    .filter(|l| l.product_id == product_id)
+                    .map(InventoryLevel::available)
+                    .sum()
+            };
             Self::sync_search_projection_doc(state, &prod, total_avail);
         }
     }
@@ -638,6 +642,13 @@ impl CmsOpsStore {
         else {
             return Err(FabricError::NotFound("product not found".to_string()));
         };
+        if state.products[idx].publish_state == PublishState::Retired
+            || state.products[idx].status == ProductLifecycleStatus::Archived
+        {
+            return Err(FabricError::Conflict(
+                "cannot rollback a retired or archived product".to_string(),
+            ));
+        }
         let Some(target_snap) = state.products[idx]
             .publication_history
             .iter()

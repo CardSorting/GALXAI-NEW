@@ -317,40 +317,63 @@ export class CmsClientOps {
   ): () => void {
     const controller = new AbortController();
     const url = this.transport.url(`/v1/cms/apps/${encodeURIComponent(appId)}/chat/events`);
+    const waitAbortable = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (controller.signal.aborted) return resolve();
+        const tid = setTimeout(() => {
+          controller.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(tid);
+          resolve();
+        };
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+      });
+
     void (async () => {
-      try {
-        const res = await fetch(url, {
-          headers: this.transport.headers(),
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) return;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split(/\n\n/);
-          buffer = frames.pop() ?? "";
-          for (const frame of frames) {
-            let evName = "message";
-            const dataLines: string[] = [];
-            for (const line of frame.split("\n")) {
-              if (line.startsWith("event:")) evName = line.slice(6).trim();
-              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-            }
-            if (dataLines.length > 0) {
-              try {
-                onEvent(evName, JSON.parse(dataLines.join("\n")));
-              } catch {
-                // ignore keepalive / non-JSON frame
+      let backoffMs = 1000;
+      while (!controller.signal.aborted) {
+        try {
+          const res = await fetch(url, {
+            headers: this.transport.headers(),
+            signal: controller.signal,
+          });
+          if (res.status === 401 || res.status === 403) break;
+          if (res.ok && res.body) {
+            backoffMs = 1000;
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            while (!controller.signal.aborted) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const frames = buffer.split(/\n\n/);
+              buffer = frames.pop() ?? "";
+              for (const frame of frames) {
+                let evName = "message";
+                const dataLines: string[] = [];
+                for (const line of frame.split("\n")) {
+                  if (line.startsWith("event:")) evName = line.slice(6).trim();
+                  else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+                }
+                if (dataLines.length > 0) {
+                  try {
+                    onEvent(evName, JSON.parse(dataLines.join("\n")));
+                  } catch {
+                    // ignore keepalive / non-JSON frame
+                  }
+                }
               }
             }
           }
+        } catch {
+          // Ignore abort / transient offline disconnect
         }
-      } catch {
-        // Ignore abort / offline disconnect
+        if (controller.signal.aborted) break;
+        await waitAbortable(backoffMs);
+        backoffMs = Math.min(backoffMs * 2, 15000);
       }
     })();
     return () => controller.abort();

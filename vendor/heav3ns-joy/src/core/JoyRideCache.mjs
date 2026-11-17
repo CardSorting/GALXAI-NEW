@@ -448,7 +448,9 @@ export class JoyRideCache {
    * @returns {boolean}
    */
   dispose(key) {
-    return this.#deleteEntry(key, "disposed");
+    const deletedL1 = this.#deleteEntry(key, "disposed");
+    const deletedL2 = this.l2Index.delete(key);
+    return deletedL1 || deletedL2;
   }
 
   /**
@@ -458,7 +460,7 @@ export class JoyRideCache {
    */
   invalidate(filter = {}) {
     let removed = 0;
-    for (const [key, entry] of [...this.entries.entries()]) {
+    const matchesFilter = (key, entry) => {
       const matchPrefix = filter.prefix && key.startsWith(filter.prefix);
       const matchKind = filter.kind && entry.kind === filter.kind;
       const matchTask = filter.taskId && entry.taskId === filter.taskId;
@@ -467,9 +469,17 @@ export class JoyRideCache {
         filter.filePath &&
         entry.relevantFileHashes &&
         Object.prototype.hasOwnProperty.call(entry.relevantFileHashes, filter.filePath);
-
-      if (matchPrefix || matchKind || matchTask || matchWorkspace || matchFile) {
+      return Boolean(matchPrefix || matchKind || matchTask || matchWorkspace || matchFile);
+    };
+    for (const [key, entry] of [...this.entries.entries()]) {
+      if (matchesFilter(key, entry)) {
         this.#deleteEntry(key, "invalidated");
+        removed += 1;
+      }
+    }
+    for (const [key, l2Meta] of [...this.l2Index.entries()]) {
+      if (matchesFilter(key, l2Meta)) {
+        this.l2Index.delete(key);
         removed += 1;
       }
     }

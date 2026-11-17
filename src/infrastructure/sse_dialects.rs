@@ -220,9 +220,24 @@ pub(crate) fn flush_sse_event(
         *event_name = None;
         return Ok(());
     }
-    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-        *event_name = None;
-        return Ok(());
+    let val = match serde_json::from_str::<Value>(trimmed) {
+        Ok(v) => v,
+        Err(_) => {
+            let is_err_ev = event_name.as_deref() == Some("error");
+            *event_name = None;
+            if is_err_ev {
+                return Err(FabricError::ProviderError {
+                    provider,
+                    message: format!(
+                        "SSE stream error: {}",
+                        sanitize_provider_error_text(api_key, trimmed)
+                    ),
+                    rate_limited: trimmed.contains("429"),
+                    timeout: false,
+                });
+            }
+            return Ok(());
+        }
     };
 
     let is_error_event = event_name.as_deref() == Some("error")

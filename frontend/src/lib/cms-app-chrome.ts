@@ -2,6 +2,39 @@
 //! Reusable JSX chrome fragments (mobile nav drawer, filterable page explorer, and multi-column footer)
 //! embedded into generated CMS React SPAs to keep `cms-app-source.ts` small and modular.
 
+export function buildCmsCommerceHeaderControls(): string {
+  return `
+            <button
+              type="button"
+              onClick={() => navigateTo("shop", true)}
+              className={activeSlug === "shop" ? "cms-search-desktop accent-btn px-2.5 py-1 text-xs font-semibold whitespace-nowrap" : "cms-search-desktop cms-surface border px-2.5 py-1 text-xs font-medium whitespace-nowrap"}
+            >
+              Shop
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo("track", true)}
+              className={activeSlug === "track" || activeSlug === "orders" || activeSlug.startsWith("orders/") ? "cms-search-desktop accent-btn px-2.5 py-1 text-xs font-semibold whitespace-nowrap" : "cms-search-desktop cms-surface border px-2.5 py-1 text-xs font-medium whitespace-nowrap"}
+            >
+              Track
+            </button>
+            <button
+              type="button"
+              aria-label="Open shopping cart"
+              onClick={() => setCartDrawerOpen(true)}
+              className={activeSlug === "cart" || activeSlug === "checkout" ? "accent-btn px-2 py-1 text-xs font-semibold whitespace-nowrap" : "cms-surface border px-2 py-1 text-xs font-medium whitespace-nowrap"}
+            >
+              {"Cart (" + totalCartCount + ")"}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo("portal", true)}
+              className={activeSlug === "portal" ? "accent-btn px-2.5 py-1 text-xs font-semibold whitespace-nowrap" : "cms-surface border px-2.5 py-1 text-xs font-medium whitespace-nowrap"}
+            >
+              {portalUser ? portalUser.display_name : "Portal"}
+            </button>`;
+}
+
 export function buildCmsMobileChromeSection(): string {
   return `
         {searchBarOpen && (
@@ -38,6 +71,13 @@ export function buildCmsMobileChromeSection(): string {
               className="cms-surface border w-full px-3 py-1.5 text-xs focus:outline-none"
             />
             <div className="grid grid-cols-1 gap-1 max-h-72 overflow-y-auto">
+              <div className="flex flex-wrap gap-1.5 pb-2 border-b border-current/10">
+                <button type="button" onClick={() => navigateTo("shop", true)} className="cms-surface border px-2.5 py-1 text-xs font-medium">Shop</button>
+                <button type="button" onClick={() => navigateTo("cart", true)} className="cms-surface border px-2.5 py-1 text-xs font-medium">{"Cart (" + totalCartCount + ")"}</button>
+                <button type="button" onClick={() => navigateTo("orders", true)} className="cms-surface border px-2.5 py-1 text-xs font-medium">Orders</button>
+                <button type="button" onClick={() => navigateTo("track", true)} className="cms-surface border px-2.5 py-1 text-xs font-medium">Track Order</button>
+                <button type="button" onClick={() => navigateTo("portal", true)} className="cms-surface border px-2.5 py-1 text-xs font-medium">Portal</button>
+              </div>
               {publicPages.map((page: CmsPage) => {
                 const isActive = activePage && activePage.slug === page.slug;
                 return (
@@ -183,6 +223,23 @@ export function buildCmsExplorerAndFooterSection(): string {
               </div>
             </div>
           ))}
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider">Commerce &amp; Orders</div>
+            <div className="cms-muted flex flex-col gap-1.5 text-[11px]">
+              <button type="button" onClick={() => navigateTo("shop", true)} className="text-left hover:opacity-80 font-medium">
+                Shop Catalog
+              </button>
+              <button type="button" onClick={() => navigateTo("cart", true)} className="text-left hover:opacity-80 font-medium">
+                Cart &amp; Checkout
+              </button>
+              <button type="button" onClick={() => navigateTo("track", true)} className="text-left hover:opacity-80 font-medium">
+                Track an Order
+              </button>
+              <button type="button" onClick={() => navigateTo("orders", true)} className="text-left hover:opacity-80 font-medium">
+                Recent Orders
+              </button>
+            </div>
+          </div>
           <div className="space-y-2">
             <div className="text-[11px] font-semibold uppercase tracking-wider">Discovery &amp; Feeds</div>
             <div className="cms-muted flex flex-col gap-1.5 font-mono text-[11px]">

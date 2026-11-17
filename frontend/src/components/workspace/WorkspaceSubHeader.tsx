@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { APP_ROUTES, sectionToPath } from "@/lib/routes";
+import { resolveBackendPath } from "@/lib/site-urls";
 import { cn } from "@/lib/utils";
 import type { BuilderApp } from "@/types/galxai";
 
@@ -118,15 +119,41 @@ export function WorkspaceSubHeader({
 
         <div className="flex flex-wrap items-center gap-1.5">
           {liveSlug && (
-            <a
-              href={`/v1/cms/sites/${encodeURIComponent(liveSlug)}/preview`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span>Live Site</span>
-              <ExternalLink className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-            </a>
+            <>
+              <a
+                href={resolveBackendPath(
+                  `/v1/cms/sites/${encodeURIComponent(liveSlug)}/portal?view=shop`,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span>Shop Portal</span>
+                <ExternalLink className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              </a>
+              <a
+                href={resolveBackendPath(
+                  `/v1/cms/sites/${encodeURIComponent(liveSlug)}/portal?view=track`,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span>Track Order</span>
+                <ExternalLink className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              </a>
+              <a
+                href={resolveBackendPath(
+                  `/v1/cms/sites/${encodeURIComponent(liveSlug)}/preview`,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span>Live Site</span>
+                <ExternalLink className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              </a>
+            </>
           )}
           {actions}
         </div>

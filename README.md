@@ -357,6 +357,8 @@ GALXAI exposes a complete HTTP API router in `src/api.rs`:
 
 | Method | Endpoint | Description |
 |---|---|---|
+| `POST` | `/v1/auth/signup`, `/v1/auth/login` | Self-service account/tenant creation and session authentication |
+| `GET`/`POST` | `/v1/auth/tokens`, `/v1/auth/audit` | Scoped 6-role RBAC API token issuance/revocation and audit log |
 | `POST` | `/v1/runs` | Submit a run request with tenant auth and workload selection |
 | `GET` | `/v1/runs/:id` | Poll execution status and metadata |
 | `GET` | `/v1/runs/:id/events` | Stream live Server-Sent Events (SSE) or replay stored segments |
@@ -421,6 +423,9 @@ node bin/joy-check.mjs . --theme strict
 
 # 4. Documentation structure, relative link, and header validation
 npm run docs:check
+
+# 5. Full-stack local API and 10-stage Chromium E2E user journey evaluation
+npm run verify:frontend && npm run test:local && npm run test:journey
 ```
 
 ### The Portable Trinity Tools (`bin/joy-trinity.mjs`)

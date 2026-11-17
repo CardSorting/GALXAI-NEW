@@ -269,7 +269,7 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
                 ],
             ),
             (
-                "UPDATE tenants SET plan_tier = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE tenant_id = ?1".to_string(),
+                "UPDATE tenants SET plan_tier = ?2 WHERE tenant_id = ?1".to_string(),
                 vec![json!(assignment.tenant_id), json!(assignment.tier.as_str())],
             ),
         ],
@@ -318,6 +318,123 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
         LedgerWalEntry::InvalidateIdempotentRun { run_id } => vec![(
             "UPDATE execution_runs SET idempotency_key = NULL WHERE run_id = ?1".to_string(),
             vec![json!(run_id)],
+        )],
+        LedgerWalEntry::UpsertPlatformSignup {
+            account,
+            tenant,
+            token,
+            assignment,
+        } => {
+            let scopes_json = token
+                .scopes_override
+                .as_ref()
+                .and_then(|s| serde_json::to_string(s).ok());
+            vec![
+                (
+                    "INSERT INTO accounts (account_id, email, display_name, password_hash, auth_provider, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'local_password', ?5, ?6, ?7) ON CONFLICT(account_id) DO UPDATE SET email = excluded.email, display_name = excluded.display_name, password_hash = COALESCE(excluded.password_hash, accounts.password_hash), status = excluded.status, updated_at = excluded.updated_at".to_string(),
+                    vec![
+                        json!(account.account_id),
+                        json!(account.email),
+                        json!(account.display_name),
+                        json!(account.password_hash),
+                        json!(account.status),
+                        json!(account.created_at),
+                        json!(account.updated_at),
+                    ],
+                ),
+                (
+                    "INSERT INTO tenants (tenant_id, name, slug, plan_tier, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(tenant_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, plan_tier = excluded.plan_tier, status = excluded.status".to_string(),
+                    vec![
+                        json!(tenant.tenant_id),
+                        json!(tenant.name),
+                        json!(tenant.slug),
+                        json!(tenant.plan_tier.as_str()),
+                        json!(tenant.status),
+                        json!(tenant.created_at),
+                    ],
+                ),
+                (
+                    "INSERT INTO tenant_memberships (membership_id, tenant_id, account_id, role_id, status, granted_by, created_at, updated_at) VALUES (?1, ?2, ?3, 'tenant_owner', 'active', ?3, ?4, ?4) ON CONFLICT(tenant_id, account_id) DO UPDATE SET role_id = excluded.role_id, status = excluded.status, updated_at = excluded.updated_at".to_string(),
+                    vec![
+                        json!(format!("mem_{}_{}", tenant.tenant_id, account.account_id)),
+                        json!(tenant.tenant_id),
+                        json!(account.account_id),
+                        json!(account.created_at),
+                    ],
+                ),
+                (
+                    "INSERT INTO api_tokens (token_hash, token_id, tenant_id, account_id, role_id, label, scopes_override_json, expires_at, revoked_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(token_hash) DO UPDATE SET role_id = excluded.role_id, label = excluded.label, scopes_override_json = excluded.scopes_override_json, expires_at = excluded.expires_at, revoked_at = excluded.revoked_at".to_string(),
+                    vec![
+                        json!(token.token_hash),
+                        json!(token.token_id),
+                        json!(token.tenant_id),
+                        json!(token.account_id),
+                        json!(token.role_id),
+                        json!(token.label),
+                        json!(scopes_json),
+                        json!(token.expires_at),
+                        json!(token.revoked_at),
+                        json!(token.created_at),
+                    ],
+                ),
+                (
+                    "INSERT INTO account_tier_assignments (tenant_id, account_id, tier_id) VALUES (?1, ?2, ?3) ON CONFLICT(tenant_id) DO UPDATE SET account_id = COALESCE(excluded.account_id, account_tier_assignments.account_id), tier_id = excluded.tier_id, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')".to_string(),
+                    vec![
+                        json!(assignment.tenant_id),
+                        json!(assignment.account_id),
+                        json!(assignment.tier.as_str()),
+                    ],
+                ),
+            ]
+        }
+        LedgerWalEntry::UpsertPlatformToken { token } => {
+            let scopes_json = token
+                .scopes_override
+                .as_ref()
+                .and_then(|s| serde_json::to_string(s).ok());
+            vec![(
+                "INSERT INTO api_tokens (token_hash, token_id, tenant_id, account_id, role_id, label, scopes_override_json, expires_at, revoked_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(token_hash) DO UPDATE SET role_id = excluded.role_id, label = excluded.label, scopes_override_json = excluded.scopes_override_json, expires_at = excluded.expires_at, revoked_at = excluded.revoked_at".to_string(),
+                vec![
+                    json!(token.token_hash),
+                    json!(token.token_id),
+                    json!(token.tenant_id),
+                    json!(token.account_id),
+                    json!(token.role_id),
+                    json!(token.label),
+                    json!(scopes_json),
+                    json!(token.expires_at),
+                    json!(token.revoked_at),
+                    json!(token.created_at),
+                ],
+            )]
+        }
+        LedgerWalEntry::RevokePlatformToken {
+            token_hash,
+            revoked_at,
+        } => vec![
+            (
+                "UPDATE api_tokens SET revoked_at = ?2 WHERE token_hash = ?1".to_string(),
+                vec![json!(token_hash), json!(revoked_at)],
+            ),
+            (
+                "DELETE FROM tenant_tokens WHERE token_hash = ?1".to_string(),
+                vec![json!(token_hash)],
+            ),
+        ],
+        LedgerWalEntry::AppendPlatformAudit { record } => vec![(
+            "INSERT OR IGNORE INTO auth_audit_log (event_id, tenant_id, actor_account_id, actor_role_id, action, target_type, target_id, outcome, reason, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)".to_string(),
+            vec![
+                json!(record.event_id),
+                json!(record.tenant_id),
+                json!(record.actor_account_id),
+                json!(record.actor_role_id),
+                json!(record.action),
+                json!(record.target_type),
+                json!(record.target_id),
+                json!(record.outcome),
+                json!(record.reason),
+                json!(record.created_at),
+            ],
         )],
     }
 }

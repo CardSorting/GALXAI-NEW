@@ -2,6 +2,7 @@
 //! Core Application Orchestration & JoyRide Execution Cache layer.
 
 pub mod async_runner;
+pub mod auth;
 pub mod joyride;
 pub mod reconciliation;
 pub mod simulation;

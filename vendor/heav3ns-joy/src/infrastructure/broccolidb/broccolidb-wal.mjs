@@ -265,6 +265,9 @@ export class BroccoliWriteAheadLog {
      */
     async captureRollbackPoint() {
         return this.mutex.runLocked(async () => {
+            // Drain buffered pre-transaction frames first so rolling back to `diskSize`
+            // never discards committed writes that had not yet been flushed.
+            await this.flush();
             let diskSize = 0;
             try {
                 diskSize = (await fs.stat(this.walPath)).size;

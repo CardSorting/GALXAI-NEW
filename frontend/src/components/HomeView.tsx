@@ -24,6 +24,7 @@ import {
   type InspirationPrompt,
 } from "@/data/inspiration-prompts";
 import { MODELS } from "@/data/models";
+import { resolveBackendPath } from "@/lib/site-urls";
 import { cn, formatRelativeTime, readPromptAttachments } from "@/lib/utils";
 import type {
   BuilderApp,
@@ -554,7 +555,9 @@ export function HomeView({
                     <div className="absolute right-2 top-2 flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
                       {app.published?.isPublished && app.published.slug && (
                         <a
-                          href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`}
+                          href={resolveBackendPath(
+                            `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/preview`,
+                          )}
                           target="_blank"
                           rel="noreferrer"
                           title={`Open live preview for ${app.name}`}

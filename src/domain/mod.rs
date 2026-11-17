@@ -4,6 +4,7 @@
 //!
 //! Zero dependencies on Core, Infrastructure, or UI.
 
+pub mod auth;
 pub mod causal_trace;
 pub mod cms;
 pub mod commission12;
@@ -22,6 +23,7 @@ pub mod simulation;
 pub mod specifications;
 pub mod types;
 
+pub use auth::*;
 pub use cms::*;
 pub use errors::FabricError;
 pub use identity::{validate_identifier, PoolId, RunId, ShardId, TenantId};

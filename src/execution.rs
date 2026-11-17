@@ -128,20 +128,23 @@ impl HeavensFabric {
         let mut req = req;
         req.input = optimized_input;
 
-        let (run, is_new) = self.ledger.create_or_get_idempotent_run_with_pool(
+        let (run, is_new) = self.ledger.try_create_or_get_idempotent_run_with_pool(
             tenant_id,
             idempotency_key,
             req.model.clone(),
             req.provider,
             req.required_capabilities.clone(),
             req.pool_id.clone(),
-        );
+        )?;
 
         if !is_new {
             return Ok(Self::build_submission_response(&run));
         }
 
-        if let Err(err) = self.ledger.check_tenant_inference_quota(tenant_id) {
+        if let Err(err) = self
+            .ledger
+            .check_and_reserve_tenant_inference_quota(tenant_id, &run.run_id)
+        {
             let _ = self.ledger.transition_run_status(
                 tenant_id,
                 &run.run_id,

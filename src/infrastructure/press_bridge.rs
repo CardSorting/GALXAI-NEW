@@ -477,12 +477,20 @@ impl ICmsBridge for Heav3nsPressBridge {
         let app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
 
+        let cleanup_slug = app
+            .published
+            .as_ref()
+            .map(|p| p.slug.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| app_id.to_string());
         if let Some(prev) = app.published.as_ref() {
             self.release_slug(&prev.slug);
             if let Some(prev_domain) = prev.custom_domain.as_deref() {
                 self.release_custom_domain(prev_domain);
             }
         }
+        self.chat.delete_site(&app.app_id, &cleanup_slug);
+        self.analytics.delete_site(&app.app_id, &cleanup_slug);
         self.delete_app_coherent(tenant_id, app_id)
     }
 

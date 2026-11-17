@@ -99,12 +99,27 @@ pub fn validate_provider_endpoint(
         ));
     }
 
-    let host_raw = if authority.starts_with('[') {
-        authority
-            .split(']')
-            .next()
-            .unwrap_or("")
-            .trim_start_matches('[')
+    let host_raw = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((bracketed, rest_after)) = after_open.split_once(']') else {
+            return Err(FabricError::BadRequest(
+                "invalid IPv6 bracket authority in provider endpoint".to_string(),
+            ));
+        };
+        if !rest_after.is_empty() {
+            let valid_port = rest_after
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+            if !valid_port {
+                return Err(FabricError::BadRequest(
+                    "invalid port syntax after IPv6 host".to_string(),
+                ));
+            }
+        }
+        bracketed
+    } else if authority.matches(':').count() > 1 {
+        return Err(FabricError::BadRequest(
+            "IPv6 host literals must be enclosed in brackets".to_string(),
+        ));
     } else {
         authority.split(':').next().unwrap_or("")
     };

@@ -70,41 +70,25 @@ impl ShardRegistry {
             model_evidence.insert(ev.model_id.clone(), ev);
         }
 
-        let now = Utc::now();
-        let (availability, cooldown_until, active_leases, failure_history) = existing
-            .filter(|s| s.tenant_id == tenant_id)
-            .map(|s| {
-                let active_cooldown = s.cooldown_until.filter(|until| *until > now);
-                let avail = if active_cooldown.is_some() {
-                    ShardAvailability::Cooldown
-                } else {
-                    ShardAvailability::Eligible
-                };
-                (avail, active_cooldown, s.active_leases, s.failure_history)
-            })
-            .unwrap_or((
-                ShardAvailability::Eligible,
-                None,
-                BTreeSet::new(),
-                Vec::new(),
-            ));
-
         let shard = Shard {
             shard_id: shard_id.to_string(),
             tenant_id: tenant_id.to_string(),
             provider,
             credential: encrypted,
             model_evidence,
-            availability,
-            cooldown_until,
+            availability: ShardAvailability::Eligible,
+            cooldown_until: None,
             max_concurrency: max_concurrency.max(1),
-            active_leases,
-            failure_history,
+            active_leases: BTreeSet::new(),
+            failure_history: Vec::new(),
             provider_config,
         };
 
         self.ledger.upsert_shard(shard.clone())?;
-        Ok(shard)
+        Ok(self
+            .ledger
+            .get_shard_for_tenant(tenant_id, shard_id)
+            .unwrap_or(shard))
     }
 
     pub fn rotate_credential(

@@ -290,11 +290,18 @@ fn load_cloudflare_backend_from_env() -> Result<galxai::CloudflareBackendConfig,
         stream_hub_url: env_opt("GALXAI_CF_STREAM_HUB_URL"),
         coordination_url: env_opt("GALXAI_CF_COORDINATION_URL"),
         internal_secret: env_opt("GALXAI_INTERNAL_SECRET"),
+        email_worker_url: env_opt("GALXAI_CF_EMAIL_WORKER_URL"),
+        email_base_url: env_opt("CLOUDFLARE_EMAIL_BASE_URL"),
+        email_from: env_opt("GALXAI_EMAIL_FROM"),
+        email_from_name: env_opt("GALXAI_EMAIL_FROM_NAME"),
     })
 }
 
 async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let cfg = parse_serve_config(args).map_err(|e| format!("configuration error: {e}"))?;
+    if cfg.local {
+        std::env::set_var("GALXAI_LOCAL", "1");
+    }
     if !cfg.local && std::env::var("GALXAI_REQUIRE_WEBHOOK_SIGNATURE").is_err() {
         std::env::set_var("GALXAI_REQUIRE_WEBHOOK_SIGNATURE", "1");
     }

@@ -161,7 +161,8 @@ impl R2ObjectStore {
         }
         let hash_lower = hash_hex.to_ascii_lowercase();
         let key = Self::cas_key(tenant_id, &hash_lower);
-        let removed_ram = {
+        let _file_lock = self.acquire_file_lock(&format!(".locks/cas_{tenant_id}_{hash_lower}"))?;
+        let (existed_in_ram, existed_on_disk) = {
             let mut guard = self.objects.write();
             if Self::collect_referenced_cas_hashes(&guard, tenant_id, self.root_dir.as_deref())
                 .contains(&hash_lower)
@@ -170,17 +171,18 @@ impl R2ObjectStore {
                     "cannot delete CAS blob '{hash_hex}': actively referenced by tenant run manifest"
                 )));
             }
-            guard.remove(&key).is_some()
+            let in_ram = guard.remove(&key).is_some();
+            let on_disk = self
+                .root_dir
+                .as_deref()
+                .and_then(|root| Self::safe_object_path(root, &key))
+                .is_some_and(|p| p.is_file());
+            if in_ram || on_disk {
+                self.remove_persisted_object(&key);
+            }
+            (in_ram, on_disk)
         };
-        let existed_on_disk = self
-            .root_dir
-            .as_deref()
-            .and_then(|root| Self::safe_object_path(root, &key))
-            .is_some_and(|p| p.is_file());
-        if removed_ram || existed_on_disk {
-            self.remove_persisted_object(&key);
-        }
-        Ok(removed_ram || existed_on_disk)
+        Ok(existed_in_ram || existed_on_disk)
     }
 
     /// Single-pass O(N) garbage collection: collects all referenced hashes across tenant manifests,

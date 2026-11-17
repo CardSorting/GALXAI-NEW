@@ -137,13 +137,23 @@ impl CmsOpsStore {
         }
         let repaired_count = missing.len() + stale.len() + leaks.len();
         let products_clone = state.products.clone();
+        state
+            .product_projections
+            .search_index
+            .retain(|d| products_clone.iter().any(|p| p.product_id == d.product_id));
         for prod in products_clone {
-            let avail: i64 = state
-                .inventory
-                .iter()
-                .filter(|l| l.product_id == prod.product_id)
-                .map(InventoryLevel::available)
-                .sum();
+            let avail: i64 = if !prod.active
+                || prod.publish_state == crate::domain::types::PublishState::Retired
+            {
+                0
+            } else {
+                state
+                    .inventory
+                    .iter()
+                    .filter(|l| l.product_id == prod.product_id)
+                    .map(InventoryLevel::available)
+                    .sum()
+            };
             Self::sync_search_projection_doc(&mut state, &prod, avail);
         }
         state.product_projections.dirty = false;

@@ -34,6 +34,20 @@ fn safe_json_ld(value: &serde_json::Value) -> String {
         .replace('&', "\\u0026")
 }
 
+fn sanitize_llms_line(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if matches!(c, '\r' | '\n') || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 pub fn render_seo_head_tags(
     app: &CmsAppRecord,
     focused_page: Option<&CmsPageOverlay>,
@@ -50,7 +64,7 @@ pub fn render_seo_head_tags(
             } else {
                 page.summary.as_str()
             };
-            let url = format!("{base_url}/?page={}", escape_html(&page.slug));
+            let url = format!("{base_url}/?page={}", page.slug);
             let robots_val = if is_hidden_page(page) {
                 "noindex, nofollow"
             } else {
@@ -274,14 +288,19 @@ pub fn render_llms_txt(
     site_subtitle: &str,
     feed_prefix: Option<&str>,
 ) -> String {
-    let base_url = canonical_base_url(app);
-    let prefix = feed_prefix.unwrap_or("");
-    let mut out = format!("# {site_title}\n\n> {site_subtitle}\n\n## Pages\n");
+    let base_url = sanitize_llms_line(&canonical_base_url(app));
+    let prefix = sanitize_llms_line(feed_prefix.unwrap_or(""));
+    let clean_title = sanitize_llms_line(site_title);
+    let clean_subtitle = sanitize_llms_line(site_subtitle);
+    let mut out = format!("# {clean_title}\n\n> {clean_subtitle}\n\n## Pages\n");
     for page in public_pages(app) {
-        let group = page.nav_group.as_deref().unwrap_or("General");
+        let group = sanitize_llms_line(page.nav_group.as_deref().unwrap_or("General"));
         out.push_str(&format!(
             "- [{}]({}/?page={}) ({group}): {}\n",
-            page.title, base_url, page.slug, page.summary
+            sanitize_llms_line(&page.title),
+            base_url,
+            sanitize_llms_line(&page.slug),
+            sanitize_llms_line(&page.summary)
         ));
     }
     out.push_str(&format!(

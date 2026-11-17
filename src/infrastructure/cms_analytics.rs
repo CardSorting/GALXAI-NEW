@@ -242,6 +242,28 @@ impl CmsAnalyticsStore {
         record.updated_at = Utc::now();
         self.persist(&record)
     }
+
+    pub(crate) fn delete_site(&self, app_id: &str, slug: &str) {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cache.write().remove(slug);
+        self.cache.write().remove(app_id);
+        let _ = self.r2.delete_bytes(&Self::r2_key(slug));
+        if app_id != slug {
+            let _ = self.r2.delete_bytes(&Self::r2_key(app_id));
+        }
+        if let Some(ref coord) = self.coordinator {
+            let coord_slug = Self::coord_key(slug);
+            let coord_app = Self::coord_key(app_id);
+            let _ = coord.del_and_publish_sync(
+                &[coord_slug.as_str(), coord_app.as_str()],
+                "galxai:cms_analytics:invalidate",
+                slug.as_bytes(),
+            );
+        }
+    }
 }
 
 fn normalize_referrer_host(raw: Option<&str>) -> String {

@@ -240,6 +240,8 @@ export class SingleFlightDO {
 }
 
 export class GalxaiContainer {
+  private bootPromise: Promise<void> | null = null;
+
   constructor(private state: DurableObjectState, private env: Env) {}
 
   private buildForwardedRequest(request: Request): Request {
@@ -254,39 +256,52 @@ export class GalxaiContainer {
     return new Request(request, { headers: fwdHeaders });
   }
 
+  private async ensureBooted(container: ContainerControl): Promise<void> {
+    if (container.running) return;
+    if (!this.bootPromise) {
+      this.bootPromise = (async () => {
+        const envMap: Record<string, string> = {
+          GALXAI_CLOUDFLARE: "1",
+          GALXAI_MASTER_SECRET: this.env.GALXAI_MASTER_SECRET,
+          CF_AI_GATEWAY_ID: this.env.CF_AI_GATEWAY_ID,
+        };
+        if (this.env.GALXAI_INTERNAL_SECRET) {
+          envMap.GALXAI_INTERNAL_SECRET = this.env.GALXAI_INTERNAL_SECRET;
+        }
+        if (this.env.CLOUDFLARE_ACCOUNT_ID) {
+          envMap.CLOUDFLARE_ACCOUNT_ID = this.env.CLOUDFLARE_ACCOUNT_ID;
+        }
+        if (this.env.GALXAI_CORS_ORIGINS) {
+          envMap.GALXAI_CORS_ORIGINS = this.env.GALXAI_CORS_ORIGINS;
+        }
+        if (this.env.GALXAI_PUBLIC_BASE_URL) {
+          envMap.GALXAI_PUBLIC_BASE_URL = this.env.GALXAI_PUBLIC_BASE_URL;
+        }
+        await container.start({ enableInternet: true, env: envMap });
+        const tcp = container.getTcpPort(8080);
+        for (let attempt = 0; attempt < 20; attempt++) {
+          try {
+            const probe = await tcp.fetch("http://container/healthz");
+            if (probe.ok) break;
+          } catch {
+            // wait for container listener startup
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      })().finally(() => {
+        this.bootPromise = null;
+      });
+    }
+    await this.bootPromise;
+  }
+
   async fetch(request: Request): Promise<Response> {
     const fwdReq = this.buildForwardedRequest(request);
     // When deployed on Cloudflare Containers, start via ctx.container API and proxy to port 8080 (`galxai serve --cloudflare`).
     const container = this.state.container;
     if (container) {
       if (typeof container.getTcpPort === "function") {
-        if (!container.running) {
-          const envMap: Record<string, string> = {
-            GALXAI_CLOUDFLARE: "1",
-            GALXAI_MASTER_SECRET: this.env.GALXAI_MASTER_SECRET,
-            CF_AI_GATEWAY_ID: this.env.CF_AI_GATEWAY_ID,
-          };
-          if (this.env.GALXAI_INTERNAL_SECRET) {
-            envMap.GALXAI_INTERNAL_SECRET = this.env.GALXAI_INTERNAL_SECRET;
-          }
-          if (this.env.CLOUDFLARE_ACCOUNT_ID) {
-            envMap.CLOUDFLARE_ACCOUNT_ID = this.env.CLOUDFLARE_ACCOUNT_ID;
-          }
-          if (this.env.GALXAI_CORS_ORIGINS) {
-            envMap.GALXAI_CORS_ORIGINS = this.env.GALXAI_CORS_ORIGINS;
-          }
-          await container.start({ enableInternet: true, env: envMap });
-          const tcp = container.getTcpPort(8080);
-          for (let attempt = 0; attempt < 20; attempt++) {
-            try {
-              const probe = await tcp.fetch("http://container/healthz");
-              if (probe.ok) break;
-            } catch {
-              // wait for container listener startup
-            }
-            await new Promise((r) => setTimeout(r, 150));
-          }
-        }
+        await this.ensureBooted(container);
         return container.getTcpPort(8080).fetch(fwdReq);
       }
       if (typeof container.fetch === "function") {

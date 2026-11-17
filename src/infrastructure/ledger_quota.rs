@@ -128,21 +128,58 @@ impl D1Ledger {
         Ok(())
     }
 
+    fn effective_daily_runs_used(
+        guard: &crate::ledger::LedgerState,
+        tenant_id: &str,
+        today: &str,
+    ) -> (u64, u64) {
+        let (runs_used, tokens_used) = guard
+            .tenant_daily_usage
+            .get(&(tenant_id.to_string(), today.to_string()))
+            .copied()
+            .unwrap_or((0, 0));
+        let reserved = guard
+            .inflight_quota_runs
+            .get(&(tenant_id.to_string(), today.to_string()))
+            .map_or(0u64, |s| s.len() as u64);
+        (runs_used.saturating_add(reserved), tokens_used)
+    }
+
     pub fn check_tenant_inference_quota(&self, tenant_id: &str) -> Result<(), FabricError> {
         let today = Utc::now().format("%Y-%m-%d").to_string();
-        let month_prefix = &today[..7];
         let guard = self.state.read();
+        Self::verify_tenant_quota_locked(&guard, tenant_id, &today)
+    }
+
+    pub fn check_and_reserve_tenant_inference_quota(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+    ) -> Result<(), FabricError> {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let mut guard = self.state.write();
+        Self::verify_tenant_quota_locked(&guard, tenant_id, &today)?;
+        guard
+            .inflight_quota_runs
+            .entry((tenant_id.to_string(), today))
+            .or_default()
+            .insert(run_id.to_string());
+        Ok(())
+    }
+
+    fn verify_tenant_quota_locked(
+        guard: &crate::ledger::LedgerState,
+        tenant_id: &str,
+        today: &str,
+    ) -> Result<(), FabricError> {
+        let month_prefix = &today[..7];
         let policy = guard
             .tier_assignments
             .get(tenant_id)
             .cloned()
             .unwrap_or_else(|| AccountTierQuota::default_for_tenant(tenant_id))
             .effective_policy();
-        let (runs_used, tokens_used) = guard
-            .tenant_daily_usage
-            .get(&(tenant_id.to_string(), today.clone()))
-            .copied()
-            .unwrap_or((0, 0));
+        let (runs_used, tokens_used) = Self::effective_daily_runs_used(guard, tenant_id, today);
         let monthly_tokens_used: u64 = guard
             .tenant_daily_usage
             .iter()

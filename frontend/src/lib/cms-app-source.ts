@@ -1,13 +1,23 @@
 // [LAYER: UI]
 
 import {
+  buildCmsCommerceHeaderControls,
   buildCmsContactChatRuntimeSource,
   buildCmsExplorerAndFooterSection,
   buildCmsMobileChromeSection,
 } from "./cms-app-chrome.ts";
 import {
+  buildCmsOrderRuntimeSource,
+  buildCmsOrderStatusSection,
+  buildCmsOrderTypesSource,
+  buildCmsQuickCartDrawer,
+  buildCmsRecentOrdersSection,
+  buildCmsTrackAndOrdersSections,
+} from "./cms-order-views-source.ts";
+import {
   buildCmsClientPortalSection,
   buildCmsClientPortalTypes,
+  buildCmsDedicatedCommerceSections,
   buildCmsPortalRuntimeSource,
   buildCmsSpaLocaleSource,
 } from "./cms-portal-source.ts";
@@ -25,9 +35,25 @@ function parseHashSlug(): string {
   try {
     const raw = window.location.hash || "";
     if (!raw || raw === "#" || raw === "#/") return "";
-    if (raw.startsWith("#/")) return decodeURIComponent(raw.slice(2));
-    if (raw.startsWith("#page-")) return decodeURIComponent(raw.slice(6));
-    return decodeURIComponent(raw.slice(1));
+    const body = raw.startsWith("#/")
+      ? raw.slice(2)
+      : raw.startsWith("#page-")
+        ? raw.slice(6)
+        : raw.slice(1);
+    const cleanPath = body.split("?")[0] || "";
+    return cleanPath.split("/").map((seg) => decodeURIComponent(seg)).join("/");
+  } catch {
+    return "";
+  }
+}
+
+function parseHashToken(): string {
+  try {
+    const raw = window.location.hash || "";
+    const qIdx = raw.indexOf("?");
+    if (qIdx === -1) return "";
+    const sp = new URLSearchParams(raw.slice(qIdx + 1));
+    return (sp.get("token") || "").trim();
   } catch {
     return "";
   }
@@ -39,7 +65,7 @@ interface NavFooterColumn {
 }
 
 ${buildCmsClientPortalTypes()}
-
+${buildCmsOrderTypesSource()}
 ${buildCmsSpaLocaleSource()}
 
 export function App(): React.ReactElement {
@@ -79,8 +105,14 @@ export function App(): React.ReactElement {
       return attr;
     } catch { return ""; }
   })();
+  const safeHref = (u: string) => {
+    const t = String(u || "").trim();
+    return /^https?:\\/\\//i.test(t) ? t : "#";
+  };
 ${buildCmsContactChatRuntimeSource()}
 ${buildCmsPortalRuntimeSource()}
+${buildCmsOrderRuntimeSource()}
+  const totalCartCount = portalCartItems.reduce((s: number, i: ClientPortalCartItem) => s + i.quantity, 0);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -94,6 +126,7 @@ ${buildCmsPortalRuntimeSource()}
         setMoreOpen(false);
         setMobileMenuOpen(false);
         setSearchBarOpen(false);
+        setCartDrawerOpen(false);
       }
     };
     window.addEventListener("hashchange", onHashChange);
@@ -105,15 +138,21 @@ ${buildCmsPortalRuntimeSource()}
   }, [homeSlug]);
 
   const navigateTo = (slug: string, resetFilters = false) => {
-    setActiveSlug(slug);
+    const qIdx = slug.indexOf("?");
+    const rawPath = qIdx === -1 ? slug : slug.slice(0, qIdx);
+    const rawQuery = qIdx === -1 ? "" : slug.slice(qIdx);
+    const decodedPath = rawPath.split("/").map((seg) => decodeURIComponent(seg)).join("/");
+    setActiveSlug(decodedPath);
     setMoreOpen(false);
     setMobileMenuOpen(false);
+    setCartDrawerOpen(false);
     if (resetFilters) {
       setQuery("");
       setActiveGroup("all");
     }
     try {
-      window.location.hash = "#/" + encodeURIComponent(slug);
+      const encodedPath = decodedPath.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+      window.location.hash = "#/" + encodedPath + rawQuery;
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch {}
   };
@@ -353,10 +392,12 @@ ${buildCmsPortalRuntimeSource()}
                   {sec.bio && <p className="cms-muted mt-1 text-xs">{sec.bio}</p>}
                 </div>
                 <div className="space-y-2.5 text-left">
-                  {(sec.items || []).map((link: any) => (
+                  {(sec.items || []).map((link: any) => {
+                    const cleanHref = safeHref(link.href);
+                    return (
                     <div key={link.id} className="flex items-stretch gap-2">
                       <a
-                        href={link.href}
+                        href={cleanHref}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="cms-surface flex flex-1 min-w-0 items-center justify-between gap-3 border px-4 py-3 text-sm font-medium transition hover:opacity-90"
@@ -369,13 +410,13 @@ ${buildCmsPortalRuntimeSource()}
                       <button
                         type="button"
                         aria-label={"Share QR / NFC for " + link.label}
-                        onClick={() => setShareTarget({ label: link.label, href: link.href })}
+                        onClick={() => setShareTarget({ label: link.label, href: cleanHref })}
                         className="cms-surface border px-3 text-[11px] font-bold uppercase tracking-wide hover:opacity-80"
                       >
                         QR
                       </button>
                     </div>
-                  ))}
+                  );})}
                   {shareTarget && (
                     <div className="cms-surface border p-4 text-center space-y-2">
                       <div className="flex items-center justify-between text-xs font-semibold">
@@ -539,17 +580,17 @@ ${buildCmsPortalRuntimeSource()}
 
   return (
     <div className="cms-shell min-h-screen flex flex-col" dir={isRtlLocale ? "rtl" : "ltr"} data-layout={activeLayout} data-density={MICRO_THEME.density || "comfortable"}>
-      <header className="cms-surface cms-header sticky top-0 z-20 border-b px-6 py-3 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
+      <header className="cms-surface cms-header sticky top-0 z-20 border-b px-4 sm:px-6 py-3 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
             onClick={() => navigateTo(homeSlug, true)}
-            className="flex items-center gap-2.5 text-left min-w-0"
+            className="flex items-center gap-2.5 text-left min-w-0 shrink-0"
           >
             <span className="accent-btn flex h-8 w-8 shrink-0 items-center justify-center text-xs font-bold shadow-xs">
               {MICRO_THEME.siteTitle.slice(0, 2).toUpperCase()}
             </span>
-            <h1 className="text-sm sm:text-base font-semibold tracking-tight truncate">
+            <h1 className="text-sm sm:text-base font-semibold tracking-tight truncate max-w-[180px] sm:max-w-none">
               {MICRO_THEME.siteTitle}
             </h1>
           </button>
@@ -665,13 +706,7 @@ ${buildCmsPortalRuntimeSource()}
                 </button>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => navigateTo("portal", true)}
-              className={activeSlug === "portal" ? "accent-btn px-2.5 py-1 text-xs font-semibold" : "cms-surface border px-2.5 py-1 text-xs font-medium"}
-            >
-              {portalUser ? portalUser.display_name : "Portal"}
-            </button>
+            ${buildCmsCommerceHeaderControls()}
             <button
               type="button"
               aria-expanded={searchBarOpen}
@@ -698,6 +733,14 @@ ${buildCmsPortalRuntimeSource()}
       <main className="cms-main w-full flex-1">
         {activeSlug === "portal" ? (
           ${buildCmsClientPortalSection()}
+        ) : activeSlug === "shop" || activeSlug === "cart" || activeSlug === "checkout" ? (
+          ${buildCmsDedicatedCommerceSections()}
+        ) : activeSlug === "orders" ? (
+          ${buildCmsRecentOrdersSection()}
+        ) : activeSlug === "track" ? (
+          ${buildCmsTrackAndOrdersSections()}
+        ) : activeSlug.startsWith("orders/") ? (
+          ${buildCmsOrderStatusSection()}
         ) : activeLayout === "docs" ? (
           <div className="cms-docs-grid">
             <aside className="cms-surface border p-4 space-y-2">
@@ -730,6 +773,7 @@ ${buildCmsPortalRuntimeSource()}
           activeArticle
         )}
         ${buildCmsExplorerAndFooterSection()}
+        ${buildCmsQuickCartDrawer()}
     </div>
   );
 }`;

@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { ExternalLink, KeyRound, LogOut, ShieldCheck, UserCheck } from "lucide-react";
 import type { AuthSessionResponse } from "@/lib/admin-ops-client";
+import { resolveBackendPath } from "@/lib/site-urls";
 import type { BuilderApp } from "@/types/galxai";
 
 interface CmsAdminAuthBarProps {
@@ -77,7 +78,9 @@ export function CmsAdminAuthBar({
         <div className="flex flex-wrap items-center gap-1.5">
           {app.published?.isPublished && (
             <a
-              href={`/v1/cms/sites/${encodeURIComponent(app.published.slug)}/portal`}
+              href={resolveBackendPath(
+                `/v1/cms/sites/${encodeURIComponent(app.published.slug)}/portal`,
+              )}
               target="_blank"
               rel="noreferrer"
               className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

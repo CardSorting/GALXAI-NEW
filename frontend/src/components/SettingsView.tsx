@@ -1,5 +1,6 @@
 // [LAYER: UI]
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import {
   AlertCircle,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   RotateCcw,
   Sun,
 } from "lucide-react";
+import { PlatformAuthCard } from "@/components/PlatformAuthCard";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils";
@@ -38,11 +40,18 @@ export function SettingsView({
   onTestConnection,
 }: SettingsViewProps) {
   const { toast } = useToast();
+  const location = useLocation();
   const [testResult, setTestResult] = useState<{
     mode: "live" | "simulation";
     message: string;
   } | null>(null);
   const [testing, setTesting] = useState(false);
+
+  useEffect(() => {
+    if (location.hash === "#account") {
+      document.getElementById("account")?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [location.hash]);
 
   const handleTest = async () => {
     setTesting(true);
@@ -258,6 +267,9 @@ export function SettingsView({
             </Button>
           </div>
         </section>
+
+        {/* Workspace Account & Sign-Up */}
+        <PlatformAuthCard settings={settings} onUpdateSettings={onUpdateSettings} />
 
         {/* Keyboard Shortcuts */}
         <section className="rounded-xl border border-border bg-card p-5 space-y-3">

@@ -287,7 +287,12 @@ impl CmsOpsStore {
                 "valid alphanumeric sku and non-negative price_cents required".to_string(),
             ));
         }
-        if state.products.iter().any(|p| p.sku == sku) {
+        if state.products.iter().any(|p| {
+            p.sku.eq_ignore_ascii_case(&sku)
+                || p.variants
+                    .iter()
+                    .any(|ov| ov.sku.eq_ignore_ascii_case(&sku))
+        }) {
             return Err(FabricError::Conflict(format!("SKU '{sku}' already exists")));
         }
         if let Some(ref sup_id) = req.supplier_id {
@@ -327,8 +332,11 @@ impl CmsOpsStore {
                 ));
             }
         }
+        let mut seen_skus = std::collections::BTreeSet::new();
+        seen_skus.insert(sku.clone());
         for v in &req.variants {
-            if v.sku.trim().is_empty()
+            let v_sku = v.sku.trim().to_ascii_uppercase();
+            if v_sku.is_empty()
                 || v.price_cents < 0
                 || v.min_qty <= 0
                 || v.max_qty.is_some_and(|mx| mx < v.min_qty)
@@ -337,6 +345,19 @@ impl CmsOpsStore {
                     "variant requires non-empty SKU, non-negative price, and valid quantity bounds"
                         .to_string(),
                 ));
+            }
+            if !seen_skus.insert(v_sku.clone()) {
+                return Err(FabricError::Conflict(format!("duplicate SKU '{v_sku}'")));
+            }
+            if state.products.iter().any(|p| {
+                p.sku.eq_ignore_ascii_case(&v_sku)
+                    || p.variants
+                        .iter()
+                        .any(|ov| ov.sku.eq_ignore_ascii_case(&v_sku))
+            }) {
+                return Err(FabricError::Conflict(format!(
+                    "SKU '{v_sku}' already exists"
+                )));
             }
         }
         let status = req

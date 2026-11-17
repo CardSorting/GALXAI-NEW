@@ -156,11 +156,13 @@ function parseArgs(argv) {
       i += 1;
     } else if (arg.startsWith("--scope=")) {
       scope = arg.slice("--scope=".length);
-    } else if (arg === "--neighborhood" && args[i + 1]) {
-      neighborhood = Number(args[i + 1]) || 1;
+    } else if (arg === "--neighborhood" && args[i + 1] !== undefined) {
+      const parsed = Number(args[i + 1]);
+      neighborhood = Number.isInteger(parsed) && parsed >= 0 ? parsed : 1;
       i += 1;
     } else if (arg.startsWith("--neighborhood=")) {
-      neighborhood = Number(arg.slice("--neighborhood=".length)) || 1;
+      const parsed = Number(arg.slice("--neighborhood=".length));
+      neighborhood = Number.isInteger(parsed) && parsed >= 0 ? parsed : 1;
     } else if (arg === "--skeleton" && args[i + 1]) {
       skeleton = args[i + 1];
       i += 1;

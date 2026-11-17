@@ -6,8 +6,8 @@ use crate::domain::cms::ops_auth::{
     permissions_for_role, AccountKind, AuditRecord, CmsPermission, CmsRole, PortalUser,
 };
 use crate::domain::cms::ops_commerce::{
-    CmsCustomer, CmsOrder, CmsPayment, CmsProduct, CmsRefund, CmsShipment, CmsSupplier,
-    CmsWarehouse, InventoryLevel, InventoryMovement, OrderLineInput, PaymentStatus,
+    CmsCustomer, CmsEmailRecord, CmsOrder, CmsPayment, CmsProduct, CmsRefund, CmsShipment,
+    CmsSupplier, CmsWarehouse, InventoryLevel, InventoryMovement, OrderLineInput, PaymentStatus,
     StockReservation,
 };
 use crate::domain::cms::ops_commerce_ext::{
@@ -40,6 +40,12 @@ pub struct LoginFailureRecord {
 pub struct OpsSiteState {
     pub slug: String,
     pub app_id: String,
+    #[serde(default)]
+    pub public_slug: Option<String>,
+    #[serde(default)]
+    pub site_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_url: Option<String>,
     #[serde(default)]
     pub state_version: u64,
     #[serde(default)]
@@ -116,6 +122,8 @@ pub struct OpsSiteState {
     pub catalog_findings: Vec<CatalogFinding>,
     #[serde(default)]
     pub sku_history: Vec<SkuMappingHistory>,
+    #[serde(default)]
+    pub email_messages: Vec<CmsEmailRecord>,
 }
 
 fn default_policy_version() -> String {

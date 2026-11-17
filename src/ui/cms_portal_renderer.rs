@@ -75,8 +75,16 @@ pub fn render_cms_portal_html(
         .replace("__BORDER__", border)
         .replace("__ACCENT__", accent)
         .replace(
+            "__PORTAL_ORDER_CSS__",
+            crate::ui::cms_portal_orders::PORTAL_ORDER_CSS,
+        )
+        .replace(
             "__PORTAL_CART_SCRIPT__",
             crate::ui::cms_portal_cart::PORTAL_CART_SCRIPT,
+        )
+        .replace(
+            "__PORTAL_ORDERS_SCRIPT__",
+            crate::ui::cms_portal_orders::PORTAL_ORDERS_SCRIPT,
         );
 
     Html(html)
@@ -123,6 +131,7 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
   .split > * { min-width:0; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .btn:disabled, button:disabled { opacity:0.45; cursor:not-allowed; }
+  __PORTAL_ORDER_CSS__
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration:0.01ms !important; animation-duration:0.01ms !important; } }
 </style>
 </head>
@@ -222,13 +231,29 @@ const PORTAL_HTML_TEMPLATE: &str = r##"<!doctype html>
   }
 
 __PORTAL_CART_SCRIPT__
+__PORTAL_ORDERS_SCRIPT__
 
   function renderGuestCatalogCard() {
-    var prods = state.publicProducts || [];
+    var allProds = state.publicProducts || [];
+    var q = (state.catalogSearch || "").trim().toLowerCase();
+    var prods = q ? allProds.filter(function(p) {
+      return String(p.title || "").toLowerCase().indexOf(q) !== -1 || String(p.sku || "").toLowerCase().indexOf(q) !== -1 || String(p.category || "").toLowerCase().indexOf(q) !== -1;
+    }) : allProds;
     return el("div", { id: "guest-catalog-list", className: "card" }, [
-      el("h3", { text: "Storefront Catalog" }),
+      el("div", { className: "row", style: "margin-bottom:10px;" }, [
+        el("h3", { style: "margin:0;", text: "Storefront Catalog (" + prods.length + ")" }),
+        el("input", {
+          id: "catalog-search",
+          type: "search",
+          placeholder: "Filter catalog...",
+          "aria-label": "Filter storefront catalog",
+          style: "max-width:240px;",
+          value: state.catalogSearch || "",
+          onInput: function(e) { state.catalogSearch = e.target.value; renderCatalogSearchUpdate(); }
+        })
+      ]),
       prods.length === 0
-        ? el("p", { className: "muted", text: "No published products available yet." })
+        ? el("p", { className: "muted", text: allProds.length === 0 ? "No published products available yet." : "No products match your filter." })
         : el("div", { className: "split" }, prods.map(function(p) {
             var activeVars = (p.variants || []).filter(function(v) { return !v.retired && v.active !== false; });
             var selVarId = state.selectedVariants[p.product_id] || (activeVars[0] && activeVars[0].variant_id) || "";
@@ -303,9 +328,11 @@ __PORTAL_CART_SCRIPT__
       el("button", {
         type: "button",
         className: "btn",
-        text: m === "customer_register" ? "Create Account" : "Sign In",
+        disabled: state.isAuthenticating ? "disabled" : null,
+        text: state.isAuthenticating ? "Signing In..." : (m === "customer_register" ? "Create Account" : "Sign In"),
         onClick: async function() {
-          state.err = ""; state.msg = "";
+          if (state.isAuthenticating) return;
+          state.isAuthenticating = true; state.err = ""; state.msg = ""; render();
           try {
             var data;
             var authHeaders = (typeof guestCartTok === "string" && guestCartTok.length >= 12)
@@ -318,17 +345,14 @@ __PORTAL_CART_SCRIPT__
             }
             state.token = data.token;
             try { localStorage.setItem(TOK_KEY, state.token); } catch (_) {}
-            state.tab = "overview";
+            state.isAuthenticating = false; state.authMode = "customer_login"; state.tab = "overview"; state.view = "workspace";
+            syncUrlView("workspace");
             await loadSnapshot();
-          } catch (e) { state.err = e.message; render(); }
+          } catch (e) { state.isAuthenticating = false; state.err = e.message; render(); }
         }
       })
     );
-    var rootChildren = [el("div", { className: "auth-box" }, boxChildren)];
-    if (state.err) rootChildren.push(el("div", { className: "err", role: "alert", text: state.err }));
-    if (state.msg) rootChildren.push(el("div", { className: "ok", role: "status", "aria-live": "polite", text: state.msg }));
-    rootChildren.push(renderGuestCatalogCard(), renderCartCard());
-    document.getElementById("app-root").replaceChildren.apply(document.getElementById("app-root"), rootChildren);
+    renderPortalViewShell(el("div", { className: "auth-box" }, boxChildren));
   }
 
   function renderWorkspace() {
@@ -376,6 +400,7 @@ __PORTAL_CART_SCRIPT__
     if (!tabs.some(function(t) { return t.id === state.tab; })) state.tab = "overview";
 
     var nodes = [
+      renderCommerceNavBar(),
       el("div", { className: "tabs", role: "tablist", "aria-label": "Portal sections" }, tabs.map(function(t, idx) {
         return el("button", {
           id: "portal-tab-" + t.id,
@@ -536,25 +561,33 @@ __PORTAL_CART_SCRIPT__
         }))
       ]));
     } else if (state.tab === "orders") {
-      nodes.push(el("div", { className: "card" }, [
-        el("h3", { text: "Orders & Fulfillment" }),
-        makeTable(["Order", "Total", "Status", "Payment", "Fulfillment"], s.orders.map(function(o) {
-          var shp = s.shipments.find(function(sh) { return sh.order_id === o.order_id; });
-          var act = shp ? (shp.carrier + " #" + shp.tracking_number)
-            : (isStaff && hasPerm("fulfillment:ship") && o.status !== "fulfilled" && o.status !== "cancelled" && o.status !== "refunded"
-              ? el("button", {
-                  type: "button", className: "btn ghost", text: "Ship Order",
-                  onClick: async function() {
-                    try {
-                      await api("/ops/orders/" + encodeURIComponent(o.order_id) + "/fulfill", { method: "POST", body: { carrier: "UPS", tracking_number: "1Z-" + Date.now().toString(36).toUpperCase() } });
-                      state.msg = "Order shipped."; await loadSnapshot();
-                    } catch (e) { state.err = e.message; render(); }
-                  }
-                })
-              : o.status);
-          return [o.order_id.slice(0, 14), usd(o.total_cents), o.status, o.payment_status, act];
-        }))
-      ]));
+      if (!isStaff) {
+        nodes.push(renderRecentOrdersCard(s.orders));
+      } else {
+        nodes.push(el("div", { className: "card" }, [
+          el("h3", { text: "Orders & Fulfillment" }),
+          makeTable(["Order", "Total", "Status", "Payment", "Fulfillment", "Inspect"], s.orders.map(function(o) {
+            var shp = s.shipments.find(function(sh) { return sh.order_id === o.order_id; });
+            var act = shp ? (shp.carrier + " #" + shp.tracking_number)
+              : (hasPerm("fulfillment:ship") && o.status !== "fulfilled" && o.status !== "cancelled" && o.status !== "refunded"
+                ? el("button", {
+                    type: "button", className: "btn ghost", text: "Ship Order",
+                    onClick: async function() {
+                      try {
+                        await api("/ops/orders/" + encodeURIComponent(o.order_id) + "/fulfill", { method: "POST", body: { carrier: "UPS", tracking_number: "1Z-" + Date.now().toString(36).toUpperCase() } });
+                        state.msg = "Order shipped."; await loadSnapshot();
+                      } catch (e) { state.err = e.message; render(); }
+                    }
+                  })
+                : o.status);
+            var trackBtn = el("button", {
+              type: "button", className: "btn ghost", text: "Status & Timeline",
+              onClick: function() { navigateView("order", { order_id: o.order_id, order_token: o.tracking_token || "" }); }
+            });
+            return [o.order_id.slice(0, 14), usd(o.total_cents), o.status, o.payment_status, act, trackBtn];
+          }))
+        ]));
+      }
     } else if (state.tab === "tickets") {
       var listBox = el("div", { className: "card" }, [
         el("h3", { text: "Support Tickets (" + s.tickets.length + ")" })
@@ -740,12 +773,22 @@ __PORTAL_CART_SCRIPT__
   }
 
   function render() {
-    if (!state.token || !state.snapshot) renderAuth();
-    else renderWorkspace();
+    var focused = ["shop", "cart", "checkout", "order", "orders", "track"];
+    if (!state.token || !state.snapshot) {
+      renderAuth();
+    } else if (focused.indexOf(state.view) !== -1) {
+      renderPortalViewShell(null);
+    } else {
+      renderWorkspace();
+    }
   }
 
+  readUrlParams();
   loadSnapshot();
   loadPublicShop();
+  if (state.view === "order" && state.activeOrderId) {
+    void loadOrderTracking(state.activeOrderId, { orderToken: state.activeOrderToken, email: state.trackEmail });
+  }
 })();
 </script>
 </body>

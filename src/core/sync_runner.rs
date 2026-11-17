@@ -402,6 +402,12 @@ impl HeavensFabric {
                     rate_limited,
                     timeout,
                 };
+                let term_ev = self.stage_terminal_failure_event(
+                    tenant_id,
+                    run_id,
+                    &err_out.to_string(),
+                    timeout,
+                );
                 if timeout {
                     let _ = self.ledger.transition_run_status(
                         tenant_id,
@@ -419,29 +425,25 @@ impl HeavensFabric {
                         Some(format!("single-flight leader provider failure: {message}")),
                     );
                 }
-                self.publish_terminal_failure_event(
-                    tenant_id,
-                    run_id,
-                    &err_out.to_string(),
-                    timeout,
-                );
+                self.broadcast_terminal_event(tenant_id, run_id, term_ev);
                 return Err(err_out);
             }
             FlightJoinResult::BypassOrFailed(Some(other_err)) => {
                 let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
                 let _ = coord.release_lease(tenant_id, &lease_id);
+                let term_ev = self.stage_terminal_failure_event(
+                    tenant_id,
+                    run_id,
+                    &other_err.to_string(),
+                    false,
+                );
                 let _ = self.ledger.transition_run_status(
                     tenant_id,
                     run_id,
                     RunStatus::Failed,
                     Some(format!("single-flight leader failed: {other_err}")),
                 );
-                self.publish_terminal_failure_event(
-                    tenant_id,
-                    run_id,
-                    &other_err.to_string(),
-                    false,
-                );
+                self.broadcast_terminal_event(tenant_id, run_id, term_ev);
                 return Err(other_err);
             }
             FlightJoinResult::BypassOrFailed(None) => {
