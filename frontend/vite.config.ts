@@ -11,6 +11,27 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            if (id.includes("react-router")) return "vendor-router";
+            if (id.includes("lucide-react")) return "vendor-icons";
+            if (id.includes("react-dom") || id.includes("/react/")) return "vendor-react";
+            return "vendor";
+          }
+          if (
+            id.includes("cms-portal-source") ||
+            id.includes("cms-app-source") ||
+            id.includes("cms-templates")
+          ) {
+            return "studio-templates";
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

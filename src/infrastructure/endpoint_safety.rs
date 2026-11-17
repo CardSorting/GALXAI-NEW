@@ -29,7 +29,15 @@ fn is_forbidden_ip(ip: IpAddr, allow_loopback_http: bool) -> bool {
             }
             let segs = v6.segments();
             // Block NAT64 (64:ff9b::/96), IPv4-translated (::ffff:0:0/96 & ::ffff:0:0:0/96), 6to4 (2002::/16), Teredo (2001:0000::/32)
-            let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0 && segs[3] == 0;
+            let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b;
+            let is_v4_compat = !v6.is_unspecified()
+                && !v6.is_loopback()
+                && segs[0] == 0
+                && segs[1] == 0
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0;
             let is_v4_trans = (segs[0] == 0
                 && segs[1] == 0
                 && segs[2] == 0
@@ -44,7 +52,7 @@ fn is_forbidden_ip(ip: IpAddr, allow_loopback_http: bool) -> bool {
                     && segs[5] == 0);
             let is_6to4 = segs[0] == 0x2002;
             let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
-            if is_nat64 || is_v4_trans {
+            if is_nat64 || is_v4_compat || is_v4_trans {
                 let embedded = Ipv4Addr::new(
                     (segs[6] >> 8) as u8,
                     (segs[6] & 0xff) as u8,
@@ -111,6 +119,11 @@ pub fn validate_provider_endpoint(
     if is_http && !(allow_loopback_http && is_loopback_name) {
         return Err(FabricError::BadRequest(
             "cleartext http:// provider endpoints are forbidden; use https://".to_string(),
+        ));
+    }
+    if is_loopback_name && !allow_loopback_http {
+        return Err(FabricError::BadRequest(
+            "loopback provider endpoints are forbidden by SSRF policy".to_string(),
         ));
     }
 

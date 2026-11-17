@@ -70,6 +70,7 @@ if (useMock) {
 
 console.log("[local-dev] Starting GALXAI local Rust server on http://127.0.0.1:8080 ...");
 launch("galxai-local", "cargo", rustArgs, rootDir, {
+  GALXAI_TRUST_FORWARDED_HOST: "1",
   GALXAI_INTERNAL_SECRET:
     process.env.GALXAI_INTERNAL_SECRET ||
     "galxai-local-dev-internal-secret-0000000000000000000000000000",

@@ -592,6 +592,7 @@ pub trait ICmsOpsBridge: Send + Sync {
         &self,
         slug: &str,
         app_id: &str,
+        token: &str,
         product_id: &str,
     ) -> Result<crate::domain::types::CmsProduct, FabricError>;
     fn get_product_page(

@@ -117,17 +117,40 @@ impl Heav3nsPressBridge {
             .collect()
     }
 
+    fn redact_json_strings(val: &mut serde_json::Value) {
+        match val {
+            serde_json::Value::String(s) => *s = DeterministicSecretRedactor::redact(s),
+            serde_json::Value::Array(arr) => arr.iter_mut().for_each(Self::redact_json_strings),
+            serde_json::Value::Object(map) => {
+                map.values_mut().for_each(Self::redact_json_strings);
+            }
+            _ => {}
+        }
+    }
+
     fn sanitize_pages_with_micro(pages: Vec<CmsPageOverlay>) -> Vec<CmsPageOverlay> {
         pages
             .into_iter()
             .map(|mut p| {
                 p.title = DeterministicSecretRedactor::redact(&p.title);
+                p.badge = DeterministicSecretRedactor::redact(&p.badge);
                 p.summary = DeterministicSecretRedactor::redact(&p.summary);
                 p.body = p
                     .body
                     .into_iter()
                     .map(|b| DeterministicSecretRedactor::redact(&b))
                     .collect();
+                p.sections.iter_mut().for_each(Self::redact_json_strings);
+                for tr in p.translations.values_mut() {
+                    tr.title = DeterministicSecretRedactor::redact(&tr.title);
+                    tr.badge = DeterministicSecretRedactor::redact(&tr.badge);
+                    tr.summary = DeterministicSecretRedactor::redact(&tr.summary);
+                    tr.body = tr
+                        .body
+                        .iter()
+                        .map(|b| DeterministicSecretRedactor::redact(b))
+                        .collect();
+                }
                 p
             })
             .collect()
@@ -190,8 +213,7 @@ impl ICmsBridge for Heav3nsPressBridge {
 
         if self.load_app_coherent(tenant_id, &app_id).is_some() {
             return Err(FabricError::BadRequest(format!(
-                "CMS app '{}' already exists for tenant '{}'",
-                app_id, tenant_id
+                "CMS app '{app_id}' already exists for tenant '{tenant_id}'"
             )));
         }
 
@@ -299,6 +321,25 @@ impl ICmsBridge for Heav3nsPressBridge {
 
         app.micro_revision += 1;
         app.updated_at = Utc::now();
+
+        if app.published.is_some() {
+            app.pages = self.normalize_pages_via_press(tenant_id, &app.pages)?;
+            let bundle_payload = serde_json::to_vec(&serde_json::json!({
+                "runtime": "HEAV3NS-PRESS",
+                "micro_engine": "HEAV3NS-MICRO",
+                "tenant_id": tenant_id,
+                "app_id": app_id,
+                "micro_revision": app.micro_revision,
+                "files": app.files,
+                "pages": app.pages,
+            }))
+            .map_err(|e| FabricError::BadRequest(format!("failed to serialize CMS bundle: {e}")))?;
+            let (_, bundle_cas_hash) = self.r2.put_cas_blob(tenant_id, bundle_payload);
+            if let Some(ref mut pub_rec) = app.published {
+                pub_rec.micro_revision = app.micro_revision;
+                pub_rec.bundle_cas_hash = bundle_cas_hash;
+            }
+        }
 
         self.persist_app_coherent(&app)?;
         Ok(app)
@@ -530,6 +571,13 @@ impl ICmsBridge for Heav3nsPressBridge {
             .as_ref()
             .ok_or_else(|| FabricError::ArtifactNotFound(format!("published CMS site '{slug}'")))?;
 
+        let visible_items = app
+            .pages
+            .iter()
+            .filter(|p| p.nav_placement.as_deref() != Some("hidden"))
+            .cloned()
+            .collect();
+
         Ok(CmsSyndicationFeed {
             runtime: app.runtime_manifest.runtime.clone(),
             micro_engine: publish.micro_engine.clone(),
@@ -537,7 +585,7 @@ impl ICmsBridge for Heav3nsPressBridge {
             slug: publish.slug.clone(),
             site_title: app.name.clone(),
             bundle_cas_hash: publish.bundle_cas_hash.clone(),
-            items: app.pages.clone(),
+            items: visible_items,
             generated_at: Utc::now(),
         })
     }

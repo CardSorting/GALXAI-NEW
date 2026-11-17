@@ -3,7 +3,7 @@ import { isTerminalRunEvent, safeJsonParse } from "./shared";
 import type { Env } from "./worker";
 
 export class StreamHubDO {
-  private sseSubscribers = new Set<WritableStreamDefaultWriter<Uint8Array>>();
+  private sseSubscribers = new Set<ReadableStreamDefaultController<Uint8Array>>();
   private encoder = new TextEncoder();
   private lastHeartbeatMs = 0;
 
@@ -43,7 +43,7 @@ export class StreamHubDO {
         this.state.waitUntil(
           this.env.DB.prepare(
             `UPDATE execution_runs SET heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-             WHERE run_id = ?1 AND tenant_id = ?2 AND status = 'Streaming'`
+             WHERE run_id = ?1 AND tenant_id = ?2 AND UPPER(status) = 'STREAMING'`
           )
             .bind(pubRunId, pubTenantId)
             .run()
@@ -67,16 +67,20 @@ export class StreamHubDO {
         `id: ${inserted.id}\nevent: ${body.event}\ndata: ${JSON.stringify(frameObj)}\n\n`
       );
       const terminal = isTerminalRunEvent(body.event);
-      for (const writer of this.sseSubscribers) {
-        writer
-          .write(sseFrame)
-          .then(() => {
-            if (terminal) {
-              this.sseSubscribers.delete(writer);
-              return writer.close().catch(() => {});
+      for (const ctrl of this.sseSubscribers) {
+        try {
+          ctrl.enqueue(sseFrame);
+          if (terminal) {
+            this.sseSubscribers.delete(ctrl);
+            try {
+              ctrl.close();
+            } catch {
+              // stream already closed
             }
-          })
-          .catch(() => this.sseSubscribers.delete(writer));
+          }
+        } catch {
+          this.sseSubscribers.delete(ctrl);
+        }
       }
       for (const ws of this.state.getWebSockets()) {
         try {
@@ -114,33 +118,51 @@ export class StreamHubDO {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Standard SSE stream with backlog replay
-    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-    const writer = writable.getWriter();
-    let sawTerminal = false;
-    for (const row of backlog) {
-      if (isTerminalRunEvent(row.event)) {
-        sawTerminal = true;
+    // Standard SSE stream with synchronous backlog enqueue (avoids TransformStream backpressure deadlock)
+    let activeCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const readable = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        activeCtrl = controller;
+        let sawTerminal = false;
+        for (const row of backlog) {
+          if (isTerminalRunEvent(row.event)) {
+            sawTerminal = true;
+          }
+          const payload = JSON.stringify({
+            id: row.id,
+            event: row.event,
+            data: safeJsonParse(row.data),
+            created_at: row.created_at,
+          });
+          controller.enqueue(
+            this.encoder.encode(`id: ${row.id}\nevent: ${row.event}\ndata: ${payload}\n\n`)
+          );
+        }
+        if (sawTerminal) {
+          controller.close();
+          activeCtrl = null;
+          return;
+        }
+        this.sseSubscribers.add(controller);
+      },
+      cancel: () => {
+        if (activeCtrl) {
+          this.sseSubscribers.delete(activeCtrl);
+          activeCtrl = null;
+        }
+      },
+    });
+    request.signal?.addEventListener("abort", () => {
+      if (activeCtrl) {
+        this.sseSubscribers.delete(activeCtrl);
+        try {
+          activeCtrl.close();
+        } catch {
+          // ignore already closed controller
+        }
+        activeCtrl = null;
       }
-      const payload = JSON.stringify({
-        id: row.id,
-        event: row.event,
-        data: safeJsonParse(row.data),
-        created_at: row.created_at,
-      });
-      await writer.write(
-        this.encoder.encode(`id: ${row.id}\nevent: ${row.event}\ndata: ${payload}\n\n`)
-      );
-    }
-    if (sawTerminal) {
-      await writer.close().catch(() => {});
-    } else {
-      this.sseSubscribers.add(writer);
-      request.signal?.addEventListener("abort", () => {
-        this.sseSubscribers.delete(writer);
-        writer.close().catch(() => {});
-      });
-    }
+    });
 
     return new Response(readable, {
       headers: {
@@ -194,10 +216,15 @@ export class GalxaiContainer {
       const targetUrl = `${targetBase}${incoming.pathname}${incoming.search}`;
       const hasBody = request.method !== "GET" && request.method !== "HEAD";
       try {
+        const fwdHeaders = new Headers(request.headers);
+        const origHost = request.headers.get("host");
+        if (origHost && !fwdHeaders.has("x-forwarded-host")) {
+          fwdHeaders.set("x-forwarded-host", origHost);
+        }
         return await fetch(
           new Request(targetUrl, {
             method: request.method,
-            headers: request.headers,
+            headers: fwdHeaders,
             body: hasBody ? request.body : undefined,
           })
         );
@@ -260,8 +287,10 @@ export class CmsCoordinationDO {
         deleted ? 1 : 0
       )
       .one();
-    this.state.storage.sql.exec(`DELETE FROM coord_changes WHERE seq <= ?1`, seq - 2000);
-    const frame = JSON.stringify({ seq, key: stateKey, version, deleted });
+    if (seq > 2000 && seq % 250 === 0) {
+      this.state.storage.sql.exec(`DELETE FROM coord_changes WHERE seq <= ?1`, seq - 2000);
+    }
+    const frame = JSON.stringify({ seq, state_key: stateKey, key: stateKey, version, deleted });
     for (const ws of this.state.getWebSockets()) {
       try {
         ws.send(frame);

@@ -95,7 +95,8 @@ impl R2ObjectStore {
         false
     }
 
-    /// Collects all lowercase CAS hashes referenced by any tenant run manifest in RAM or on disk.
+    /// Collects all lowercase CAS hashes referenced by any tenant run manifest, input, or result
+    /// in RAM or on disk so in-flight runs cannot have their blobs evicted before manifest write.
     fn collect_referenced_cas_hashes(
         objects: &std::collections::HashMap<String, Vec<u8>>,
         tenant_id: &str,
@@ -104,24 +105,35 @@ impl R2ObjectStore {
         let prefix = format!("tenants/{tenant_id}/runs/");
         let mut referenced = HashSet::new();
         for (k, v) in objects.iter() {
-            if k.starts_with(&prefix) && k.ends_with("/manifest.json") {
+            if !k.starts_with(&prefix) {
+                continue;
+            }
+            if k.ends_with("/manifest.json") {
                 if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(v) {
                     referenced.insert(manifest.input_checksum_sha256.to_ascii_lowercase());
                     referenced.insert(manifest.result_checksum_sha256.to_ascii_lowercase());
                 }
+            } else if k.ends_with("/input.json") || k.ends_with("/result.json") {
+                referenced.insert(sha256_hex(v));
             }
         }
         if let Some(root) = root_dir {
             if let Some(runs_dir) = Self::safe_object_path(root, &prefix) {
                 if let Ok(entries) = std::fs::read_dir(runs_dir) {
                     for entry in entries.flatten() {
-                        let mpath = entry.path().join("manifest.json");
-                        if let Ok(bytes) = std::fs::read(mpath) {
+                        let run_dir = entry.path();
+                        let mpath = run_dir.join("manifest.json");
+                        if let Ok(bytes) = std::fs::read(&mpath) {
                             if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(&bytes) {
                                 referenced
                                     .insert(manifest.input_checksum_sha256.to_ascii_lowercase());
                                 referenced
                                     .insert(manifest.result_checksum_sha256.to_ascii_lowercase());
+                            }
+                        }
+                        for leaf in ["input.json", "result.json"] {
+                            if let Ok(bytes) = std::fs::read(run_dir.join(leaf)) {
+                                referenced.insert(sha256_hex(&bytes));
                             }
                         }
                     }
@@ -149,7 +161,7 @@ impl R2ObjectStore {
         }
         let hash_lower = hash_hex.to_ascii_lowercase();
         let key = Self::cas_key(tenant_id, &hash_lower);
-        let removed = {
+        let removed_ram = {
             let mut guard = self.objects.write();
             if Self::collect_referenced_cas_hashes(&guard, tenant_id, self.root_dir.as_deref())
                 .contains(&hash_lower)
@@ -160,15 +172,19 @@ impl R2ObjectStore {
             }
             guard.remove(&key).is_some()
         };
-        if removed {
+        let existed_on_disk = self
+            .root_dir
+            .as_deref()
+            .and_then(|root| Self::safe_object_path(root, &key))
+            .is_some_and(|p| p.is_file());
+        if removed_ram || existed_on_disk {
             self.remove_persisted_object(&key);
         }
-        Ok(removed)
+        Ok(removed_ram || existed_on_disk)
     }
 
     /// Single-pass O(N) garbage collection: collects all referenced hashes across tenant manifests,
-    /// removes unreferenced CAS blobs atomically in memory, and then purges persisted copies outside
-    /// the write lock.
+    /// removes unreferenced CAS blobs atomically in memory, and then purges persisted copies on disk.
     pub fn garbage_collect_cas_blobs(&self, tenant_id: &str) -> Result<Vec<String>, FabricError> {
         let cas_prefix = format!("tenants/{tenant_id}/cas/");
         let mut to_purge = Vec::new();
@@ -177,7 +193,7 @@ impl R2ObjectStore {
             let mut guard = self.objects.write();
             let referenced =
                 Self::collect_referenced_cas_hashes(&guard, tenant_id, self.root_dir.as_deref());
-            let candidates: Vec<(String, String)> = guard
+            let mut candidates: Vec<(String, String)> = guard
                 .keys()
                 .filter_map(|k| {
                     k.strip_prefix(&cas_prefix).and_then(|hash| {
@@ -190,11 +206,28 @@ impl R2ObjectStore {
                     })
                 })
                 .collect();
-            for (key, hash) in candidates {
-                if guard.remove(&key).is_some() {
-                    to_purge.push(key);
-                    deleted_hashes.push(hash);
+            if let Some(root) = self.root_dir.as_deref() {
+                if let Some(cas_dir) = Self::safe_object_path(root, &cas_prefix) {
+                    if let Ok(entries) = std::fs::read_dir(cas_dir) {
+                        for entry in entries.flatten() {
+                            if let Some(name) = entry.file_name().to_str() {
+                                if Self::is_valid_sha256_hex(name)
+                                    && !referenced.contains(&name.to_ascii_lowercase())
+                                {
+                                    let key = format!("{cas_prefix}{name}");
+                                    if !candidates.iter().any(|(k, _)| k == &key) {
+                                        candidates.push((key, name.to_string()));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            for (key, hash) in candidates {
+                let _ = guard.remove(&key);
+                to_purge.push(key);
+                deleted_hashes.push(hash);
             }
         }
         for key in to_purge {

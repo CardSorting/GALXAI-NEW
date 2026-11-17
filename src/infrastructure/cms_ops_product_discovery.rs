@@ -258,6 +258,8 @@ impl CmsOpsStore {
         let cart_subtotal: i64 = cart.items.iter().fold(0i64, |acc, it| {
             acc.saturating_add(it.unit_price_cents.saturating_mul(it.quantity.max(1)))
         });
+        let customer_segment =
+            Self::resolve_cart_customer_segment(state, cart.customer_user_id.as_deref());
         let mut lines = Vec::with_capacity(cart.items.len());
         let mut overall = CartRevalidationStatus::CurrentValid;
         for item in &cart.items {
@@ -273,7 +275,7 @@ impl CmsOpsStore {
                     .unwrap_or_else(|| storefront_id.to_string()),
                 market: item.market.clone().unwrap_or_else(|| market.to_string()),
                 currency: currency.to_string(),
-                customer_segment: None,
+                customer_segment: customer_segment.clone(),
                 quantity: item.quantity,
                 promo_code: eff_promo.clone(),
                 selections: item
@@ -368,9 +370,23 @@ impl CmsOpsStore {
         &self,
         slug: &str,
         app_id: &str,
+        token: &str,
         product_id: &str,
     ) -> Result<CmsProduct, FabricError> {
-        let state = self.load_for_read(slug, app_id)?;
+        let site_lock = self.site_lock(slug);
+        let _guard = site_lock
+            .lock()
+            .map_err(|p| FabricError::Internal(p.to_string()))?;
+        let mut state = self.load_for_write(slug, app_id);
+        let _ = self.authorize_and_audit(
+            slug,
+            &mut state,
+            token,
+            "products.detail.read",
+            "product",
+            Some(product_id),
+            crate::domain::types::CmsPermission::CatalogRead,
+        )?;
         state
             .products
             .iter()

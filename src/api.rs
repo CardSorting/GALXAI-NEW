@@ -78,7 +78,7 @@ fn resolve_allowed_cors_origin(origin: &str) -> Option<HeaderValue> {
     if entries.contains(&"*") {
         return Some(HeaderValue::from_static("*"));
     }
-    if entries.iter().any(|allowed| *allowed == origin) {
+    if entries.contains(&origin) {
         return HeaderValue::from_str(origin).ok();
     }
     None
@@ -419,29 +419,36 @@ async fn get_run_events_handler(
 
     // Subscribe before replaying so no live event is lost across the boundary.
     let mut rx = fabric.stream_hub.subscribe(&tenant_id, &run_id);
-    let replayed = match fabric.replay_events(&tenant_id, &run_id, last_event_id) {
+    let mut replayed = match fabric.replay_events(&tenant_id, &run_id, last_event_id) {
         Ok(evs) => evs,
-        Err(e) => {
-            fabric.stream_hub.close_run(&tenant_id, &run_id);
-            return map_error(e);
-        }
+        Err(e) => return map_error(e),
     };
     let latest_run = fabric
         .ledger
         .get_run_for_tenant(&tenant_id, &run_id)
         .unwrap_or(run);
 
-    let is_terminal_now = latest_run.status.is_terminal()
-        || latest_run.status == crate::domain::RunStatus::Unknown
-        || replayed.iter().any(|ev| {
+    let has_terminal_event = |evs: &[crate::domain::RunEvent]| {
+        evs.iter().any(|ev| {
             matches!(
                 ev.event.as_str(),
                 "run.completed" | "run.failed" | "run.unknown"
             )
-        });
-    if is_terminal_now {
-        fabric.stream_hub.close_run(&tenant_id, &run_id);
+        })
+    };
+    if !has_terminal_event(&replayed)
+        && (latest_run.status.is_terminal()
+            || latest_run.status == crate::domain::RunStatus::Unknown)
+    {
+        if let Ok(fresh) = fabric.replay_events(&tenant_id, &run_id, last_event_id) {
+            replayed = fresh;
+        }
     }
+    let is_terminal_now = has_terminal_event(&replayed)
+        || matches!(
+            latest_run.status,
+            crate::domain::RunStatus::Rejected | crate::domain::RunStatus::Unavailable
+        );
 
     let sse_stream = stream! {
         let mut high_water = last_event_id.unwrap_or(0);
@@ -553,6 +560,11 @@ async fn get_run_manifest_handler(
         Err(e) => return map_error(e),
     };
 
+    maybe_sync_ledger(&fabric).await;
+    if let Err(e) = fabric.ledger.get_run_for_tenant(&tenant_id, &run_id) {
+        return map_error(e);
+    }
+
     match fabric.r2.load_manifest_async(&tenant_id, &run_id).await {
         Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
         Err(e) => map_error(e),
@@ -654,12 +666,12 @@ async fn get_cache_stats_handler(
     State(fabric): State<HeavensFabric>,
     headers: HeaderMap,
 ) -> Response {
-    let _tenant_id = match extract_tenant(&headers, &fabric) {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
     };
 
-    let stats = fabric.joyride_stats();
+    let stats = fabric.joyride_stats_for_tenant(&tenant_id);
     let efficiency = fabric.efficiency_metrics();
     (
         StatusCode::OK,

@@ -466,10 +466,12 @@ impl HeavensFabric {
                 .mark_outbox_dispatched(&entry.tenant_id, &entry.run_id, &entry.entry_id)
                 .is_ok()
             {
-                self.queue.enqueue(QueueMessage {
-                    tenant_id: entry.tenant_id.clone(),
-                    run_id: entry.run_id.clone(),
-                });
+                if !self.queue.contains_run(&entry.tenant_id, &entry.run_id) {
+                    self.queue.enqueue(QueueMessage {
+                        tenant_id: entry.tenant_id.clone(),
+                        run_id: entry.run_id.clone(),
+                    });
+                }
                 count += 1;
             }
         }
@@ -496,6 +498,13 @@ impl HeavensFabric {
 
     pub fn joyride_stats(&self) -> crate::core::joyride::JoyRideCacheStats {
         self.joyride.stats()
+    }
+
+    pub fn joyride_stats_for_tenant(
+        &self,
+        tenant_id: &str,
+    ) -> crate::core::joyride::JoyRideCacheStats {
+        self.joyride.stats_for_tenant(tenant_id)
     }
 
     pub fn build_submission_response(run: &ExecutionRun) -> RunSubmissionResponse {

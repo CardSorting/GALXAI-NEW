@@ -28,9 +28,15 @@ pub(crate) struct LedgerState {
     pub(crate) attributions: Vec<AttributionRecord>,
     #[serde(default)]
     pub(crate) tier_assignments: HashMap<String, AccountTierQuota>,
-    #[serde(default)]
+    #[serde(
+        default,
+        with = "crate::infrastructure::ledger_snapshot::tuple_key_map"
+    )]
     pub(crate) tenant_daily_usage: HashMap<(String, String), (u64, u64)>,
-    #[serde(default)]
+    #[serde(
+        default,
+        with = "crate::infrastructure::ledger_snapshot::tuple_key_map"
+    )]
     pub(crate) shard_quotas: HashMap<(String, String), ShardQuotaState>,
 }
 
@@ -51,7 +57,9 @@ pub(crate) struct PersistedLedgerSnapshot<'a> {
     pub(crate) outbox: &'a Vec<OutboxDispatchEntry>,
     pub(crate) attributions: &'a Vec<AttributionRecord>,
     pub(crate) tier_assignments: &'a HashMap<String, AccountTierQuota>,
+    #[serde(with = "crate::infrastructure::ledger_snapshot::tuple_key_map")]
     pub(crate) tenant_daily_usage: &'a HashMap<(String, String), (u64, u64)>,
+    #[serde(with = "crate::infrastructure::ledger_snapshot::tuple_key_map")]
     pub(crate) shard_quotas: &'a HashMap<(String, String), ShardQuotaState>,
 }
 
@@ -68,9 +76,15 @@ pub(crate) struct LoadedLedgerSnapshot {
     pub(crate) attributions: Vec<AttributionRecord>,
     #[serde(default)]
     pub(crate) tier_assignments: HashMap<String, AccountTierQuota>,
-    #[serde(default)]
+    #[serde(
+        default,
+        with = "crate::infrastructure::ledger_snapshot::tuple_key_map"
+    )]
     pub(crate) tenant_daily_usage: HashMap<(String, String), (u64, u64)>,
-    #[serde(default)]
+    #[serde(
+        default,
+        with = "crate::infrastructure::ledger_snapshot::tuple_key_map"
+    )]
     pub(crate) shard_quotas: HashMap<(String, String), ShardQuotaState>,
 }
 
@@ -140,6 +154,12 @@ const WAL_COMPACTION_THRESHOLD: usize = 250;
 /// D1 Run Ledger & Control Plane system of record with transactional outbox.
 /// When opened with a `data_dir`, mutations are appended O(1) to `d1_wal.jsonl` and
 /// periodically compacted into `d1_ledger.json`.
+type CfD1WriteSender = Arc<
+    std::sync::Mutex<
+        Option<tokio::sync::mpsc::UnboundedSender<Vec<(String, Vec<serde_json::Value>)>>>,
+    >,
+>;
+
 #[derive(Debug, Clone, Default)]
 pub struct D1Ledger {
     pub(crate) state: SharedState<LedgerState>,
@@ -147,11 +167,7 @@ pub struct D1Ledger {
     pub(crate) wal_path: Option<PathBuf>,
     pub(crate) wal_count: Arc<AtomicUsize>,
     pub(crate) cf_d1: Option<Arc<CloudflareD1Client>>,
-    pub(crate) cf_write_tx: Arc<
-        std::sync::Mutex<
-            Option<tokio::sync::mpsc::UnboundedSender<Vec<(String, Vec<serde_json::Value>)>>>,
-        >,
-    >,
+    pub(crate) cf_write_tx: CfD1WriteSender,
 }
 
 impl D1Ledger {
@@ -574,7 +590,7 @@ impl D1Ledger {
         if let Some(msg) = error_message {
             run.error_message = Some(msg);
         }
-        if target.is_terminal() {
+        if target.is_terminal() && run.completed_at.is_none() {
             run.completed_at = Some(Utc::now());
         }
         let updated = run.clone();

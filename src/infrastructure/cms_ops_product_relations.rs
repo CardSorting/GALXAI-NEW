@@ -94,13 +94,19 @@ impl CmsOpsStore {
                 "source product not found".to_string(),
             ));
         };
-        if !state
+        let Some(target_prod) = state
             .products
             .iter()
-            .any(|p| p.product_id == req.target_product_id)
-        {
+            .find(|p| p.product_id == req.target_product_id)
+            .cloned()
+        else {
             return Err(FabricError::NotFound(
                 "target product not found".to_string(),
+            ));
+        };
+        if target_prod.publish_state == PublishState::Retired || !target_prod.active {
+            return Err(FabricError::Conflict(
+                "cannot merge into a retired or inactive target product".to_string(),
             ));
         }
         state.products[src_idx].publish_state = PublishState::Retired;
@@ -108,6 +114,15 @@ impl CmsOpsStore {
         state.products[src_idx].active = false;
         state.products[src_idx].retired_into_product_id = Some(req.target_product_id.clone());
         state.products[src_idx].version = state.products[src_idx].version.saturating_add(1);
+        let retired_src = state.products[src_idx].clone();
+        Self::sync_search_projection_doc(&mut state, &retired_src, 0);
+        Self::emit_product_event(
+            &mut state,
+            ProductEventKind::ProductRetired,
+            &req.source_product_id,
+            retired_src.version,
+            format!("Merged into {}", req.target_product_id),
+        );
         for entry in state
             .slug_registry
             .iter_mut()
@@ -116,14 +131,8 @@ impl CmsOpsStore {
             entry.product_id = req.target_product_id.clone();
             entry.is_canonical = false;
         }
-        let target = state
-            .products
-            .iter()
-            .find(|p| p.product_id == req.target_product_id)
-            .cloned()
-            .ok_or_else(|| FabricError::NotFound("target product not found".to_string()))?;
         self.save_state(slug, state)?;
-        Ok(target)
+        Ok(target_prod)
     }
 
     pub(crate) fn create_product_relationship_impl(

@@ -211,7 +211,6 @@ export function isPublicCmsSiteRoute(pathname: string): boolean {
     rest === "/preview" ||
     rest === "/bio" ||
     rest === "/portal" ||
-    rest === "/admin" ||
     rest === "/qr.svg" ||
     rest === "/contact.vcf" ||
     rest === "/feed.json" ||

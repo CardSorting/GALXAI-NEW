@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS tenants (
     tenant_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     slug TEXT NOT NULL UNIQUE,
-    plan_tier TEXT NOT NULL DEFAULT 'standard' CHECK (plan_tier IN ('free', 'standard', 'enterprise')),
+    plan_tier TEXT NOT NULL DEFAULT 'standard' CHECK (plan_tier IN ('free', 'standard', 'pro', 'enterprise')),
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

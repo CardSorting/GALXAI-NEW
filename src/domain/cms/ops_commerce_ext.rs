@@ -370,9 +370,17 @@ pub fn apply_carrier_tracking_event(
     shipment.events.sort_by_key(|e| e.occurred_at);
     if let Some(latest) = shipment.events.last() {
         shipment.shipment_status = latest.status;
-        shipment.status = format!("{:?}", latest.status).to_ascii_lowercase();
+        shipment.status = match latest.status {
+            ShipmentStatus::LabelCreated => "label_created",
+            ShipmentStatus::InTransit => "in_transit",
+            ShipmentStatus::OutForDelivery => "out_for_delivery",
+            ShipmentStatus::Delivered => "delivered",
+            ShipmentStatus::Exception => "exception",
+            ShipmentStatus::Returned => "returned",
+        }
+        .to_string();
     }
-    if conflict.is_some() && next == ShipmentStatus::Exception {
+    if conflict.is_some() {
         shipment.shipment_status = ShipmentStatus::Exception;
         shipment.status = "exception".to_string();
     }

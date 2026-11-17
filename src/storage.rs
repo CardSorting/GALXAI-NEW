@@ -22,13 +22,15 @@ use crate::plumbing::sync::SharedState;
 /// R2 Object Store abstraction representing Cloudflare R2 with strong read-after-write
 /// consistency and conditional write semantics (`put_if_absent`).
 /// When opened with a `root_dir`, all writes and deletes are atomically persisted to disk.
+type CfR2WriteSender = Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, Vec<u8>)>>>>;
+
 #[derive(Clone, Default)]
 pub struct R2ObjectStore {
     pub(crate) objects: SharedState<HashMap<String, Vec<u8>>>,
     pub(crate) cf_etags: SharedState<HashMap<String, String>>,
     pub(crate) root_dir: Option<PathBuf>,
     pub(crate) cf_r2: Option<Arc<CloudflareR2Client>>,
-    cf_write_tx: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, Vec<u8>)>>>>,
+    cf_write_tx: CfR2WriteSender,
     selective_cas_min_bytes: Option<usize>,
 }
 
@@ -523,10 +525,15 @@ impl R2ObjectStore {
                         let path = entry.path();
                         if path.is_file() {
                             if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                                if name.contains(".tmp.") || !name.ends_with(".json") {
+                                    continue;
+                                }
                                 let key = format!("{prefix}{name}");
-                                if !write_guard.contains_key(&key) {
+                                if let std::collections::hash_map::Entry::Vacant(e) =
+                                    write_guard.entry(key)
+                                {
                                     if let Ok(bytes) = fs::read(&path) {
-                                        write_guard.insert(key, bytes);
+                                        e.insert(bytes);
                                     }
                                 }
                             }
@@ -538,7 +545,7 @@ impl R2ObjectStore {
         let guard = self.objects.read();
         let mut keys: Vec<String> = guard
             .keys()
-            .filter(|k| k.starts_with(&prefix))
+            .filter(|k| k.starts_with(&prefix) && !k.contains(".tmp.") && k.ends_with(".json"))
             .cloned()
             .collect();
         keys.sort();

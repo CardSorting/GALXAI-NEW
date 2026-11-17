@@ -17,6 +17,7 @@ use crate::storage::R2ObjectStore;
 const MAX_TRACKED_VISITOR_HASHES: usize = 10_000;
 const MAX_DAILY_BUCKETS: usize = 30;
 const MAX_REFERRER_KEYS: usize = 100;
+const MAX_PAGE_VIEW_KEYS: usize = 500;
 
 #[derive(Clone)]
 pub(crate) struct CmsAnalyticsStore {
@@ -60,22 +61,34 @@ impl CmsAnalyticsStore {
         if let Some(ref coord) = self.coordinator {
             if let Ok(Some(bytes)) = coord.get_bytes_sync(&Self::coord_key(slug)) {
                 if let Ok(parsed) = serde_json::from_slice::<CmsSiteAnalytics>(&bytes) {
-                    self.cache.write().insert(slug.to_string(), parsed.clone());
-                    return parsed;
+                    if parsed.app_id == app_id {
+                        self.cache.write().insert(slug.to_string(), parsed.clone());
+                        return parsed;
+                    }
+                    return CmsSiteAnalytics::empty(app_id, slug);
                 }
             }
         }
         let key = Self::r2_key(slug);
-        if self.r2.has_cloudflare() || !self.cache.read().contains_key(slug) {
+        if self.r2.has_cloudflare()
+            || self
+                .cache
+                .read()
+                .get(slug)
+                .is_none_or(|cached| cached.app_id != app_id)
+        {
             if let Ok(bytes) = self.r2.get_bytes_fresh(&key) {
                 if let Ok(parsed) = serde_json::from_slice::<CmsSiteAnalytics>(&bytes) {
-                    self.cache.write().insert(slug.to_string(), parsed.clone());
-                    return parsed;
+                    if parsed.app_id == app_id {
+                        self.cache.write().insert(slug.to_string(), parsed.clone());
+                        return parsed;
+                    }
+                    return CmsSiteAnalytics::empty(app_id, slug);
                 }
             }
         }
-        if let Some(existing) = self.cache.read().get(slug).cloned() {
-            return existing;
+        if let Some(existing) = self.cache.read().get(slug).filter(|c| c.app_id == app_id) {
+            return existing.clone();
         }
         CmsSiteAnalytics::empty(app_id, slug)
     }
@@ -154,10 +167,26 @@ impl CmsAnalyticsStore {
         let mut record = self.load(app_id, slug);
         record.app_id = app_id.to_string();
         record.total_visits += 1;
-        if page_slug == "bio" {
+        let page_key: String = page_slug
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect();
+        let page_key = if page_key.is_empty() {
+            "home".to_string()
+        } else {
+            page_key
+        };
+        if page_key == "bio" {
             record.bio_visits += 1;
         }
-        *record.page_views.entry(page_slug.to_string()).or_insert(0) += 1;
+        if record.page_views.contains_key(&page_key) || record.page_views.len() < MAX_PAGE_VIEW_KEYS
+        {
+            *record.page_views.entry(page_key).or_insert(0) += 1;
+        } else {
+            *record.page_views.entry("other".to_string()).or_insert(0) += 1;
+        }
 
         let ref_key = normalize_referrer_host(referrer);
         if record.referrer_counts.contains_key(&ref_key)

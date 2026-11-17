@@ -15,6 +15,8 @@ use crate::domain::types::{
 };
 use crate::infrastructure::cms_ops::{CmsOpsStore, MAX_CLOSED_RESERVATIONS};
 
+type CoalescedOrderLineKey = (String, Option<String>, BTreeMap<String, String>);
+
 impl CmsOpsStore {
     pub(crate) fn sweep_expired_reservations_inner(
         state: &mut OpsSiteState,
@@ -41,17 +43,18 @@ impl CmsOpsStore {
             }
         }
         let count = expired_releases.len();
-        for (oid, pid, wh, qty) in expired_releases {
+        for (oid, pid, wh, qty) in &expired_releases {
             Self::push_movement(
                 state,
-                &pid,
-                &wh,
+                pid,
+                wh,
                 MovementKind::ExpireRelease,
-                qty,
+                *qty,
                 Some(oid.clone()),
                 format!("Expired reservation released for {oid}"),
                 "system",
             );
+            Self::sync_search_projection_for_product(state, pid);
         }
         Self::prune_closed_reservations(state);
         count
@@ -174,32 +177,40 @@ impl CmsOpsStore {
             ));
         }
 
-        // Coalesce duplicate SKUs in a single order to prevent multi-line overselling.
-        let mut coalesced: BTreeMap<(String, Option<String>), (i64, BTreeMap<String, String>)> =
-            BTreeMap::new();
+        // Coalesce identical `(product_id, variant_id, selections)` lines while tracking
+        // per-product and per-variant totals to prevent split-line overselling or bound bypass.
+        let mut coalesced: BTreeMap<CoalescedOrderLineKey, i64> = BTreeMap::new();
+        let mut product_qty_totals: BTreeMap<String, i64> = BTreeMap::new();
+        let mut variant_qty_totals: BTreeMap<(String, Option<String>), i64> = BTreeMap::new();
         for item in &req.items {
             if item.quantity <= 0 {
                 return Err(FabricError::BadRequest("quantity must be > 0".to_string()));
             }
-            let key = (item.product_id.clone(), item.variant_id.clone());
-            let entry = coalesced
-                .entry(key)
-                .or_insert_with(|| (0, item.selections.clone()));
-            entry.0 = entry
-                .0
+            let key = (
+                item.product_id.clone(),
+                item.variant_id.clone(),
+                item.selections.clone(),
+            );
+            let entry = coalesced.entry(key).or_insert(0);
+            *entry = entry
                 .checked_add(item.quantity)
                 .ok_or_else(|| FabricError::BadRequest("order quantity overflows".to_string()))?;
-        }
-        let mut product_qty_totals: BTreeMap<String, i64> = BTreeMap::new();
-        for ((product_id, _), (quantity, _)) in &coalesced {
-            let entry = product_qty_totals.entry(product_id.clone()).or_insert(0);
-            *entry = entry
-                .checked_add(*quantity)
+            let pt = product_qty_totals
+                .entry(item.product_id.clone())
+                .or_insert(0);
+            *pt = pt
+                .checked_add(item.quantity)
+                .ok_or_else(|| FabricError::BadRequest("order quantity overflows".to_string()))?;
+            let vt = variant_qty_totals
+                .entry((item.product_id.clone(), item.variant_id.clone()))
+                .or_insert(0);
+            *vt = vt
+                .checked_add(item.quantity)
                 .ok_or_else(|| FabricError::BadRequest("order quantity overflows".to_string()))?;
         }
 
         let mut lines = Vec::with_capacity(coalesced.len());
-        for ((product_id, variant_id), (quantity, selections)) in &coalesced {
+        for ((product_id, variant_id, selections), quantity) in &coalesced {
             let prod = state
                 .products
                 .iter()
@@ -220,36 +231,50 @@ impl CmsOpsStore {
                 .as_ref()
                 .map(|s| s.content.title.as_str())
                 .unwrap_or(&prod.title);
-            let (mut base_unit_price, line_sku, line_title, chosen_var_id, var_ver) =
-                if let Some(vid) = variant_id.as_deref().filter(|s| !s.trim().is_empty()) {
-                    let var = prod
-                        .variants
-                        .iter()
-                        .find(|v| v.variant_id == vid && !v.retired)
-                        .ok_or_else(|| {
-                            FabricError::Conflict(format!("variant '{vid}' unavailable or retired"))
-                        })?;
-                    (
-                        var.price_cents,
-                        var.sku.clone(),
-                        format!("{pub_title} ({})", var.label),
-                        Some(var.variant_id.clone()),
-                        var.version,
-                    )
-                } else {
-                    let pub_price = prod
-                        .published_snapshot
-                        .as_ref()
-                        .map(|s| s.price_cents)
-                        .unwrap_or(prod.price_cents);
-                    (
-                        pub_price,
-                        prod.sku.clone(),
-                        pub_title.to_string(),
-                        None,
-                        prod.version,
-                    )
-                };
+            let total_var_qty = variant_qty_totals
+                .get(&(product_id.clone(), variant_id.clone()))
+                .copied()
+                .unwrap_or(*quantity);
+            let (mut base_unit_price, line_sku, line_title, chosen_var_id, var_ver) = if let Some(
+                vid,
+            ) =
+                variant_id.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                let var = prod
+                    .variants
+                    .iter()
+                    .find(|v| v.variant_id == vid && !v.retired)
+                    .ok_or_else(|| {
+                        FabricError::Conflict(format!("variant '{vid}' unavailable or retired"))
+                    })?;
+                let min_q = var.min_qty.max(1);
+                if total_var_qty < min_q || var.max_qty.is_some_and(|mx| total_var_qty > mx) {
+                    return Err(FabricError::BadRequest(format!(
+                            "variant '{vid}' quantity {total_var_qty} must satisfy bounds ({min_q}..={})",
+                            var.max_qty.unwrap_or(999)
+                        )));
+                }
+                (
+                    var.price_cents,
+                    var.sku.clone(),
+                    format!("{pub_title} ({})", var.label),
+                    Some(var.variant_id.clone()),
+                    var.version,
+                )
+            } else {
+                let pub_price = prod
+                    .published_snapshot
+                    .as_ref()
+                    .map(|s| s.price_cents)
+                    .unwrap_or(prod.price_cents);
+                (
+                    pub_price,
+                    prod.sku.clone(),
+                    pub_title.to_string(),
+                    None,
+                    prod.version,
+                )
+            };
             let mut matching_books: Vec<_> = prod
                 .price_books
                 .iter()
@@ -418,20 +443,7 @@ impl CmsOpsStore {
         }
         Self::prune_closed_reservations(state);
         for line in &lines {
-            let total_avail: i64 = state
-                .inventory
-                .iter()
-                .filter(|l| l.product_id == line.product_id)
-                .map(crate::domain::types::InventoryLevel::available)
-                .sum();
-            if let Some(prod) = state
-                .products
-                .iter()
-                .find(|p| p.product_id == line.product_id)
-                .cloned()
-            {
-                Self::sync_search_projection_doc(state, &prod, total_avail);
-            }
+            Self::sync_search_projection_for_product(state, &line.product_id);
         }
 
         let (ord_status, pay_status) = if is_timeout {
@@ -638,22 +650,34 @@ impl CmsOpsStore {
         if req.status == OrderStatus::Cancelled {
             Self::release_order_reservations(&mut state, order_id, &actor.user_id, now);
             Self::release_order_promo(&mut state, idx);
-            let remaining = state
-                .payments
-                .iter()
-                .find(|p| p.order_id == order_id)
-                .map(|p| p.amount_cents.saturating_sub(p.refunded_cents))
-                .unwrap_or(0);
-            if remaining > 0 {
-                let _ = Self::execute_refund_inner(
-                    &mut state,
-                    order_id,
-                    remaining,
-                    "Order cancelled".to_string(),
-                    &actor.user_id,
-                )?;
-                if let Some(ord) = state.orders.iter_mut().find(|o| o.order_id == order_id) {
-                    ord.status = OrderStatus::Cancelled;
+            if let Some(p_idx) = state.payments.iter().position(|p| p.order_id == order_id) {
+                let pay_status = state.payments[p_idx].status;
+                let remaining = state.payments[p_idx]
+                    .amount_cents
+                    .saturating_sub(state.payments[p_idx].refunded_cents);
+                if matches!(
+                    pay_status,
+                    PaymentStatus::Captured | PaymentStatus::PartiallyRefunded
+                ) && remaining > 0
+                {
+                    let _ = Self::execute_refund_inner(
+                        &mut state,
+                        order_id,
+                        remaining,
+                        "Order cancelled".to_string(),
+                        &actor.user_id,
+                    )?;
+                    if let Some(ord) = state.orders.iter_mut().find(|o| o.order_id == order_id) {
+                        ord.status = OrderStatus::Cancelled;
+                    }
+                } else if matches!(
+                    pay_status,
+                    PaymentStatus::Pending | PaymentStatus::Authorized | PaymentStatus::Ambiguous
+                ) {
+                    state.payments[p_idx].status = PaymentStatus::Voided;
+                    if let Some(ord) = state.orders.iter_mut().find(|o| o.order_id == order_id) {
+                        ord.payment_status = PaymentStatus::Voided;
+                    }
                 }
             }
         }
@@ -728,6 +752,7 @@ impl CmsOpsStore {
                 format!("Released reservation on {order_id}"),
                 actor_user_id,
             );
+            Self::sync_search_projection_for_product(state, &prod_id);
         }
         Self::prune_closed_reservations(state);
     }

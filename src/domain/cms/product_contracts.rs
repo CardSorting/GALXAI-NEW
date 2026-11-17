@@ -332,7 +332,8 @@ fn decode_html_entities_for_xss_scan(raw: &str) -> String {
             let mut entity = String::new();
             let mut terminated = false;
             while let Some(&next) = chars.peek() {
-                if next == ';' || entity.len() >= 12 {
+                let cap = if entity.starts_with('#') { 64 } else { 12 };
+                if next == ';' || entity.len() >= cap {
                     if next == ';' {
                         chars.next();
                         terminated = true;
@@ -349,14 +350,26 @@ fn decode_html_entities_for_xss_scan(raw: &str) -> String {
                 .strip_prefix("#x")
                 .or_else(|| entity.strip_prefix("#X"))
             {
-                if let Ok(cp) = u32::from_str_radix(hex_digits, 16) {
+                let trimmed_hex = hex_digits.trim_start_matches('0');
+                let hex_str = if trimmed_hex.is_empty() && !hex_digits.is_empty() {
+                    "0"
+                } else {
+                    trimmed_hex
+                };
+                if let Ok(cp) = u32::from_str_radix(hex_str, 16) {
                     if let Some(decoded) = char::from_u32(cp) {
                         out.push(decoded);
                         continue;
                     }
                 }
             } else if let Some(dec_digits) = entity.strip_prefix('#') {
-                if let Ok(cp) = dec_digits.parse::<u32>() {
+                let trimmed_dec = dec_digits.trim_start_matches('0');
+                let dec_str = if trimmed_dec.is_empty() && !dec_digits.is_empty() {
+                    "0"
+                } else {
+                    trimmed_dec
+                };
+                if let Ok(cp) = dec_str.parse::<u32>() {
                     if let Some(decoded) = char::from_u32(cp) {
                         out.push(decoded);
                         continue;
@@ -522,9 +535,13 @@ fn is_forbidden_media_ip(ip: std::net::IpAddr) -> bool {
 /// Validates product media URLs against unsafe schemes and SSRF destinations (Scenario L).
 pub fn validate_product_media_url(raw: &str) -> Result<String, FabricError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 1024 {
+    if trimmed.is_empty()
+        || trimmed.len() > 1024
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(FabricError::BadRequest(
-            "media URL must be 1..=1024 characters".to_string(),
+            "media URL must be 1..=1024 printable non-backslash characters".to_string(),
         ));
     }
     if trimmed.starts_with('/') && !trimmed.starts_with("//") {
@@ -560,7 +577,12 @@ pub fn validate_product_media_url(raw: &str) -> Result<String, FabricError> {
         authority.split(':').next().unwrap_or("")
     };
     let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
+    let numeric_dot_host = !host.is_empty()
+        && host.split('.').all(|seg| {
+            !seg.is_empty() && (seg.chars().all(|c| c.is_ascii_digit()) || seg.starts_with("0x"))
+        });
     if host.is_empty()
+        || host.contains('%')
         || matches!(
             host.as_str(),
             "localhost" | "metadata" | "metadata.google.internal"
@@ -570,6 +592,11 @@ pub fn validate_product_media_url(raw: &str) -> Result<String, FabricError> {
         || host.ends_with(".localhost")
         || host.starts_with("0x")
         || host.chars().all(|c| c.is_ascii_digit())
+        || (numeric_dot_host && host.parse::<std::net::IpAddr>().is_err())
+        || (numeric_dot_host
+            && host
+                .split('.')
+                .any(|seg| (seg.len() > 1 && seg.starts_with('0')) || seg.starts_with("0x")))
     {
         return Err(FabricError::BadRequest(
             "private or loopback media host rejected".to_string(),

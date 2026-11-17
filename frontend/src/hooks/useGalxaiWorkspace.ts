@@ -158,10 +158,7 @@ export function useGalxaiWorkspace() {
   }, []);
 
   const resolvedTheme: "light" | "dark" =
-    settings.theme === "dark" ||
-    (settings.theme === "system" && systemPrefersDark)
-      ? "dark"
-      : "light";
+    settings.theme === "dark" || (settings.theme === "system" && systemPrefersDark) ? "dark" : "light";
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", resolvedTheme === "dark");
@@ -170,11 +167,7 @@ export function useGalxaiWorkspace() {
   const updateSettings = (next: AppSettings) => {
     setSettings(next);
     client.updateSettings(next);
-    try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); } catch {}
   };
 
   const refreshAll = useCallback(async () => {
@@ -195,7 +188,10 @@ export function useGalxaiWorkspace() {
       setUsages(nextUsages);
       setCasBlobs(client.listLocalCasBlobs());
       if (conn.mode === "live" && nextCmsApps.length > 0) {
-        setApps((prev) => mergeRemoteCmsApps(prev, nextCmsApps));
+        const filtered = nextCmsApps.filter((a) => !deletedAppIdsRef.current.has(a.app_id));
+        if (filtered.length > 0) {
+          setApps((prev) => mergeRemoteCmsApps(prev, filtered));
+        }
       }
     } catch {
       // Background refresh can fail transiently while editing live API settings.
@@ -586,7 +582,12 @@ export function useGalxaiWorkspace() {
   };
 
   const microSyncTimersRef = useRef<Record<string, number>>({});
+  const deletedAppIdsRef = useRef<Set<string>>(new Set());
   const latestFilesRef = useRef<Record<string, BuilderApp["files"]>>({});
+  useEffect(() => () => {
+    Object.values(microSyncTimersRef.current).forEach((id) => window.clearTimeout(id));
+    microSyncTimersRef.current = {};
+  }, []);
   const [microSyncStatus, setMicroSyncStatus] = useState<
     "idle" | "saving" | "saved" | "local"
   >("idle");
@@ -719,6 +720,12 @@ export function useGalxaiWorkspace() {
   };
 
   const handleDeleteApp = (appId: string) => {
+    deletedAppIdsRef.current.add(appId);
+    const pendingTimer = microSyncTimersRef.current[appId];
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer);
+      delete microSyncTimersRef.current[appId];
+    }
     const target = apps.find((a) => a.id === appId);
     setApps((prev) => prev.filter((a) => a.id !== appId));
     if (activeAppId === appId) {

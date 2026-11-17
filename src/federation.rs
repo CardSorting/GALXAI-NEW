@@ -37,13 +37,38 @@ impl ShardRegistry {
     ) -> Result<Shard, FabricError> {
         self.ledger
             .check_shard_registration_quota(tenant_id, shard_id, max_concurrency.max(1))?;
-        let encrypted = self
-            .vault
-            .encrypt(tenant_id, shard_id, 1, plaintext_api_key)?;
+        let existing = self.ledger.get_shard_for_tenant(tenant_id, shard_id).ok();
+        let next_revision = existing
+            .as_ref()
+            .filter(|s| s.tenant_id == tenant_id)
+            .map(|s| s.credential.revision + 1)
+            .unwrap_or(1);
+        let encrypted =
+            self.vault
+                .encrypt(tenant_id, shard_id, next_revision, plaintext_api_key)?;
         let mut model_evidence = HashMap::new();
         for ev in evidence_list {
             model_evidence.insert(ev.model_id.clone(), ev);
         }
+
+        let now = Utc::now();
+        let (availability, cooldown_until, active_leases, failure_history) = existing
+            .filter(|s| s.tenant_id == tenant_id)
+            .map(|s| {
+                let active_cooldown = s.cooldown_until.filter(|until| *until > now);
+                let avail = if active_cooldown.is_some() {
+                    ShardAvailability::Cooldown
+                } else {
+                    ShardAvailability::Eligible
+                };
+                (avail, active_cooldown, s.active_leases, s.failure_history)
+            })
+            .unwrap_or((
+                ShardAvailability::Eligible,
+                None,
+                BTreeSet::new(),
+                Vec::new(),
+            ));
 
         let shard = Shard {
             shard_id: shard_id.to_string(),
@@ -51,11 +76,11 @@ impl ShardRegistry {
             provider,
             credential: encrypted,
             model_evidence,
-            availability: ShardAvailability::Eligible,
-            cooldown_until: None,
+            availability,
+            cooldown_until,
             max_concurrency: max_concurrency.max(1),
-            active_leases: BTreeSet::new(),
-            failure_history: Vec::new(),
+            active_leases,
+            failure_history,
             provider_config,
         };
 
@@ -161,13 +186,8 @@ impl PoolCoordinatorDO {
         // Clean up expired pool-scoped shard cooldowns
         coord.pool_shard_cooldowns.retain(|_, until| now < *until);
 
-        if coord.active_pool_leases.len() >= pool.max_pool_concurrency {
-            return Err(FabricError::NoAvailableCapacity {
-                pool_id: self.pool_id.clone(),
-            });
-        }
-
-        // Gather all required capabilities: union of pool requirements and request requirements
+        // Evaluate capability eligibility BEFORE pool concurrency so unsupported models/caps
+        // always fail with 422 UnsupportedCapability even when the pool is saturated.
         let all_caps = pool.merged_required_capabilities(required_caps);
         let cap_spec = ShardCapabilitySpecification {
             model,
@@ -204,7 +224,8 @@ impl PoolCoordinatorDO {
             });
         }
 
-        if eligible_shards.is_empty() {
+        if coord.active_pool_leases.len() >= pool.max_pool_concurrency || eligible_shards.is_empty()
+        {
             return Err(FabricError::NoAvailableCapacity {
                 pool_id: self.pool_id.clone(),
             });

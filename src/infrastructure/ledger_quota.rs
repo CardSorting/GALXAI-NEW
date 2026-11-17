@@ -94,8 +94,18 @@ impl D1Ledger {
             });
         }
 
-        let already_exists = guard.shards.contains_key(shard_id);
-        if !already_exists {
+        let already_active = if let Some(existing) = guard.shards.get(shard_id) {
+            if existing.tenant_id != tenant_id {
+                return Err(FabricError::CrossTenantAccess {
+                    expected: tenant_id.to_string(),
+                    actual: existing.tenant_id.clone(),
+                });
+            }
+            !matches!(existing.availability, ShardAvailability::Revoked)
+        } else {
+            false
+        };
+        if !already_active {
             let active_count = guard
                 .shards
                 .values()

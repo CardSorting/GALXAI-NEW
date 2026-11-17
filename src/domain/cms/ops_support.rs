@@ -425,6 +425,7 @@ pub fn build_scoped_snapshot(state: &OpsSiteState, viewer: &PortalUser) -> OpsWo
                 .inventory
                 .iter()
                 .map(|lvl| InventoryLevel {
+                    on_hand: (lvl.on_hand - lvl.damaged - lvl.quarantined).max(0),
                     committed: 0,
                     damaged: 0,
                     quarantined: 0,

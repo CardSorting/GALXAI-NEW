@@ -3,6 +3,12 @@ import http from "node:http";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { GalxaiClient } from "../src/lib/galxai-client.ts";
+import {
+  normalizeWireCacheStats,
+  normalizeWirePool,
+  normalizeWireShard,
+  normalizeWireUsage,
+} from "../src/lib/galxai-wire.ts";
 import { readPromptAttachments } from "../src/lib/utils.ts";
 
 const SIM_SETTINGS = {
@@ -326,4 +332,109 @@ test("GalxaiClient simulation allocates unique galx.ai domains and rejects colli
 
   await clientA.deleteCmsApp("cms_dom_1");
   await clientB.deleteCmsApp("cms_dom_2");
+});
+
+test("galxai-wire normalizes Rust/Worker live payloads and live client endpoints", async () => {
+  const shard = normalizeWireShard({
+    shard_id: "sh_live",
+    tenant_id: "tenant_A",
+    provider: "google",
+    max_concurrency: 4,
+    active_leases: ["lease_1", "lease_2"],
+    availability: "eligible",
+    model_evidence: {
+      "gemini-2.5-pro": {
+        model_id: "gemini-2.5-pro",
+        capabilities: ["reasoning", "low_latency", "streaming"],
+        verified_at: "2026-11-16T00:00:00Z",
+      },
+    },
+  });
+  assert.equal(shard.provider, "Gemini");
+  assert.equal(shard.active_leases, 2);
+  assert.equal(shard.healthy, true);
+  assert.equal(shard.model_evidence.length, 1);
+  assert.deepEqual(shard.model_evidence[0].capabilities, ["Reasoning", "LowLatency", "Streaming"]);
+
+  const pool = normalizeWirePool({
+    pool_id: "pool_live",
+    tenant_id: "tenant_A",
+    name: "Edge Pool",
+    selection_policy: "\"LeastLoaded\"",
+    required_capabilities_json: '["reasoning","tools_and_code"]',
+    supported_models_json: '["gpt-4o"]',
+    shard_ids_json: '["sh_live"]',
+    max_pool_concurrency: 8,
+  });
+  assert.equal(pool.policy, "LeastLoaded");
+  assert.deepEqual(pool.shard_ids, ["sh_live"]);
+  assert.deepEqual(pool.required_capabilities, ["Reasoning", "ToolsAndCode"]);
+
+  const usage = normalizeWireUsage({
+    run_id: "r1",
+    tenant_id: "tenant_A",
+    shard_id: "sh_live",
+    provider: "anthropic",
+    model: "claude-3-7-sonnet",
+    usage: { prompt_tokens: 120, completion_tokens: 80, total_tokens: 200 },
+    recorded_at: "2026-11-16T00:00:00Z",
+  });
+  assert.equal(usage.provider, "Anthropic");
+  assert.equal(usage.total_tokens, 200);
+
+  const stats = normalizeWireCacheStats({
+    cache: { hit_count: 11, miss_count: 3, entry_count: 7 },
+    efficiency: { single_flight_coalesced: 4, tokens_saved: 550, bytes_avoided_through_reuse: 2048 },
+  });
+  assert.equal(stats.cache.hits, 11);
+  assert.equal(stats.cache.misses, 3);
+  assert.equal(stats.cache.entries, 7);
+  assert.equal(stats.cache.tokens_saved, 550);
+  assert.equal(stats.efficiency.cas_dedup_bytes, 2048);
+
+  const server = http.createServer(async (req, res) => {
+    const url = req.url ?? "";
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    if (req.method === "POST" && url === "/v1/compress") {
+      const parsed = JSON.parse(rawBody);
+      assert.ok(Array.isArray(parsed) && parsed[0]?.role === "user");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          optimized_messages: [{ role: "user", content: "hi" }],
+          metrics: { compressed_bytes: 2, tokens_saved: 3 },
+        }),
+      );
+      return;
+    }
+    if (req.method === "POST" && url === "/v1/cas") {
+      assert.equal(rawBody, "hello-cas");
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ key: "k", hash: "b".repeat(64), bytes: 9 }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  try {
+    const liveClient = new GalxaiClient({
+      ...SIM_SETTINGS,
+      connectionMode: "live",
+      apiBaseUrl: `http://127.0.0.1:${port}`,
+    });
+    const comp = await liveClient.compressPayload("hello    world");
+    assert.equal(comp.compressed_text, "hi");
+    assert.equal(comp.estimated_tokens_saved, 3);
+    const blob = await liveClient.storeCasBlob("hello-cas");
+    assert.equal(blob.hash, "b".repeat(64));
+    assert.equal(blob.size_bytes, 9);
+  } finally {
+    server.close();
+  }
 });

@@ -152,12 +152,21 @@ export function CmsAdminPanel({ apps, settings }: CmsAdminPanelProps) {
       setError(null);
       return;
     }
-    if (token) {
-      void loadSnapshot(token);
+    let storedTok = "";
+    try {
+      storedTok = localStorage.getItem(storageKey) || "";
+    } catch {
+      storedTok = "";
+    }
+    setToken(storedTok);
+    setSession(null);
+    setSnapshot(null);
+    if (storedTok) {
+      void loadSnapshot(storedTok);
     } else if (siteRef) {
       void handleOwnerSso();
     }
-  }, [siteRef, appMissing]);
+  }, [storageKey, siteRef, appMissing]);
 
   const handleLogin = async (email: string, password: string, required_portal: "admin" | "customer") => {
     const auth = await siteFetch<AuthSessionResponse>("/auth/login", {

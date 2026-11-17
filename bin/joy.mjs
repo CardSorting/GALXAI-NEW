@@ -10,10 +10,10 @@ const __dirname = path.dirname(__filename);
 
 const candidates = [
   process.env.HEAV3NS_JOY,
+  process.env.HEAV3NS_JOY_BIN_DIR ? path.join(process.env.HEAV3NS_JOY_BIN_DIR, "joy.mjs") : null,
   process.env.HEAV3NS_JOY_PATH ? path.join(process.env.HEAV3NS_JOY_PATH, "bin/joy.mjs") : null,
   path.resolve(__dirname, "../vendor/heav3ns-joy/bin/joy.mjs"),
   path.resolve(__dirname, "../../HEAV3NS-JOY/bin/joy.mjs"),
-  "/Users/bozoegg/Desktop/HEAV3NS-JOY/bin/joy.mjs",
 ].filter(Boolean);
 
 const target = candidates.find((c) => fs.existsSync(c));
@@ -27,6 +27,11 @@ const child = spawn(process.execPath, [target, ...args], {
   stdio: "inherit",
   env: process.env,
 });
-child.on("exit", (code) => {
-  process.exit(code ?? 0);
+child.on("error", (err) => {
+  console.error(`[joy] Spawn error: ${err.message}`);
+  process.exit(1);
+});
+child.on("exit", (code, signal) => {
+  if (signal) process.exit(1);
+  process.exit(code ?? 1);
 });

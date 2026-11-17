@@ -47,6 +47,9 @@ function playInboxChime() {
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      void ctx.close().catch(() => {});
+    };
     osc.start();
     osc.stop(ctx.currentTime + 0.15);
   } catch {
@@ -352,9 +355,11 @@ export function CmsChatInbox({ apps, settings }: CmsChatInboxProps) {
       type: "text/plain;charset=utf-8",
     });
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `${activeThread.slug}-${activeThread.thread_id.slice(0, 12)}.txt`;
     a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

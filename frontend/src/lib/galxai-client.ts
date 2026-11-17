@@ -32,19 +32,20 @@ export interface StreamCallbacks {
 }
 import { LocalFabricSimulator } from "./local-fabric-simulator.ts";
 import { CmsClientOps } from "./cms-client.ts";
+import {
+  normalizeWireCacheStats,
+  normalizeWireCasBlob,
+  normalizeWireCompression,
+  normalizeWirePool,
+  normalizeWireShard,
+  normalizeWireUsage,
+  toWireCapabilities,
+  toWirePoolRegistration,
+  toWireProvider,
+  toWireShardRegistration,
+} from "./galxai-wire.ts";
 
 const simulator = new LocalFabricSimulator();
-
-function toWireCapabilities(caps: string[]): string[] {
-  const map: Record<string, string> = {
-    Reasoning: "reasoning",
-    LowLatency: "low_latency",
-    ToolsAndCode: "tools_and_code",
-    Streaming: "streaming",
-    Vision: "vision",
-  };
-  return Array.from(new Set(caps.map((c) => map[c]).filter(Boolean)));
-}
 
 export class GalxaiClient {
   private settings: AppSettings;
@@ -139,16 +140,16 @@ export class GalxaiClient {
   }
 
   async listShards(): Promise<ShardRecord[]> {
-    const live = await this.tryLive<ShardRecord[]>("/v1/shards");
-    return live ?? [...simulator.shards];
+    const live = await this.tryLive<unknown[]>("/v1/shards");
+    return live ? live.map(normalizeWireShard) : [...simulator.shards];
   }
 
   async registerShard(req: ShardRegistrationRequest): Promise<ShardRecord> {
-    const live = await this.tryLive<ShardRecord>("/v1/shards", {
+    const live = await this.tryLive<unknown>("/v1/shards", {
       method: "POST",
-      body: JSON.stringify(req),
+      body: JSON.stringify(toWireShardRegistration(req)),
     });
-    if (live) return live;
+    if (live) return normalizeWireShard(live);
 
     const record: ShardRecord = {
       shard_id: req.shard_id,
@@ -165,16 +166,16 @@ export class GalxaiClient {
   }
 
   async listPools(): Promise<WorkloadPool[]> {
-    const live = await this.tryLive<WorkloadPool[]>("/v1/pools");
-    return live ?? [...simulator.pools];
+    const live = await this.tryLive<unknown[]>("/v1/pools");
+    return live ? live.map(normalizeWirePool) : [...simulator.pools];
   }
 
   async registerPool(req: PoolRegistrationRequest): Promise<WorkloadPool> {
-    const live = await this.tryLive<WorkloadPool>("/v1/pools", {
+    const live = await this.tryLive<unknown>("/v1/pools", {
       method: "POST",
-      body: JSON.stringify(req),
+      body: JSON.stringify(toWirePoolRegistration(req)),
     });
-    if (live) return live;
+    if (live) return normalizeWirePool(live);
 
     const pool: WorkloadPool = {
       ...req,
@@ -185,16 +186,21 @@ export class GalxaiClient {
   }
 
   async getCacheStats(): Promise<CacheStatsResponse> {
-    const live = await this.tryLive<CacheStatsResponse>("/v1/cache/stats");
-    return live ?? structuredClone(simulator.cacheStats);
+    const live = await this.tryLive<unknown>("/v1/cache/stats");
+    return live ? normalizeWireCacheStats(live) : structuredClone(simulator.cacheStats);
   }
 
   async invalidateCache(): Promise<{ invalidated: number }> {
-    const live = await this.tryLive<{ invalidated: number }>("/v1/cache/invalidate", {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
-    if (live) return live;
+    const live = await this.tryLive<{ invalidated?: number; invalidated_count?: number }>(
+      "/v1/cache/invalidate",
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+    );
+    if (live) {
+      return { invalidated: Number(live.invalidated ?? live.invalidated_count ?? 0) };
+    }
     const count = simulator.cacheStats.cache.entries;
     simulator.cacheStats.cache.entries = 0;
     simulator.promptCache.clear();
@@ -202,16 +208,16 @@ export class GalxaiClient {
   }
 
   async listUsage(): Promise<UsageAttribution[]> {
-    const live = await this.tryLive<UsageAttribution[]>("/v1/usage");
-    return live ?? [...simulator.usages];
+    const live = await this.tryLive<unknown[]>("/v1/usage");
+    return live ? live.map(normalizeWireUsage) : [...simulator.usages];
   }
 
   async compressPayload(text: string): Promise<CompressionResult> {
-    const live = await this.tryLive<CompressionResult>("/v1/compress", {
+    const live = await this.tryLive<unknown>("/v1/compress", {
       method: "POST",
-      body: JSON.stringify({ text }),
+      body: JSON.stringify([{ role: "user", content: text }]),
     });
-    if (live) return live;
+    if (live) return normalizeWireCompression(live, text);
 
     const compressed = text
       .replace(/\s+/g, " ")
@@ -230,11 +236,19 @@ export class GalxaiClient {
 
   async storeCasBlob(content: string): Promise<CasBlob> {
     const hash = await sha256Hex(content);
-    const live = await this.tryLive<CasBlob>("/v1/cas", {
+    const live = await this.tryLive<unknown>("/v1/cas", {
       method: "POST",
-      body: JSON.stringify({ content }),
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-Content-Sha256": hash,
+      },
+      body: content,
     });
-    if (live) return live;
+    if (live) {
+      const normalized = normalizeWireCasBlob(live, content, hash);
+      simulator.casBlobs.set(normalized.hash, normalized);
+      return normalized;
+    }
 
     const blob: CasBlob = {
       hash,
@@ -310,6 +324,7 @@ export class GalxaiClient {
             method: "POST",
             body: JSON.stringify({
               ...req,
+              ...(req.provider ? { provider: toWireProvider(req.provider) } : {}),
               required_capabilities: toWireCapabilities(req.required_capabilities),
             }),
           });
@@ -478,15 +493,32 @@ export class GalxaiClient {
         lastEventId = frame.id;
         session.events.push(frame);
         callbacks.onEvent(frame);
+        const nestedData =
+          frame.data.data && typeof frame.data.data === "object"
+            ? (frame.data.data as Record<string, unknown>)
+            : undefined;
         const delta =
-          typeof frame.data.delta === "string"
-            ? frame.data.delta
-            : typeof frame.data.token === "string"
-              ? frame.data.token
-              : "";
+          typeof frame.data.text === "string"
+            ? frame.data.text
+            : typeof frame.data.delta === "string"
+              ? frame.data.delta
+              : typeof frame.data.token === "string"
+                ? frame.data.token
+                : typeof nestedData?.text === "string"
+                  ? nestedData.text
+                  : "";
         if (delta) {
           accumulated += delta;
           callbacks.onToken(delta, accumulated);
+        }
+        if (frame.event === "run.failed" || frame.event === "run.unknown") {
+          const errMsg =
+            typeof frame.data.error === "string"
+              ? frame.data.error
+              : typeof nestedData?.error === "string"
+                ? nestedData.error
+                : "Live run failed on GALXAI server.";
+          throw new Error(errMsg);
         }
         if (
           frame.event === "run.settled" ||
@@ -501,11 +533,16 @@ export class GalxaiClient {
         const statusRes = await this.tryLive<{ status?: string; run_status?: string }>(
           `/v1/runs/${session.run_id}`,
         );
-        const st = statusRes?.status ?? statusRes?.run_status;
-        if (st === "Succeeded" || st === "Completed") {
+        const st = String(statusRes?.status ?? statusRes?.run_status ?? "").toUpperCase();
+        if (st === "SUCCEEDED" || st === "DELIVERED" || st === "COMPLETED") {
           settled = true;
-        } else if (st === "Failed") {
-          throw new Error("Live run failed on GALXAI server.");
+        } else if (
+          st === "FAILED" ||
+          st === "REJECTED" ||
+          st === "UNAVAILABLE" ||
+          st === "UNKNOWN"
+        ) {
+          throw new Error(`Live run ended with status ${st} on GALXAI server.`);
         } else {
           await sleep(120);
         }

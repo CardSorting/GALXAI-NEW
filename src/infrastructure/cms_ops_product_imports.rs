@@ -142,6 +142,7 @@ impl CmsOpsStore {
                     }
                     if let Some(ref mut snap) = state.products[p_idx].published_snapshot {
                         snap.content.title = item.title.clone();
+                        snap.content.description_html = item.description_html.clone();
                     }
                 }
                 if !price_protected {
@@ -162,7 +163,10 @@ impl CmsOpsStore {
             } else {
                 let raw_slug = item.slug.as_deref().unwrap_or(&item.title);
                 let mut prod_slug = crate::domain::types::normalize_product_slug(raw_slug)
-                    .unwrap_or_else(|_| format!("item-{}", sku.to_ascii_lowercase()));
+                    .or_else(|_| {
+                        crate::domain::types::normalize_product_slug(&format!("item-{sku}"))
+                    })
+                    .unwrap_or_else(|_| "imported-item".to_string());
                 if state
                     .slug_registry
                     .iter()
@@ -267,12 +271,23 @@ impl CmsOpsStore {
         slug: &str,
         token: &str,
     ) -> Result<CatalogQualityReport, FabricError> {
-        let state = self.load_for_read(slug, "")?;
-        let actor = Self::resolve_session_user(&state, token)?;
-        crate::domain::types::authorize_staff(&actor, CmsPermission::CatalogRead)?;
+        let site_lock = self.site_lock(slug);
+        let _guard = site_lock
+            .lock()
+            .map_err(|p| FabricError::Internal(p.to_string()))?;
+        let mut state = self.load_for_write(slug, "");
+        let _ = self.authorize_and_audit(
+            slug,
+            &mut state,
+            token,
+            "catalog.quality.read",
+            "catalog",
+            None,
+            CmsPermission::CatalogRead,
+        )?;
         Ok(CatalogQualityReport {
-            findings: state.catalog_findings.clone(),
-            projections: state.product_projections.clone(),
+            findings: state.catalog_findings,
+            projections: state.product_projections,
             events_count: state.product_events.len(),
         })
     }

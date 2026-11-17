@@ -22,10 +22,15 @@ impl HeavensFabric {
     /// - Marks interrupted in-flight runs (`Streaming` / `Finalizing`) as `Unknown` (never blindly retried).
     /// - Re-enqueues unclaimed `Reserved` / `Dispatched` runs and flushes pending outbox entries.
     pub fn recover_on_startup(&self) -> usize {
-        let mut requeued = 0usize;
+        let mut requeued = self
+            .recover_stalled_runs()
+            .map(|runs| runs.len())
+            .unwrap_or(0);
         for (tenant_id, run_id) in self.ledger.recover_inflight_runs() {
-            self.queue.enqueue(QueueMessage { tenant_id, run_id });
-            requeued += 1;
+            if !self.queue.contains_run(&tenant_id, &run_id) {
+                self.queue.enqueue(QueueMessage { tenant_id, run_id });
+                requeued += 1;
+            }
         }
         if let Ok(outbox_count) = self.flush_pending_outbox() {
             requeued += outbox_count;
@@ -52,6 +57,11 @@ impl HeavensFabric {
                             | FabricError::UnsupportedCapability { .. }
                             | FabricError::QuotaExceeded { .. }
                             | FabricError::CrossTenantAccess { .. }
+                            | FabricError::ArtifactNotFound { .. }
+                            | FabricError::EncryptionError(_)
+                            | FabricError::Unauthorized
+                            | FabricError::ShardNotFound { .. }
+                            | FabricError::RunNotFound(_)
                     ) {
                         self.queue.ack_async(lease_id).await;
                     }
@@ -434,15 +444,20 @@ impl HeavensFabric {
                 };
                 let _ = self.joyride.set(&work_key.key, val, meta);
             }
-        }
-
-        if let Some(mut guard) = leader_guard {
             self.single_flight.complete_leader(
                 tenant_id,
                 &work_key.key,
                 run_id,
                 &normalized_result,
             );
+        } else {
+            // Execution unsafe for reuse (e.g. side-effecting tool calls or empty output):
+            // fail-closed single-flight bypass so waiters execute independently with their own leases.
+            self.single_flight
+                .bypass_leader(tenant_id, &work_key.key, run_id);
+        }
+
+        if let Some(mut guard) = leader_guard {
             guard.mark_completed();
         }
 

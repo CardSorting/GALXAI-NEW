@@ -88,6 +88,26 @@ impl CmsOpsStore {
             state.product_events.first().map(|e| e.seq).unwrap_or(0);
     }
 
+    pub(crate) fn sync_search_projection_for_product(
+        state: &mut crate::domain::types::OpsSiteState,
+        product_id: &str,
+    ) {
+        let total_avail: i64 = state
+            .inventory
+            .iter()
+            .filter(|l| l.product_id == product_id)
+            .map(InventoryLevel::available)
+            .sum();
+        if let Some(prod) = state
+            .products
+            .iter()
+            .find(|p| p.product_id == product_id)
+            .cloned()
+        {
+            Self::sync_search_projection_doc(state, &prod, total_avail);
+        }
+    }
+
     pub(crate) fn update_product_draft_impl(
         &self,
         slug: &str,
@@ -615,14 +635,31 @@ impl CmsOpsStore {
                 req.target_version
             )));
         };
+        let rolled_slug = target_snap.slug.clone();
+        if state.slug_registry.iter().any(|e| {
+            e.storefront_id == "default"
+                && e.slug == rolled_slug
+                && e.is_canonical
+                && e.product_id != product_id
+        }) {
+            return Err(FabricError::Conflict(format!(
+                "canonical slug '{rolled_slug}' is already owned by another product"
+            )));
+        }
+        let target_ver = target_snap.version;
         state.products[idx].title = target_snap.content.title.clone();
         state.products[idx].price_cents = target_snap.price_cents;
         state.products[idx].currency = target_snap.currency.clone();
-        state.products[idx].slug = target_snap.slug.clone();
+        state.products[idx].slug = rolled_slug.clone();
         state.products[idx].variants = target_snap.variants.clone();
+        state.products[idx].storefront_visibility = target_snap.storefront_visibility.clone();
+        if let Some(primary_cat) = target_snap.category_ids.first() {
+            state.products[idx].category = primary_cat.clone();
+        }
+        state.products[idx].active = true;
+        state.products[idx].status = crate::domain::types::ProductLifecycleStatus::Active;
         state.products[idx].draft_content = Some(target_snap.content.clone());
-        state.products[idx].published_version = Some(target_snap.version);
-        let rolled_slug = target_snap.slug.clone();
+        state.products[idx].published_version = Some(target_ver);
         state.products[idx].published_snapshot = Some(target_snap);
         state.products[idx].publish_state = PublishState::Published;
         state.products[idx].version = state.products[idx].version.saturating_add(1);
@@ -655,13 +692,14 @@ impl CmsOpsStore {
             });
         }
         let out = state.products[idx].clone();
-        let avail = state
-            .inventory
-            .iter()
-            .filter(|l| l.product_id == product_id)
-            .map(InventoryLevel::available)
-            .sum();
-        Self::sync_search_projection_doc(&mut state, &out, avail);
+        Self::sync_search_projection_for_product(&mut state, product_id);
+        Self::emit_product_event(
+            &mut state,
+            ProductEventKind::ProductPublished,
+            product_id,
+            out.version,
+            format!("Rolled back product to v{target_ver}"),
+        );
         self.save_state(slug, state)?;
         Ok(out)
     }

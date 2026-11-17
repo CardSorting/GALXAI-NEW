@@ -297,6 +297,20 @@ impl JoyRideEngine {
 
         let mut guard = self.state.write();
 
+        // Fail closed before mutating any existing entry under `key` when per-task limit is exceeded.
+        if !meta.owner_task_id.is_empty()
+            && self.budget.max_per_task_bytes > 0
+            && estimated_bytes > self.budget.max_per_task_bytes
+        {
+            guard.rejected_admission_count += 1;
+            guard.rejected_oversized_entry_count += 1;
+            return JoyRideSetResult {
+                accepted: false,
+                key: key.to_string(),
+                reason: "rejected_task_oversize".to_string(),
+            };
+        }
+
         // 5. If entry already exists under this key, remove it first and invoke cleanup handler
         Self::remove_and_cleanup(&mut guard, key, false);
 
@@ -717,12 +731,10 @@ impl JoyRideEngine {
         crate::core::joyride::explain::explain_entry(entry, now, maybe_validation)
     }
 
-    /// Retrieve detailed telemetry and cache health statistics.
-    pub fn stats(&self) -> JoyRideCacheStats {
-        let now = Self::now_ms();
-        let guard = self.state.read();
-
-        let counters = crate::core::joyride::stats::JoyRideSnapshotCounters {
+    fn snapshot_counters(
+        guard: &JoyRideInner,
+    ) -> crate::core::joyride::stats::JoyRideSnapshotCounters {
+        crate::core::joyride::stats::JoyRideSnapshotCounters {
             hit_count: guard.hit_count,
             miss_count: guard.miss_count,
             eviction_count: guard.eviction_count,
@@ -741,9 +753,28 @@ impl JoyRideEngine {
             duplicate_artifact_deduplication_count: guard.duplicate_artifact_deduplication_count,
             cross_tenant_access_denied_count: guard.cross_tenant_access_denied_count,
             expired_sweep_count: guard.expired_sweep_count,
-        };
+        }
+    }
 
+    /// Retrieve detailed telemetry and cache health statistics.
+    pub fn stats(&self) -> JoyRideCacheStats {
+        let now = Self::now_ms();
+        let guard = self.state.read();
+        let counters = Self::snapshot_counters(&guard);
         crate::core::joyride::stats::compute_joyride_stats(&guard.entries, &counters, now)
+    }
+
+    /// Retrieve telemetry scoped strictly to a single tenant (`owner_task_id`).
+    pub fn stats_for_tenant(&self, tenant_id: &str) -> JoyRideCacheStats {
+        let now = Self::now_ms();
+        let guard = self.state.read();
+        let counters = Self::snapshot_counters(&guard);
+        crate::core::joyride::stats::compute_joyride_stats_filtered(
+            &guard.entries,
+            &counters,
+            now,
+            Some(tenant_id),
+        )
     }
 
     /// Flush the entire cache, safely catching any user cleanup panics to avoid mutex poisoning.

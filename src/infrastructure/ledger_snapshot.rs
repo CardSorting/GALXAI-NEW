@@ -1,6 +1,7 @@
 // [LAYER: INFRASTRUCTURE]
 //! Disk snapshot loading, WAL replay, atomic compaction, and crash recovery for `D1Ledger`.
 
+use chrono::Utc;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -8,6 +9,65 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
+
+pub(crate) mod tuple_key_map {
+    use serde::de::{MapAccess, SeqAccess, Visitor};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::HashMap;
+    use std::fmt;
+    use std::marker::PhantomData;
+
+    pub fn serialize<S, V>(
+        map: &HashMap<(String, String), V>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        V: Serialize,
+    {
+        let entries: Vec<((&str, &str), &V)> = map
+            .iter()
+            .map(|((k0, k1), v)| ((k0.as_str(), k1.as_str()), v))
+            .collect();
+        entries.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D, V>(deserializer: D) -> Result<HashMap<(String, String), V>, D::Error>
+    where
+        D: Deserializer<'de>,
+        V: Deserialize<'de>,
+    {
+        struct TupleMapVisitor<V>(PhantomData<V>);
+
+        impl<'de, V: Deserialize<'de>> Visitor<'de> for TupleMapVisitor<V> {
+            type Value = HashMap<(String, String), V>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a sequence of ((string, string), value) pairs or a map")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = HashMap::new();
+                while let Some((k, v)) = seq.next_element::<((String, String), V)>()? {
+                    out.insert(k, v);
+                }
+                Ok(out)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = HashMap::new();
+                while let Some((k, v)) = map.next_entry::<String, V>()? {
+                    if let Some((k0, k1)) = k.split_once('\u{1f}').or_else(|| k.split_once(':')) {
+                        out.insert((k0.to_string(), k1.to_string()), v);
+                    }
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_any(TupleMapVisitor(PhantomData))
+    }
+}
 
 use crate::domain::types::{FabricError, RunStatus};
 use crate::ledger::{
@@ -68,10 +128,12 @@ impl D1Ledger {
         }
 
         for run in loaded.runs.values() {
-            if let Some(ref key) = run.idempotency_key {
-                loaded
-                    .idempotency_index
-                    .insert((run.tenant_id.clone(), key.clone()), run.run_id.clone());
+            if !matches!(run.status, RunStatus::Rejected | RunStatus::Unavailable) {
+                if let Some(ref key) = run.idempotency_key {
+                    loaded
+                        .idempotency_index
+                        .insert((run.tenant_id.clone(), key.clone()), run.run_id.clone());
+                }
             }
         }
         Ok((loaded, replayed_wal))
@@ -167,6 +229,9 @@ impl D1Ledger {
         let mut dirty = false;
 
         let mut stale_leases: Vec<String> = Vec::new();
+        let mut requeued_ids: Vec<(String, String)> = Vec::new();
+        let mut invalidated_idempotency: Vec<(String, String)> = Vec::new();
+        let now = Utc::now();
         let run_ids: Vec<String> = guard.runs.keys().cloned().collect();
         for run_id in run_ids {
             if let Some(run) = guard.runs.get_mut(&run_id) {
@@ -188,6 +253,20 @@ impl D1Ledger {
                 {
                     run.status = RunStatus::Dispatched;
                     to_requeue.push((run.tenant_id.clone(), run.run_id.clone()));
+                    requeued_ids.push((run.tenant_id.clone(), run.run_id.clone()));
+                    dirty = true;
+                } else if matches!(
+                    run.status,
+                    RunStatus::Created | RunStatus::Validating | RunStatus::Routing
+                ) {
+                    run.status = RunStatus::Rejected;
+                    run.completed_at.get_or_insert(now);
+                    run.error_message = Some(
+                        "worker restarted before run reservation could be committed".to_string(),
+                    );
+                    if let Some(key) = run.idempotency_key.take() {
+                        invalidated_idempotency.push((run.tenant_id.clone(), key));
+                    }
                     dirty = true;
                 } else if run.status.is_terminal() || run.status == RunStatus::Unknown {
                     if let Some(ref lid) = run.lease_id {
@@ -195,6 +274,23 @@ impl D1Ledger {
                     }
                 }
             }
+        }
+
+        if !requeued_ids.is_empty() {
+            for entry in &mut guard.outbox {
+                if !entry.dispatched
+                    && requeued_ids
+                        .iter()
+                        .any(|(t, r)| entry.tenant_id == *t && entry.run_id == *r)
+                {
+                    entry.dispatched = true;
+                    dirty = true;
+                }
+            }
+        }
+
+        for pair in invalidated_idempotency {
+            guard.idempotency_index.remove(&pair);
         }
 
         if !stale_leases.is_empty() {

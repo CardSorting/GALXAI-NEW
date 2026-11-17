@@ -34,6 +34,16 @@ pub fn compute_joyride_stats(
     counters: &JoyRideSnapshotCounters,
     now: u64,
 ) -> JoyRideCacheStats {
+    compute_joyride_stats_filtered(entries, counters, now, None)
+}
+
+/// Computes cache telemetry scoped to a single tenant (`owner_task_id`) when `tenant_filter` is set.
+pub fn compute_joyride_stats_filtered(
+    entries: &HashMap<String, JoyRideCacheEntry>,
+    counters: &JoyRideSnapshotCounters,
+    now: u64,
+    tenant_filter: Option<&str>,
+) -> JoyRideCacheStats {
     let total_ops = counters.hit_count + counters.miss_count;
     let hit_rate = if total_ops > 0 {
         counters.hit_count as f64 / total_ops as f64
@@ -46,14 +56,22 @@ pub fn compute_joyride_stats(
         0.0
     };
 
-    let total_memory: usize = entries.values().map(|e| e.estimated_bytes).sum();
+    let visible: Vec<&JoyRideCacheEntry> = entries
+        .values()
+        .filter(|e| match tenant_filter {
+            Some(tid) => e.owner_task_id == tid,
+            None => true,
+        })
+        .collect();
+
+    let total_memory: usize = visible.iter().map(|e| e.estimated_bytes).sum();
 
     let mut per_cache_mem = BTreeMap::new();
     let mut per_task_mem = BTreeMap::new();
     let mut artifact_count = 0;
     let mut total_age = 0u64;
 
-    for e in entries.values() {
+    for e in &visible {
         let k_name = e.cache_kind.as_str().to_string();
         *per_cache_mem.entry(k_name).or_insert(0) += e.estimated_bytes;
 
@@ -65,15 +83,15 @@ pub fn compute_joyride_stats(
         total_age += now.saturating_sub(e.created_at_ms);
     }
 
-    let entry_count = entries.len();
+    let entry_count = visible.len();
     let average_entry_age_ms = if entry_count > 0 {
         total_age as f64 / entry_count as f64
     } else {
         0.0
     };
 
-    let mut summaries: Vec<JoyRideEntrySummary> = entries
-        .values()
+    let mut summaries: Vec<JoyRideEntrySummary> = visible
+        .iter()
         .map(|e| JoyRideEntrySummary {
             key: e.key.clone(),
             cache_kind: e.cache_kind,

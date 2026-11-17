@@ -200,6 +200,9 @@ impl CmsOpsStore {
             );
         }
         Self::prune_closed_reservations(&mut state);
+        for li in &shipped_items {
+            Self::sync_search_projection_for_product(&mut state, &li.product_id);
+        }
         let customer_id = state.orders[idx].customer_id.clone();
         let warehouse_id = state.orders[idx].warehouse_id.clone();
         let all_shipped = state.orders[idx].items.iter().all(|li| {
@@ -281,6 +284,15 @@ impl CmsOpsStore {
                 "payment for order not found".to_string(),
             ));
         };
+        if !matches!(
+            state.payments[p_idx].status,
+            PaymentStatus::Captured | PaymentStatus::PartiallyRefunded
+        ) {
+            return Err(FabricError::Conflict(format!(
+                "cannot refund payment in status {:?}",
+                state.payments[p_idx].status
+            )));
+        }
         let remaining = state.payments[p_idx]
             .amount_cents
             .checked_sub(state.payments[p_idx].refunded_cents)
@@ -330,6 +342,109 @@ impl CmsOpsStore {
         };
         state.refunds.insert(0, refund.clone());
         Ok(refund)
+    }
+
+    pub(crate) fn apply_return_disposition_on_state(
+        state: &mut OpsSiteState,
+        order_id: &str,
+        return_id: &str,
+        return_items: &[crate::domain::types::OrderLineInput],
+        chosen_disp: crate::domain::types::ReturnDisposition,
+        actor_user_id: &str,
+    ) {
+        let Some(ord) = state
+            .orders
+            .iter()
+            .find(|o| o.order_id == order_id)
+            .cloned()
+        else {
+            return;
+        };
+        let was_fulfilled = matches!(
+            ord.fulfillment_status,
+            FulfillmentStatus::PartiallyFulfilled | FulfillmentStatus::Fulfilled
+        );
+        let item_qtys: Vec<(String, i64)> = if !return_items.is_empty() {
+            return_items
+                .iter()
+                .map(|ri| (ri.product_id.clone(), ri.quantity))
+                .collect()
+        } else {
+            ord.items
+                .iter()
+                .map(|li| (li.product_id.clone(), li.quantity))
+                .collect()
+        };
+        for (pid, qty) in item_qtys {
+            if !was_fulfilled && chosen_disp == crate::domain::types::ReturnDisposition::Restock {
+                // Unfulfilled orders still hold reserved stock; release reservation instead of inflating on_hand.
+                let mut to_rel = qty;
+                for res in &mut state.reservations {
+                    if to_rel <= 0 {
+                        break;
+                    }
+                    if res.order_id == order_id && res.product_id == pid && res.active {
+                        let rel = res.quantity.min(to_rel);
+                        res.quantity -= rel;
+                        to_rel -= rel;
+                        if res.quantity == 0 {
+                            res.active = false;
+                        }
+                        if let Some(lvl) = state
+                            .inventory
+                            .iter_mut()
+                            .find(|l| l.product_id == pid && l.warehouse_id == res.warehouse_id)
+                        {
+                            lvl.reserved = lvl.reserved.saturating_sub(rel);
+                            lvl.updated_at = Utc::now();
+                        }
+                    }
+                }
+                Self::prune_closed_reservations(state);
+                Self::sync_search_projection_for_product(state, &pid);
+                continue;
+            }
+            if let Some(lvl) = state
+                .inventory
+                .iter_mut()
+                .find(|l| l.product_id == pid && l.warehouse_id == ord.warehouse_id)
+            {
+                match chosen_disp {
+                    crate::domain::types::ReturnDisposition::Restock => {
+                        lvl.on_hand = lvl.on_hand.saturating_add(qty);
+                    }
+                    crate::domain::types::ReturnDisposition::WriteOffDamaged => {
+                        lvl.damaged = lvl.damaged.saturating_add(qty);
+                    }
+                    crate::domain::types::ReturnDisposition::Quarantine => {
+                        lvl.quarantined = lvl.quarantined.saturating_add(qty);
+                    }
+                }
+                lvl.updated_at = Utc::now();
+            }
+            let (kind, desc) = match chosen_disp {
+                crate::domain::types::ReturnDisposition::Restock => {
+                    (MovementKind::ReturnRestock, "Return restock")
+                }
+                crate::domain::types::ReturnDisposition::WriteOffDamaged => {
+                    (MovementKind::ReturnWriteOff, "Return write-off (damaged)")
+                }
+                crate::domain::types::ReturnDisposition::Quarantine => {
+                    (MovementKind::ReturnQuarantine, "Return quarantined")
+                }
+            };
+            Self::push_movement(
+                state,
+                &pid,
+                &ord.warehouse_id,
+                kind,
+                qty,
+                Some(return_id.to_string()),
+                format!("{desc} {return_id}"),
+                actor_user_id,
+            );
+            Self::sync_search_projection_for_product(state, &pid);
+        }
     }
 
     pub(crate) fn issue_refund_impl(

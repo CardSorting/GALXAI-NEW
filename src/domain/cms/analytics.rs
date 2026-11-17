@@ -47,7 +47,7 @@ pub struct CmsSiteAnalytics {
     pub referrer_counts: HashMap<String, u64>,
     #[serde(default)]
     pub channel_counts: HashMap<String, u64>,
-    #[serde(default, skip_serializing)]
+    #[serde(default)]
     pub visitor_hashes: Vec<String>,
     pub updated_at: DateTime<Utc>,
 }

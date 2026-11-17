@@ -19,6 +19,10 @@ pub struct QueueMessage {
 type RunChannelKey = (String, String);
 type ChannelMap = HashMap<RunChannelKey, broadcast::Sender<RunEvent>>;
 type SequenceMap = HashMap<RunChannelKey, u64>;
+type RedisPublishSender =
+    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<u8>)>>>>;
+type CfPublishSender =
+    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, String, RunEvent)>>>>;
 
 /// Durable Object Stream Hub managing active subscriber channels and event replay from R2.
 #[derive(Clone, Default)]
@@ -26,9 +30,9 @@ pub struct StreamHubDO {
     channels: SharedState<ChannelMap>,
     sequences: SharedState<SequenceMap>,
     redis: Option<Arc<RedisBus>>,
+    redis_publish_tx: RedisPublishSender,
     cf_publish_url: Option<String>,
-    cf_publish_tx:
-        Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, String, RunEvent)>>>>,
+    cf_publish_tx: CfPublishSender,
 }
 
 impl StreamHubDO {
@@ -41,6 +45,7 @@ impl StreamHubDO {
             channels: SharedState::default(),
             sequences: SharedState::default(),
             redis: Some(redis),
+            redis_publish_tx: Arc::new(std::sync::Mutex::new(None)),
             cf_publish_url: None,
             cf_publish_tx: Arc::new(std::sync::Mutex::new(None)),
         }
@@ -51,6 +56,7 @@ impl StreamHubDO {
             channels: SharedState::default(),
             sequences: SharedState::default(),
             redis: None,
+            redis_publish_tx: Arc::new(std::sync::Mutex::new(None)),
             cf_publish_url: Some(url.into().trim_end_matches('/').to_string()),
             cf_publish_tx: Arc::new(std::sync::Mutex::new(None)),
         }
@@ -124,12 +130,26 @@ impl StreamHubDO {
         }
         if let Some(ref redis) = self.redis {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let redis = Arc::clone(redis);
                 let channel = format!("galxai:stream:{tenant_id}:{run_id}");
                 if let Ok(payload) = serde_json::to_vec(&event) {
-                    handle.spawn(async move {
-                        let _ = redis.publish(&channel, &payload).await;
-                    });
+                    let mut guard = match self.redis_publish_tx.lock() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    if guard.is_none() {
+                        let (tx, mut rx) =
+                            tokio::sync::mpsc::unbounded_channel::<(String, Vec<u8>)>();
+                        let redis_client = Arc::clone(redis);
+                        handle.spawn(async move {
+                            while let Some((ch, bytes)) = rx.recv().await {
+                                let _ = redis_client.publish(&ch, &bytes).await;
+                            }
+                        });
+                        *guard = Some(tx);
+                    }
+                    if let Some(ref tx) = *guard {
+                        let _ = tx.send((channel, payload));
+                    }
                 }
             }
         }

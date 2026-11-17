@@ -10,6 +10,7 @@ import {
   recordAuthAudit,
   requiredPermissionForRoute,
 } from "./worker_auth";
+import { safeJsonParse } from "./shared";
 
 export type { Env };
 
@@ -150,8 +151,12 @@ export default {
       });
     }
 
+    if (url.pathname.startsWith("/internal/")) {
+      return Response.json({ error: "forbidden", detail: "external access to /internal/* blocked" }, { status: 403 });
+    }
+
     const isPublicCms = isPublicCmsSiteRoute(url.pathname);
-    const principal = isPublicCms ? null : await authenticatePrincipal(request, env);
+    const principal = await authenticatePrincipal(request, env);
     if (!principal && !isPublicCms && url.pathname.startsWith("/v1/")) {
       return Response.json({ error: "unauthorized" }, { status: 401 });
     }
@@ -250,22 +255,72 @@ export default {
     // Native D1 read endpoints at the edge (skipped in local-container proxy mode so local Rust state is authoritative)
     if (useEdgeControlPlane && url.pathname === "/v1/shards" && request.method === "GET" && tenantId) {
       const rows = await env.DB.prepare(
-        `SELECT shard_id, tenant_id, provider, max_concurrency, enabled, cooldown_until, updated_at
+        `SELECT shard_id, tenant_id, provider, max_concurrency, capabilities_json, enabled, cooldown_until, updated_at
          FROM shards WHERE tenant_id = ?1 ORDER BY shard_id ASC`
       )
         .bind(tenantId)
-        .all();
-      return Response.json(rows.results ?? []);
+        .all<{
+          shard_id: string;
+          tenant_id: string;
+          provider: string;
+          max_concurrency: number;
+          capabilities_json: string | null;
+          enabled: number;
+          cooldown_until: string | null;
+          updated_at: string;
+        }>();
+      const nowMs = Date.now();
+      return Response.json(
+        (rows.results ?? []).map((r) => {
+          const modelEvidence = safeJsonParse(r.capabilities_json ?? "{}") ?? {};
+          const cooldownActive = r.cooldown_until ? Date.parse(r.cooldown_until) > nowMs : false;
+          const availability = !r.enabled ? "revoked" : cooldownActive ? "cooldown" : "eligible";
+          return {
+            shard_id: r.shard_id,
+            tenant_id: r.tenant_id,
+            provider: r.provider,
+            max_concurrency: r.max_concurrency,
+            model_evidence: modelEvidence,
+            availability,
+            healthy: Boolean(r.enabled) && !cooldownActive,
+            active_leases: [],
+            cooldown_until: r.cooldown_until,
+            updated_at: r.updated_at,
+          };
+        })
+      );
     }
 
     if (useEdgeControlPlane && url.pathname === "/v1/pools" && request.method === "GET" && tenantId) {
       const rows = await env.DB.prepare(
-        `SELECT pool_id, tenant_id, name, selection_policy, max_pool_concurrency, shard_ids_json, updated_at
+        `SELECT pool_id, tenant_id, name, selection_policy, required_capabilities_json, supported_models_json, max_pool_concurrency, shard_ids_json, updated_at
          FROM workload_pools WHERE tenant_id = ?1 ORDER BY pool_id ASC`
       )
         .bind(tenantId)
-        .all();
-      return Response.json(rows.results ?? []);
+        .all<{
+          pool_id: string;
+          tenant_id: string;
+          name: string;
+          selection_policy: string;
+          required_capabilities_json: string | null;
+          supported_models_json: string | null;
+          max_pool_concurrency: number;
+          shard_ids_json: string;
+          updated_at: string;
+        }>();
+      return Response.json(
+        (rows.results ?? []).map((r) => ({
+          pool_id: r.pool_id,
+          tenant_id: r.tenant_id,
+          name: r.name,
+          policy: safeJsonParse(r.selection_policy) ?? r.selection_policy,
+          required_capabilities: safeJsonParse(r.required_capabilities_json ?? "[]") ?? [],
+          supported_models: safeJsonParse(r.supported_models_json ?? "[]") ?? [],
+          max_pool_concurrency: r.max_pool_concurrency,
+          shard_ids: safeJsonParse(r.shard_ids_json) ?? [],
+          updated_at: r.updated_at,
+        }))
+      );
     }
 
     if (useEdgeControlPlane && url.pathname === "/v1/usage" && request.method === "GET" && tenantId) {
@@ -274,8 +329,41 @@ export default {
          FROM attributions WHERE tenant_id = ?1 ORDER BY recorded_at DESC LIMIT 200`
       )
         .bind(tenantId)
-        .all();
-      return Response.json(rows.results ?? []);
+        .all<{
+          attribution_id: string;
+          tenant_id: string;
+          run_id: string;
+          pool_id: string;
+          shard_id: string;
+          provider: string;
+          model: string;
+          usage_json: string;
+          recorded_at: string;
+        }>();
+      return Response.json(
+        (rows.results ?? []).map((r) => {
+          const parsedUsage = (safeJsonParse(r.usage_json) ?? {}) as {
+            prompt_tokens?: number;
+            completion_tokens?: number;
+            total_tokens?: number;
+          };
+          return {
+            attribution_id: r.attribution_id,
+            tenant_id: r.tenant_id,
+            run_id: r.run_id,
+            pool_id: r.pool_id,
+            shard_id: r.shard_id,
+            provider: r.provider,
+            model: r.model,
+            usage: {
+              prompt_tokens: parsedUsage.prompt_tokens ?? 0,
+              completion_tokens: parsedUsage.completion_tokens ?? 0,
+              total_tokens: parsedUsage.total_tokens ?? 0,
+            },
+            recorded_at: r.recorded_at,
+          };
+        })
+      );
     }
 
     if (useEdgeControlPlane && url.pathname === "/v1/quotas" && request.method === "GET" && tenantId) {
@@ -350,6 +438,9 @@ export default {
           parsed.daily_token_limit_override ?? null
         )
         .run();
+      await env.DB.prepare(`UPDATE tenants SET plan_tier = ?1 WHERE tenant_id = ?2`)
+        .bind(tierId, tenantId)
+        .run();
       return Response.json({
         tenant_id: tenantId,
         tier: tierId,
@@ -391,6 +482,9 @@ export default {
          ON CONFLICT(tenant_id, shard_id) DO UPDATE SET
            daily_run_limit = excluded.daily_run_limit,
            daily_token_limit = excluded.daily_token_limit,
+           runs_used = CASE WHEN shard_quotas.window_date = excluded.window_date THEN shard_quotas.runs_used ELSE 0 END,
+           tokens_used = CASE WHEN shard_quotas.window_date = excluded.window_date THEN shard_quotas.tokens_used ELSE 0 END,
+           window_date = excluded.window_date,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
       )
         .bind(
@@ -468,6 +562,16 @@ export default {
     }
 
     const fwdHeaders = new Headers(request.headers);
+    for (const h of [
+      "x-galxai-tenant-id",
+      "x-galxai-role-id",
+      "x-galxai-account-id",
+      "x-galxai-internal-secret",
+      "x-galxai-flight-role",
+      "x-galxai-flight-run-id",
+    ]) {
+      fwdHeaders.delete(h);
+    }
     if (principal) {
       fwdHeaders.set("x-galxai-tenant-id", principal.tenantId);
       fwdHeaders.set("x-galxai-role-id", principal.roleId);
@@ -546,7 +650,7 @@ export default {
           )
             .bind(tenantId, flight.run_id, idemKey)
             .first<{ run_id: string; status: string }>();
-          if (existingRun?.status === "Succeeded") {
+          if (existingRun?.status?.toUpperCase() === "SUCCEEDED") {
             const cachedObj = await env.ARTIFACTS.get(
               `tenants/${tenantId}/runs/${existingRun.run_id}/result.json`
             );
@@ -582,8 +686,8 @@ export default {
       const attemptId = `att_${crypto.randomUUID().replace(/-/g, "")}`;
       const claim = await env.DB.prepare(
         `UPDATE execution_runs
-         SET status = 'Streaming', attempt_id = ?1, heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         WHERE run_id = ?2 AND tenant_id = ?3 AND status IN ('Reserved', 'Dispatched') AND attempt_id IS NULL`
+         SET status = 'STREAMING', attempt_id = ?1, heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE run_id = ?2 AND tenant_id = ?3 AND UPPER(status) IN ('RESERVED', 'DISPATCHED') AND attempt_id IS NULL`
       )
         .bind(attemptId, run_id, tenant_id)
         .run();
@@ -637,8 +741,8 @@ export default {
           row.entry_id
         ),
         env.DB.prepare(
-          `UPDATE execution_runs SET status = 'Dispatched'
-           WHERE run_id = ?1 AND status = 'Reserved'`
+          `UPDATE execution_runs SET status = 'DISPATCHED'
+           WHERE run_id = ?1 AND UPPER(status) = 'RESERVED'`
         ).bind(row.run_id),
       ]);
       await env.DISPATCH_QUEUE.send({ tenant_id: row.tenant_id, run_id: row.run_id });
@@ -646,8 +750,8 @@ export default {
 
     await env.DB.prepare(
       `UPDATE execution_runs
-       SET status = 'Unknown', error_message = 'worker heartbeat expired'
-       WHERE status = 'Streaming'
+       SET status = 'UNKNOWN', error_message = 'worker heartbeat expired'
+       WHERE UPPER(status) = 'STREAMING'
          AND datetime(COALESCE(heartbeat_at, created_at)) < datetime('now', '-7 minutes')`
     ).run();
 

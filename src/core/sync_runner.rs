@@ -134,6 +134,7 @@ impl HeavensFabric {
                     RunStatus::Failed,
                     Some(e.to_string()),
                 );
+                self.publish_terminal_failure_event(tenant_id, run_id, &e.to_string(), false);
                 return Err(e);
             }
         };
@@ -151,6 +152,7 @@ impl HeavensFabric {
                     RunStatus::Failed,
                     Some(e.to_string()),
                 );
+                self.publish_terminal_failure_event(tenant_id, run_id, &e.to_string(), false);
                 return Err(e);
             }
         };
@@ -366,6 +368,14 @@ impl HeavensFabric {
                 ) {
                     Ok(o) => o,
                     Err(e) => {
+                        let is_timeout =
+                            matches!(e, FabricError::ProviderError { timeout: true, .. });
+                        self.publish_terminal_failure_event(
+                            tenant_id,
+                            run_id,
+                            &e.to_string(),
+                            is_timeout,
+                        );
                         self.single_flight
                             .fail_leader(tenant_id, &work_key.key, run_id, e.clone());
                         guard.mark_completed();
@@ -435,14 +445,27 @@ impl HeavensFabric {
                     let mut m = self.efficiency_metrics.write();
                     m.single_flight_bypassed += 1;
                 }
-                let out = self.execute_provider_call(
+                let out = match self.execute_provider_call(
                     tenant_id,
                     run_id,
                     &pool_id,
                     &shard_id,
                     &lease_id,
                     &provider_req,
-                )?;
+                ) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        let is_timeout =
+                            matches!(e, FabricError::ProviderError { timeout: true, .. });
+                        self.publish_terminal_failure_event(
+                            tenant_id,
+                            run_id,
+                            &e.to_string(),
+                            is_timeout,
+                        );
+                        return Err(e);
+                    }
+                };
                 (out, None)
             }
         };

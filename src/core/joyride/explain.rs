@@ -43,25 +43,25 @@ pub fn missing_explain(key: &str) -> JoyRideExplainResult {
 pub fn validate_fingerprint(entry: &JoyRideCacheEntry, vf: &JoyRideValidationFingerprint) -> bool {
     // 1. workspace_fingerprint
     if let Some(ref w_fp) = vf.workspace_fingerprint {
-        if !entry.workspace_fingerprint.is_empty() && &entry.workspace_fingerprint != w_fp {
+        if &entry.workspace_fingerprint != w_fp {
             return false;
         }
     }
     // 2. fingerprint
     if let Some(ref fp) = vf.fingerprint {
-        if !entry.fingerprint.is_empty() && &entry.fingerprint != fp {
+        if &entry.fingerprint != fp {
             return false;
         }
     }
     // 3. approval_boundary_id
     if let Some(ref ab) = vf.approval_boundary_id {
-        if !entry.approval_boundary_id.is_empty() && &entry.approval_boundary_id != ab {
+        if &entry.approval_boundary_id != ab {
             return false;
         }
     }
     // 4. generation
     if let Some(gen) = vf.generation {
-        if entry.generation > 0 && entry.generation != gen {
+        if entry.generation != gen {
             return false;
         }
     }

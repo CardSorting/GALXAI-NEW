@@ -67,9 +67,11 @@ impl FlightLeaderGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            state.outcome = Some(FlightOutcome::Success(result.clone()));
-            state.completed = true;
-            cvar.notify_all();
+            if !state.completed {
+                state.outcome = Some(FlightOutcome::Success(result.clone()));
+                state.completed = true;
+                cvar.notify_all();
+            }
         }
         self.coordinator
             .complete_leader(&self.tenant_id, &self.key, &self.leader_run_id, result);
@@ -83,9 +85,11 @@ impl FlightLeaderGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            state.outcome = Some(FlightOutcome::Bypass);
-            state.completed = true;
-            cvar.notify_all();
+            if !state.completed {
+                state.outcome = Some(FlightOutcome::Bypass);
+                state.completed = true;
+                cvar.notify_all();
+            }
         }
         self.coordinator
             .bypass_leader(&self.tenant_id, &self.key, &self.leader_run_id);
@@ -99,9 +103,11 @@ impl FlightLeaderGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            state.outcome = Some(FlightOutcome::Failure(error.clone()));
-            state.completed = true;
-            cvar.notify_all();
+            if !state.completed {
+                state.outcome = Some(FlightOutcome::Failure(error.clone()));
+                state.completed = true;
+                cvar.notify_all();
+            }
         }
         self.coordinator
             .fail_leader(&self.tenant_id, &self.key, &self.leader_run_id, error);
@@ -121,9 +127,11 @@ impl Drop for FlightLeaderGuard {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
                 };
-                state.outcome = Some(FlightOutcome::Bypass);
-                state.completed = true;
-                cvar.notify_all();
+                if !state.completed {
+                    state.outcome = Some(FlightOutcome::Bypass);
+                    state.completed = true;
+                    cvar.notify_all();
+                }
             }
             self.coordinator
                 .bypass_leader(&self.tenant_id, &self.key, &self.leader_run_id);
@@ -329,9 +337,11 @@ impl SingleFlightCoordinator {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            state.outcome = Some(FlightOutcome::Success(result.clone()));
-            state.completed = true;
-            cvar.notify_all();
+            if !state.completed {
+                state.outcome = Some(FlightOutcome::Success(result.clone()));
+                state.completed = true;
+                cvar.notify_all();
+            }
         }
     }
 
@@ -358,9 +368,11 @@ impl SingleFlightCoordinator {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            state.outcome = Some(FlightOutcome::Bypass);
-            state.completed = true;
-            cvar.notify_all();
+            if !state.completed {
+                state.outcome = Some(FlightOutcome::Bypass);
+                state.completed = true;
+                cvar.notify_all();
+            }
         }
     }
 
@@ -393,9 +405,11 @@ impl SingleFlightCoordinator {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            state.outcome = Some(FlightOutcome::Failure(error));
-            state.completed = true;
-            cvar.notify_all();
+            if !state.completed {
+                state.outcome = Some(FlightOutcome::Failure(error));
+                state.completed = true;
+                cvar.notify_all();
+            }
         }
     }
 

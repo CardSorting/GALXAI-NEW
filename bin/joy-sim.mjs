@@ -15,7 +15,12 @@ const child = spawn("cargo", args, {
   env: process.env,
 });
 
-child.on("exit", (code) => {
-  process.exit(code ?? 0);
+child.on("error", (err) => {
+  console.error(`[joy-sim] Spawn error: ${err.message}`);
+  process.exit(1);
+});
+child.on("exit", (code, signal) => {
+  if (signal) process.exit(1);
+  process.exit(code ?? 1);
 });
 

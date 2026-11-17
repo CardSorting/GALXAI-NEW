@@ -14,6 +14,52 @@ const externalUrl = urlFlagIdx >= 0 ? args[urlFlagIdx + 1] : null;
 const withWorker = args.includes("--with-worker");
 const token = process.env.GALXAI_TEST_TOKEN || "tok_tenant_a_secret";
 
+const activeChildren = new Set();
+function trackChild(proc) {
+  activeChildren.add(proc);
+  proc.once("exit", () => activeChildren.delete(proc));
+  return proc;
+}
+
+async function stopProc(proc, timeoutMs = 4000) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+    return;
+  }
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // already exited
+      }
+      resolve();
+    }, timeoutMs);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      proc.kill("SIGTERM");
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.on(sig, () => {
+    for (const proc of activeChildren) {
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+    process.exit(1);
+  });
+}
+
 function getFreePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -390,36 +436,41 @@ async function main() {
     const rustUrl = `http://127.0.0.1:${rustPort}`;
     const workerUrl = `http://127.0.0.1:${workerPort}`;
 
-    const rustProc = spawn(
-      binPath,
-      ["serve", "--local", "--runtime", "mock", "--bind", `127.0.0.1:${rustPort}`],
-      {
-        cwd: rootDir,
-        env: {
-          ...process.env,
-          GALXAI_INTERNAL_SECRET:
-            process.env.GALXAI_INTERNAL_SECRET ||
-            "galxai-local-dev-internal-secret-0000000000000000000000000000",
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-      }
+    const rustProc = trackChild(
+      spawn(
+        binPath,
+        ["serve", "--local", "--runtime", "mock", "--bind", `127.0.0.1:${rustPort}`],
+        {
+          cwd: rootDir,
+          env: {
+            ...process.env,
+            GALXAI_TRUST_FORWARDED_HOST: "1",
+            GALXAI_INTERNAL_SECRET:
+              process.env.GALXAI_INTERNAL_SECRET ||
+              "galxai-local-dev-internal-secret-0000000000000000000000000000",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        }
+      )
     );
-    const workerProc = spawn(
-      "npx",
-      [
-        "wrangler",
-        "dev",
-        "--local",
-        "--config",
-        "wrangler.local.toml",
-        "--persist-to",
-        persistDir,
-        "--port",
-        String(workerPort),
-        "--var",
-        `LOCAL_CONTAINER_URL:${rustUrl}`,
-      ],
-      { cwd: cfDir, stdio: ["ignore", "pipe", "pipe"] }
+    const workerProc = trackChild(
+      spawn(
+        "npx",
+        [
+          "wrangler",
+          "dev",
+          "--local",
+          "--config",
+          "wrangler.local.toml",
+          "--persist-to",
+          persistDir,
+          "--port",
+          String(workerPort),
+          "--var",
+          `LOCAL_CONTAINER_URL:${rustUrl}`,
+        ],
+        { cwd: cfDir, stdio: ["ignore", "pipe", "pipe"] }
+      )
     );
 
     try {
@@ -442,8 +493,7 @@ async function main() {
 
       await runCoreApiSuite(workerUrl, { label: "wrangler-worker+local-rust" });
     } finally {
-      workerProc.kill("SIGTERM");
-      rustProc.kill("SIGTERM");
+      await Promise.all([stopProc(workerProc), stopProc(rustProc)]);
       fs.rmSync(persistDir, { recursive: true, force: true });
     }
     return;
@@ -452,16 +502,22 @@ async function main() {
   // 1. Mock runtime suite
   const mockPort = await getFreePort();
   const mockUrl = `http://127.0.0.1:${mockPort}`;
-  const mockProc = spawn(
-    binPath,
-    ["serve", "--local", "--runtime", "mock", "--bind", `127.0.0.1:${mockPort}`],
-    { cwd: rootDir, stdio: ["ignore", "pipe", "pipe"] }
+  const mockProc = trackChild(
+    spawn(
+      binPath,
+      ["serve", "--local", "--runtime", "mock", "--bind", `127.0.0.1:${mockPort}`],
+      {
+        cwd: rootDir,
+        env: { ...process.env, GALXAI_TRUST_FORWARDED_HOST: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    )
   );
   try {
     await waitForReady(mockUrl);
     await runCoreApiSuite(mockUrl, { label: "mock" });
   } finally {
-    mockProc.kill("SIGTERM");
+    await stopProc(mockProc);
   }
 
   // 2. Real heav3ns-micro + loopback LLM + persistent disk restart recovery suite
@@ -469,10 +525,16 @@ async function main() {
   const { server: llmServer, url: llmUrl } = await startLocalOpenAiSseServer();
   const port1 = await getFreePort();
   const baseUrl1 = `http://127.0.0.1:${port1}`;
-  const proc1 = spawn(
-    binPath,
-    ["serve", "--local", "--data-dir", dataDir, "--bind", `127.0.0.1:${port1}`],
-    { cwd: rootDir, stdio: ["ignore", "pipe", "pipe"] }
+  const proc1 = trackChild(
+    spawn(
+      binPath,
+      ["serve", "--local", "--data-dir", dataDir, "--bind", `127.0.0.1:${port1}`],
+      {
+        cwd: rootDir,
+        env: { ...process.env, GALXAI_TRUST_FORWARDED_HOST: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    )
   );
 
   let persisted;
@@ -483,18 +545,23 @@ async function main() {
       label: "heav3ns-micro+persistence",
     });
   } finally {
-    proc1.kill("SIGTERM");
-    await new Promise((r) => proc1.on("exit", r));
+    await stopProc(proc1);
     llmServer.close();
   }
 
   // Restart with same dataDir and verify persisted shard + run result + manifest survive restart
   const port2 = await getFreePort();
   const baseUrl2 = `http://127.0.0.1:${port2}`;
-  const proc2 = spawn(
-    binPath,
-    ["serve", "--local", "--data-dir", dataDir, "--bind", `127.0.0.1:${port2}`],
-    { cwd: rootDir, stdio: ["ignore", "pipe", "pipe"] }
+  const proc2 = trackChild(
+    spawn(
+      binPath,
+      ["serve", "--local", "--data-dir", dataDir, "--bind", `127.0.0.1:${port2}`],
+      {
+        cwd: rootDir,
+        env: { ...process.env, GALXAI_TRUST_FORWARDED_HOST: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    )
   );
   try {
     await waitForReady(baseUrl2);
@@ -513,7 +580,7 @@ async function main() {
     assert.equal(siteAfter.status, 200, "Published CMS site must survive server restart");
     console.log("[local-test:restart-recovery] PASS: shards, run results, and published CMS app survived cold restart.");
   } finally {
-    proc2.kill("SIGTERM");
+    await stopProc(proc2);
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 }

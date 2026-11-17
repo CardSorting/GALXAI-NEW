@@ -114,7 +114,7 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
                     json!(pool.name),
                     json!(req_caps),
                     json!(models),
-                    json!(pool.policy),
+                    json!(serde_json::to_string(&pool.policy).unwrap_or_else(|_| "\"LeastLoaded\"".to_string())),
                     json!(pool.max_pool_concurrency),
                     json!(shard_ids),
                 ],
@@ -228,10 +228,16 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
                 ),
             ]
         }
-        LedgerWalEntry::EnsureDispatchedUnclaimed { run_id } => vec![(
-            "UPDATE execution_runs SET status = 'Dispatched' WHERE run_id = ?1".to_string(),
-            vec![json!(run_id)],
-        )],
+        LedgerWalEntry::EnsureDispatchedUnclaimed { run_id } => vec![
+            (
+                "UPDATE execution_runs SET status = ?2 WHERE run_id = ?1".to_string(),
+                vec![json!(run_id), json!(RunStatus::Dispatched)],
+            ),
+            (
+                "UPDATE outbox_dispatch SET dispatched = 1 WHERE run_id = ?1".to_string(),
+                vec![json!(run_id)],
+            ),
+        ],
         LedgerWalEntry::SetTenantTier { assignment } => vec![(
             "INSERT OR REPLACE INTO account_tier_assignments (tenant_id, account_id, tier_id, custom_max_shards, custom_daily_run_limit, custom_daily_token_limit) VALUES (?1, ?2, ?3, ?4, ?5, ?6)".to_string(),
             vec![
@@ -356,8 +362,15 @@ pub(super) fn parse_pool_row(row: &serde_json::Value) -> Option<WorkloadPool> {
     let pool_id = row.get("pool_id")?.as_str()?.to_string();
     let tenant_id = row.get("tenant_id")?.as_str()?.to_string();
     let name = row.get("name")?.as_str()?.to_string();
-    let policy: SelectionPolicy =
-        serde_json::from_value(row.get("selection_policy")?.clone()).ok()?;
+    let raw_policy = row.get("selection_policy")?;
+    let policy: SelectionPolicy = serde_json::from_value(raw_policy.clone())
+        .or_else(|_| {
+            raw_policy
+                .as_str()
+                .ok_or_else(|| serde_json::Error::io(std::io::Error::other("not a string")))
+                .and_then(serde_json::from_str)
+        })
+        .ok()?;
     let shard_ids: Vec<String> = row
         .get("shard_ids_json")
         .and_then(|v| v.as_str())
@@ -393,7 +406,17 @@ pub(super) fn parse_run_row(row: &serde_json::Value) -> Option<ExecutionRun> {
     let run_id = row.get("run_id")?.as_str()?.to_string();
     let tenant_id = row.get("tenant_id")?.as_str()?.to_string();
     let model = row.get("model")?.as_str()?.to_string();
-    let status: RunStatus = serde_json::from_value(row.get("status")?.clone()).ok()?;
+    let raw_status = row.get("status")?;
+    let status: RunStatus = serde_json::from_value(raw_status.clone())
+        .or_else(|_| {
+            raw_status
+                .as_str()
+                .ok_or_else(|| serde_json::Error::io(std::io::Error::other("not a string")))
+                .and_then(|s| {
+                    serde_json::from_value(serde_json::Value::String(s.to_ascii_uppercase()))
+                })
+        })
+        .ok()?;
     let provider: Option<ProviderKind> = row
         .get("provider")
         .filter(|v| !v.is_null())

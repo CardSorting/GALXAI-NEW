@@ -5,10 +5,10 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::domain::types::{
-    authorize_staff, normalize_email, validate_display_name, AccountKind, AdjustInventoryRequest,
-    AuditOutcome, CmsCustomer, CmsOrder, CmsPermission, CmsProduct, CmsSupplier,
-    CreateCustomerRequest, CreateProductRequest, CreateSupplierRequest, CustomerDetailView,
-    FabricError, InventoryLevel, MovementKind,
+    normalize_email, validate_display_name, AccountKind, AdjustInventoryRequest, AuditOutcome,
+    CmsCustomer, CmsOrder, CmsPermission, CmsProduct, CmsSupplier, CreateCustomerRequest,
+    CreateProductRequest, CreateSupplierRequest, CustomerDetailView, FabricError, InventoryLevel,
+    MovementKind,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 
@@ -102,16 +102,38 @@ impl CmsOpsStore {
         token: &str,
         customer_id: &str,
     ) -> Result<CustomerDetailView, FabricError> {
-        let state = self.load_for_read(slug, "")?;
+        let site_lock = self.site_lock(slug);
+        let _guard = site_lock
+            .lock()
+            .map_err(|p| FabricError::Internal(p.to_string()))?;
+        let mut state = self.load_for_write(slug, "");
         let actor = Self::resolve_session_user(&state, token)?;
         if actor.account_kind == AccountKind::Customer {
             if actor.customer_id.as_deref() != Some(customer_id) {
+                Self::push_audit(
+                    &mut state,
+                    Some(&actor),
+                    "customers.detail.read",
+                    "customer",
+                    Some(customer_id),
+                    AuditOutcome::Denied,
+                    Some("customers can only view their own profile".to_string()),
+                );
+                let _ = self.save_state(slug, state);
                 return Err(FabricError::Forbidden(
                     "customers can only view their own profile".to_string(),
                 ));
             }
         } else {
-            authorize_staff(&actor, CmsPermission::CustomersRead)?;
+            self.authorize_and_audit(
+                slug,
+                &mut state,
+                token,
+                "customers.detail.read",
+                "customer",
+                Some(customer_id),
+                CmsPermission::CustomersRead,
+            )?;
         }
 
         let mut customer = state

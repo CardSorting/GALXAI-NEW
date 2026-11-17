@@ -34,6 +34,20 @@ impl CmsOpsStore {
         Err(FabricError::Unauthorized)
     }
 
+    pub(crate) fn resolve_cart_customer_segment(
+        state: &crate::domain::types::OpsSiteState,
+        user_id: Option<&str>,
+    ) -> Option<String> {
+        let u_id = user_id?;
+        state
+            .users
+            .iter()
+            .find(|u| u.user_id == u_id)
+            .and_then(|u| u.customer_id.as_ref())
+            .and_then(|cid| state.customers.iter().find(|c| c.customer_id == *cid))
+            .map(|c| c.segment.clone())
+    }
+
     fn find_or_init_cart_mut<'a>(
         state: &'a mut crate::domain::types::OpsSiteState,
         user_id: &Option<String>,
@@ -47,6 +61,15 @@ impl CmsOpsStore {
         });
         if let Some(idx) = pos {
             return &mut state.carts[idx];
+        }
+        if state.carts.len() >= 500 {
+            let cutoff = now - chrono::Duration::days(7);
+            state
+                .carts
+                .retain(|c| c.status == CartStatus::Active && c.updated_at >= cutoff);
+            if state.carts.len() >= 500 {
+                state.carts.truncate(400);
+            }
         }
         state.carts.insert(
             0,
@@ -74,20 +97,30 @@ impl CmsOpsStore {
         token: Option<&str>,
         guest_token: Option<&str>,
     ) -> Result<CmsCart, FabricError> {
-        let site_lock = self.site_lock(slug);
-        let _guard = site_lock
-            .lock()
-            .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let state = self.load_for_read(slug, app_id)?;
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
-        let cart = {
-            let c = Self::find_or_init_cart_mut(&mut state, &uid, &ghash);
-            c.recompute_totals();
-            c.clone()
-        };
-        self.save_state(slug, state)?;
-        Ok(cart)
+        if let Some(existing) = state.carts.iter().find(|c| {
+            c.status == CartStatus::Active
+                && ((uid.is_some() && c.customer_user_id == uid)
+                    || (ghash.is_some() && c.guest_token_hash == ghash))
+        }) {
+            let mut out = existing.clone();
+            out.recompute_totals();
+            return Ok(out);
+        }
+        Ok(CmsCart {
+            cart_id: format!("cart_{}", Uuid::new_v4().simple()),
+            customer_user_id: uid,
+            guest_token_hash: ghash,
+            items: Vec::new(),
+            promo_code: None,
+            subtotal_cents: 0,
+            item_count: 0,
+            estimated_tax_cents: 0,
+            estimated_total_cents: 0,
+            status: CartStatus::Active,
+            updated_at: Utc::now(),
+        })
     }
 
     pub(crate) fn add_cart_item_impl(
@@ -125,15 +158,7 @@ impl CmsOpsStore {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "USD".to_string());
-        let customer_segment = uid.as_ref().and_then(|u_id| {
-            state
-                .users
-                .iter()
-                .find(|u| &u.user_id == u_id)
-                .and_then(|u| u.customer_id.as_ref())
-                .and_then(|cid| state.customers.iter().find(|c| &c.customer_id == cid))
-                .map(|c| c.segment.clone())
-        });
+        let customer_segment = Self::resolve_cart_customer_segment(&state, uid.as_deref());
         let offer_ctx = OfferResolutionContext {
             product_id: req.product_id.clone(),
             variant_id: req.variant_id.clone(),
@@ -340,6 +365,7 @@ impl CmsOpsStore {
             (idx, active.items[idx].clone())
         };
 
+        let customer_segment = Self::resolve_cart_customer_segment(&state, uid.as_deref());
         let offer = Self::resolve_offer_on_state(
             &state,
             &OfferResolutionContext {
@@ -351,7 +377,7 @@ impl CmsOpsStore {
                     .unwrap_or_else(|| "default".to_string()),
                 market: cur_item.market.clone().unwrap_or_else(|| "US".to_string()),
                 currency: "USD".to_string(),
-                customer_segment: None,
+                customer_segment,
                 quantity,
                 promo_code: cur_item.promo_code.clone(),
                 selections: cur_item
@@ -493,6 +519,10 @@ impl CmsOpsStore {
         let cart_subtotal: i64 = cart.items.iter().fold(0i64, |acc, it| {
             acc.saturating_add(it.unit_price_cents.saturating_mul(it.quantity.max(1)))
         });
+        let customer_segment = Self::resolve_cart_customer_segment(
+            &state,
+            cart.customer_user_id.as_deref().or(uid.as_deref()),
+        );
         if !req.expected_offer_keys.is_empty() {
             for item in &cart.items {
                 if let Some(expected_key) = req.expected_offer_keys.get(&item.product_id) {
@@ -507,7 +537,7 @@ impl CmsOpsStore {
                                 .unwrap_or_else(|| storefront_id.to_string()),
                             market: item.market.clone().unwrap_or_else(|| market.to_string()),
                             currency: currency.to_string(),
-                            customer_segment: None,
+                            customer_segment: customer_segment.clone(),
                             quantity: item.quantity,
                             promo_code: req.promo_code.clone().or_else(|| item.promo_code.clone()),
                             selections: item
@@ -546,93 +576,97 @@ impl CmsOpsStore {
             })
             .collect();
 
-        let effective_tok = if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
-            tok.to_string()
-        } else {
-            // Guest checkout: honor validated supplied guest_email or fall back to hashed guest profile
-            let ghash_val = ghash.clone().unwrap_or_else(|| "guest".to_string());
-            let guest_prefix = &ghash_val[..24.min(ghash_val.len())];
-            let validated_guest_email = match req
-                .guest_email
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(raw_email) => {
-                    let norm = crate::domain::types::normalize_email(raw_email)?;
-                    if norm.ends_with("@galxai.local") {
-                        return Err(FabricError::Forbidden(
-                            "reserved internal domain cannot be used for guest checkout"
-                                .to_string(),
-                        ));
-                    }
-                    Some(norm)
-                }
-                None => None,
-            };
-            let guest_email = validated_guest_email
-                .clone()
-                .unwrap_or_else(|| format!("guest-{guest_prefix}@guest.local"));
-            let fallback_email = format!("guest-{guest_prefix}@guest.local");
-            let cid = if let Some(c) = state.customers.iter_mut().find(|c| {
-                c.user_id.is_none() && (c.email == guest_email || c.email == fallback_email)
-            }) {
-                if let Some(ref supplied) = validated_guest_email {
-                    if c.email == fallback_email {
-                        c.email = supplied.clone();
-                        c.updated_at = Utc::now();
-                    }
-                }
-                c.customer_id.clone()
+        let (effective_tok, ephemeral_guest_tok) =
+            if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
+                (tok.to_string(), None)
             } else {
-                let now = Utc::now();
-                let cust = CmsCustomer {
-                    customer_id: format!("cust_{}", Uuid::new_v4().simple()),
-                    user_id: None,
-                    email: guest_email.clone(),
-                    name: "Guest Customer".to_string(),
-                    segment: "Guest".to_string(),
-                    status: "active".to_string(),
-                    addresses: req.shipping_address.clone().into_iter().collect(),
-                    internal_notes: Vec::new(),
-                    created_at: now,
-                    updated_at: now,
+                // Guest checkout: honor validated supplied guest_email or fall back to hashed guest profile
+                let ghash_val = ghash.clone().unwrap_or_else(|| "guest".to_string());
+                let guest_prefix = &ghash_val[..24.min(ghash_val.len())];
+                let validated_guest_email = match req
+                    .guest_email
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw_email) => {
+                        let norm = crate::domain::types::normalize_email(raw_email)?;
+                        if norm.ends_with("@galxai.local") {
+                            return Err(FabricError::Forbidden(
+                                "reserved internal domain cannot be used for guest checkout"
+                                    .to_string(),
+                            ));
+                        }
+                        Some(norm)
+                    }
+                    None => None,
                 };
-                let id = cust.customer_id.clone();
-                state.customers.push(cust);
-                id
-            };
-            let guest_uid = format!("usr_guest_{guest_prefix}");
-            let now = Utc::now();
-            let guest_user =
-                if let Some(u) = state.users.iter_mut().find(|u| u.user_id == guest_uid) {
+                let guest_email = validated_guest_email
+                    .clone()
+                    .unwrap_or_else(|| format!("guest-{guest_prefix}@guest.local"));
+                let fallback_email = format!("guest-{guest_prefix}@guest.local");
+                let cid = if let Some(c) = state.customers.iter_mut().find(|c| {
+                    c.user_id.is_none()
+                        && c.segment.eq_ignore_ascii_case("Guest")
+                        && (c.email == guest_email || c.email == fallback_email)
+                }) {
                     if let Some(ref supplied) = validated_guest_email {
-                        if u.email == fallback_email {
-                            u.email = supplied.clone();
+                        if c.email == fallback_email {
+                            c.email = supplied.clone();
+                            c.updated_at = Utc::now();
                         }
                     }
-                    u.clone()
+                    c.customer_id.clone()
                 } else {
-                    let u = crate::domain::types::PortalUser {
-                        user_id: guest_uid.clone(),
-                        email: guest_email,
-                        display_name: "Guest Customer".to_string(),
-                        account_kind: crate::domain::types::AccountKind::Customer,
-                        role: crate::domain::types::CmsRole::CustomerStandard,
-                        status: crate::domain::types::UserStatus::Active,
-                        team: None,
-                        customer_id: Some(cid),
+                    let now = Utc::now();
+                    let cust = CmsCustomer {
+                        customer_id: format!("cust_{}", Uuid::new_v4().simple()),
+                        user_id: None,
+                        email: guest_email.clone(),
+                        name: "Guest Customer".to_string(),
+                        segment: "Guest".to_string(),
+                        status: "active".to_string(),
+                        addresses: req.shipping_address.clone().into_iter().collect(),
+                        internal_notes: Vec::new(),
                         created_at: now,
-                        last_login_at: None,
+                        updated_at: now,
                     };
-                    state.users.push(u.clone());
-                    u
+                    let id = cust.customer_id.clone();
+                    state.customers.push(cust);
+                    id
                 };
-            Self::issue_session(&mut state, &guest_user).token
-        };
+                let guest_uid = format!("usr_guest_{guest_prefix}");
+                let now = Utc::now();
+                let guest_user =
+                    if let Some(u) = state.users.iter_mut().find(|u| u.user_id == guest_uid) {
+                        if let Some(ref supplied) = validated_guest_email {
+                            if u.email == fallback_email {
+                                u.email = supplied.clone();
+                            }
+                        }
+                        u.clone()
+                    } else {
+                        let u = crate::domain::types::PortalUser {
+                            user_id: guest_uid.clone(),
+                            email: guest_email,
+                            display_name: "Guest Customer".to_string(),
+                            account_kind: crate::domain::types::AccountKind::Customer,
+                            role: crate::domain::types::CmsRole::CustomerStandard,
+                            status: crate::domain::types::UserStatus::Active,
+                            team: None,
+                            customer_id: Some(cid),
+                            created_at: now,
+                            last_login_at: None,
+                        };
+                        state.users.push(u.clone());
+                        u
+                    };
+                let tok = Self::issue_session(&mut state, &guest_user).token;
+                (tok.clone(), Some(tok))
+            };
 
         let pre_order_count = state.orders.len();
-        let order = Self::create_order_on_state_with_context(
+        let order_res = Self::create_order_on_state_with_context(
             &mut state,
             &effective_tok,
             CreateOrderRequest {
@@ -650,7 +684,12 @@ impl CmsOpsStore {
             },
             storefront_id,
             market,
-        )?;
+        );
+        if let Some(ref gtok) = ephemeral_guest_tok {
+            let hash = sha256_hex(gtok.as_bytes());
+            state.sessions.retain(|s| s.token_hash != hash);
+        }
+        let order = order_res?;
 
         if state.orders.len() > pre_order_count {
             if let Some(active_cart) = state.carts.iter_mut().find(|c| {

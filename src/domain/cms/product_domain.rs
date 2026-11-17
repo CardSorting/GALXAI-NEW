@@ -294,6 +294,13 @@ pub fn validate_product_configuration(
     selections: &BTreeMap<String, String>,
     base_price_cents: i64,
 ) -> Result<ResolvedConfiguration, FabricError> {
+    for key in selections.keys() {
+        if !schema.options.iter().any(|opt| opt.attribute_code == *key) {
+            return Err(FabricError::BadRequest(format!(
+                "unknown configuration option '{key}'"
+            )));
+        }
+    }
     let mut delta_sum: i64 = 0;
     let mut component_skus = Vec::new();
     for opt in &schema.options {

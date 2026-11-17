@@ -426,9 +426,10 @@ impl ICmsOpsBridge for CmsOpsStore {
         &self,
         slug: &str,
         app_id: &str,
+        token: &str,
         product_id: &str,
     ) -> Result<crate::domain::types::CmsProduct, FabricError> {
-        self.get_product_detail_impl(slug, app_id, product_id)
+        self.get_product_detail_impl(slug, app_id, token, product_id)
     }
 
     fn get_product_page(

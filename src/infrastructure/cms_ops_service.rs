@@ -8,10 +8,10 @@ use crate::domain::types::{
     allocate_partial_return_refund_cents, authorize_staff, calculate_promo_discount_cents,
     validate_display_name, AccountKind, AddTicketMessageRequest, AuditOutcome, CmsPermission,
     CmsPromotion, CmsReturnRequest, CmsTaskApproval, CmsTicket, CreatePromotionRequest,
-    CreateReturnRequest, CreateTaskRequest, CreateTicketRequest, FabricError, MovementKind,
-    OrderStatus, ProcessReturnRequest, ResolveTaskRequest, ReturnDisposition, ReturnStatus,
-    TaskStatus, TicketMessage, TicketPriority, TicketStatus, UpdateTicketRequest,
-    ValidatePromoRequest, ValidatePromoResponse,
+    CreateReturnRequest, CreateTaskRequest, CreateTicketRequest, FabricError, OrderStatus,
+    ProcessReturnRequest, ResolveTaskRequest, ReturnDisposition, ReturnStatus, TaskStatus,
+    TicketMessage, TicketPriority, TicketStatus, UpdateTicketRequest, ValidatePromoRequest,
+    ValidatePromoResponse,
 };
 use crate::infrastructure::cms_ops::CmsOpsStore;
 
@@ -295,7 +295,21 @@ impl CmsOpsStore {
             .total_cents
             .saturating_sub(already_refunded)
             .saturating_sub(open_return_claims);
+        let mut clean_items: Vec<crate::domain::types::OrderLineInput> = Vec::new();
         if !req.items.is_empty() {
+            let mut merged_reqs: std::collections::BTreeMap<(String, Option<String>), i64> =
+                std::collections::BTreeMap::new();
+            for ri in &req.items {
+                if ri.quantity <= 0 {
+                    return Err(FabricError::BadRequest(
+                        "return item quantity must be positive".to_string(),
+                    ));
+                }
+                let entry = merged_reqs
+                    .entry((ri.product_id.clone(), ri.variant_id.clone()))
+                    .or_insert(0);
+                *entry = entry.saturating_add(ri.quantity);
+            }
             let mut prior_sku_qtys: std::collections::BTreeMap<(String, Option<String>), i64> =
                 std::collections::BTreeMap::new();
             for existing in state
@@ -303,50 +317,55 @@ impl CmsOpsStore {
                 .iter()
                 .filter(|r| r.order_id == ord.order_id && r.status != ReturnStatus::Rejected)
             {
-                for item in &existing.items {
-                    *prior_sku_qtys
-                        .entry((item.product_id.clone(), item.variant_id.clone()))
-                        .or_insert(0) += item.quantity;
+                if existing.items.is_empty() {
+                    for li in &ord.items {
+                        *prior_sku_qtys
+                            .entry((li.product_id.clone(), li.variant_id.clone()))
+                            .or_insert(0) += li.quantity;
+                    }
+                } else {
+                    for item in &existing.items {
+                        *prior_sku_qtys
+                            .entry((item.product_id.clone(), item.variant_id.clone()))
+                            .or_insert(0) += item.quantity;
+                    }
                 }
             }
-            for ri in &req.items {
-                if ri.quantity <= 0 {
-                    return Err(FabricError::BadRequest(
-                        "return item quantity must be positive".to_string(),
-                    ));
-                }
+            for ((pid, vid), qty) in merged_reqs {
                 let ordered: i64 = ord
                     .items
                     .iter()
-                    .filter(|li| {
-                        li.product_id == ri.product_id
-                            && (ri.variant_id.is_none() || li.variant_id == ri.variant_id)
-                    })
+                    .filter(|li| li.product_id == pid && (vid.is_none() || li.variant_id == vid))
                     .map(|li| li.quantity)
                     .sum();
-                let key = (ri.product_id.clone(), ri.variant_id.clone());
                 let next_total = prior_sku_qtys
-                    .get(&key)
+                    .get(&(pid.clone(), vid.clone()))
                     .copied()
                     .unwrap_or(0)
-                    .saturating_add(ri.quantity);
+                    .saturating_add(qty);
                 if next_total > ordered {
                     return Err(FabricError::Conflict(format!(
-                        "cumulative return quantity for '{}' exceeds ordered quantity ({ordered})",
-                        ri.product_id
+                        "cumulative return quantity for '{pid}' exceeds ordered quantity ({ordered})"
                     )));
                 }
-                prior_sku_qtys.insert(key, next_total);
+                clean_items.push(crate::domain::types::OrderLineInput {
+                    product_id: pid,
+                    variant_id: vid,
+                    quantity: qty,
+                    selections: Default::default(),
+                });
             }
-        } else if state.returns.iter().any(|r| {
-            r.order_id == ord.order_id && r.status != ReturnStatus::Rejected && r.items.is_empty()
-        }) {
+        } else if state
+            .returns
+            .iter()
+            .any(|r| r.order_id == ord.order_id && r.status != ReturnStatus::Rejected)
+        {
             return Err(FabricError::Conflict(
-                "order already has a non-rejected full-order return request".to_string(),
+                "order already has a non-rejected return request".to_string(),
             ));
         }
-        let computed_refund = if !req.items.is_empty() {
-            allocate_partial_return_refund_cents(&ord, &req.items)?
+        let computed_refund = if !clean_items.is_empty() {
+            allocate_partial_return_refund_cents(&ord, &clean_items)?
         } else {
             req.refund_amount_cents
         };
@@ -363,7 +382,7 @@ impl CmsOpsStore {
             reason,
             refund_amount_cents: computed_refund,
             restock: req.restock,
-            items: req.items,
+            items: clean_items,
             disposition: None,
             status: ReturnStatus::Requested,
             created_at: now,
@@ -419,8 +438,9 @@ impl CmsOpsStore {
                 "return request not found".to_string(),
             ));
         };
+        let current_status = state.returns[idx].status;
         if matches!(
-            state.returns[idx].status,
+            current_status,
             ReturnStatus::Rejected | ReturnStatus::Refunded
         ) {
             return Err(FabricError::Conflict(
@@ -432,12 +452,37 @@ impl CmsOpsStore {
         } else {
             req.status
         };
+        let valid_transition = matches!(
+            (current_status, target_status),
+            (
+                ReturnStatus::Requested,
+                ReturnStatus::Requested
+                    | ReturnStatus::Approved
+                    | ReturnStatus::Received
+                    | ReturnStatus::Refunded
+                    | ReturnStatus::Rejected
+            ) | (
+                ReturnStatus::Approved,
+                ReturnStatus::Approved
+                    | ReturnStatus::Received
+                    | ReturnStatus::Refunded
+                    | ReturnStatus::Rejected
+            ) | (
+                ReturnStatus::Received,
+                ReturnStatus::Received | ReturnStatus::Refunded | ReturnStatus::Rejected
+            )
+        );
+        if !valid_transition {
+            return Err(FabricError::Conflict(format!(
+                "cannot transition return from {current_status:?} to {target_status:?}"
+            )));
+        }
 
         let order_id = state.returns[idx].order_id.clone();
         let amount = state.returns[idx].refund_amount_cents;
         let reason = state.returns[idx].reason.clone();
         let return_items = state.returns[idx].items.clone();
-        let apply_disposition = state.returns[idx].status != ReturnStatus::Received
+        let apply_disposition = state.returns[idx].disposition.is_none()
             && matches!(
                 target_status,
                 ReturnStatus::Received | ReturnStatus::Refunded
@@ -450,70 +495,20 @@ impl CmsOpsStore {
         if matches!(
             target_status,
             ReturnStatus::Received | ReturnStatus::Refunded
-        ) {
+        ) && state.returns[idx].disposition.is_none()
+        {
             state.returns[idx].disposition = Some(chosen_disp);
         }
 
         if apply_disposition {
-            if let Some(ord) = state
-                .orders
-                .iter()
-                .find(|o| o.order_id == order_id)
-                .cloned()
-            {
-                let item_qtys: Vec<(String, i64)> = if !return_items.is_empty() {
-                    return_items
-                        .iter()
-                        .map(|ri| (ri.product_id.clone(), ri.quantity))
-                        .collect()
-                } else {
-                    ord.items
-                        .iter()
-                        .map(|li| (li.product_id.clone(), li.quantity))
-                        .collect()
-                };
-                for (pid, qty) in item_qtys {
-                    if let Some(lvl) = state
-                        .inventory
-                        .iter_mut()
-                        .find(|l| l.product_id == pid && l.warehouse_id == ord.warehouse_id)
-                    {
-                        match chosen_disp {
-                            ReturnDisposition::Restock => {
-                                lvl.on_hand = lvl.on_hand.saturating_add(qty);
-                            }
-                            ReturnDisposition::WriteOffDamaged => {
-                                lvl.damaged = lvl.damaged.saturating_add(qty);
-                            }
-                            ReturnDisposition::Quarantine => {
-                                lvl.quarantined = lvl.quarantined.saturating_add(qty);
-                            }
-                        }
-                        lvl.updated_at = Utc::now();
-                    }
-                    let (kind, desc) = match chosen_disp {
-                        ReturnDisposition::Restock => {
-                            (MovementKind::ReturnRestock, "Return restock")
-                        }
-                        ReturnDisposition::WriteOffDamaged => {
-                            (MovementKind::ReturnWriteOff, "Return write-off (damaged)")
-                        }
-                        ReturnDisposition::Quarantine => {
-                            (MovementKind::ReturnQuarantine, "Return quarantined")
-                        }
-                    };
-                    Self::push_movement(
-                        &mut state,
-                        &pid,
-                        &ord.warehouse_id,
-                        kind,
-                        qty,
-                        Some(return_id.to_string()),
-                        format!("{desc} {return_id}"),
-                        &actor.user_id,
-                    );
-                }
-            }
+            Self::apply_return_disposition_on_state(
+                &mut state,
+                &order_id,
+                return_id,
+                &return_items,
+                chosen_disp,
+                &actor.user_id,
+            );
         }
         if target_status == ReturnStatus::Refunded {
             Self::execute_refund_inner(
@@ -534,7 +529,7 @@ impl CmsOpsStore {
             "return",
             Some(return_id),
             AuditOutcome::Allowed,
-            Some(format!("status={:?}", target_status)),
+            Some(format!("status={target_status:?}")),
         );
         self.save_state(slug, state)?;
         Ok(updated)

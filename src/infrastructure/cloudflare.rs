@@ -423,6 +423,16 @@ impl CloudflareR2Client {
     }
 
     pub async fn get_object(&self, key: &str) -> Result<Option<Vec<u8>>, FabricError> {
+        Ok(self
+            .get_object_with_etag(key)
+            .await?
+            .map(|(bytes, _)| bytes))
+    }
+
+    pub async fn get_object_with_etag(
+        &self,
+        key: &str,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>, FabricError> {
         let (url, uri) = self.object_url_and_uri(key);
         let headers = self.signed_headers("GET", &uri, b"", Utc::now(), None)?;
         let resp = self
@@ -441,11 +451,16 @@ impl CloudflareR2Client {
                 resp.status()
             )));
         }
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| FabricError::BadRequest(format!("Cloudflare R2 read failed: {e}")))?;
-        Ok(Some(bytes.to_vec()))
+        Ok(Some((bytes.to_vec(), etag)))
     }
 
     pub async fn head_object(&self, key: &str) -> Result<bool, FabricError> {

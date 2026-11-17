@@ -455,10 +455,9 @@ async fn get_admin_product_detail_handler(
         Err(resp) => return *resp,
     };
     ops_json(StatusCode::OK, move || {
-        fabric.cms_ops.get_catalog_quality(&site_key, &token)?;
         fabric
             .cms_ops
-            .get_product_detail(&site_key, &app.app_id, &product_id)
+            .get_product_detail(&site_key, &app.app_id, &token, &product_id)
     })
     .await
 }

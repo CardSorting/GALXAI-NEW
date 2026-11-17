@@ -756,11 +756,14 @@ export function buildCmsPortalRuntimeSource(): string {
   const placePortalOrder = async (prod: ClientPortalProduct) => {
     setPortalErr("");
     setPortalMsg("");
+    const variants = Array.isArray(prod.variants) ? prod.variants : [];
+    const selectedVarId = portalSelectedVariants[prod.product_id] || "";
+    const activeVar = variants.find((v: ClientPortalVariant) => v.variant_id === selectedVarId) || null;
     if (liveSlug && portalToken) {
       const res = await fetch("/v1/cms/sites/" + encodeURIComponent(liveSlug) + "/ops/orders", {
         method: "POST",
         headers: { "content-type": "application/json", "x-portal-token": portalToken },
-        body: JSON.stringify({ items: [{ product_id: prod.product_id, quantity: 1 }] }),
+        body: JSON.stringify({ items: [{ product_id: prod.product_id, variant_id: selectedVarId || undefined, quantity: 1 }] }),
       });
       const ord = await res.json().catch(() => null);
       if (res.ok && ord) {
@@ -772,7 +775,7 @@ export function buildCmsPortalRuntimeSource(): string {
       return;
     }
     setPortalOrders((prev: ClientPortalOrder[]) => [
-      { order_id: "ord_preview_" + Date.now().toString(36), total_cents: prod.price_cents, status: "confirmed", created_at: new Date().toISOString() },
+      { order_id: "ord_preview_" + Date.now().toString(36), total_cents: activeVar ? activeVar.price_cents : prod.price_cents, status: "confirmed", created_at: new Date().toISOString() },
       ...prev,
     ]);
     setPortalMsg("Preview order placed for " + prod.title + ".");

@@ -23,7 +23,7 @@ pub mod distributed;
 pub(crate) mod endpoint_safety;
 mod ledger_ops;
 mod ledger_quota;
-mod ledger_snapshot;
+pub(crate) mod ledger_snapshot;
 mod ledger_trait;
 pub mod press_bridge;
 mod press_bridge_coherence;

@@ -23,6 +23,14 @@ impl Drop for DiskFileLock {
 }
 
 type CfRuntimeJob = Box<dyn FnOnce(&tokio::runtime::Runtime) + Send + 'static>;
+type CfWorkerPool = Result<
+    (
+        Vec<std::sync::mpsc::Sender<CfRuntimeJob>>,
+        std::sync::atomic::AtomicUsize,
+    ),
+    String,
+>;
+pub(crate) type CfStaleCheckResult = Option<(String, Option<Vec<u8>>)>;
 
 /// Executes any Cloudflare async future on a single dedicated background Tokio OS thread
 /// so synchronous storage/coordination traits never panic inside `#[tokio::test]` or
@@ -33,15 +41,7 @@ where
     Fut: std::future::Future<Output = Result<T, FabricError>> + 'static,
     T: Send + 'static,
 {
-    static POOL: std::sync::OnceLock<
-        Result<
-            (
-                Vec<std::sync::mpsc::Sender<CfRuntimeJob>>,
-                std::sync::atomic::AtomicUsize,
-            ),
-            String,
-        >,
-    > = std::sync::OnceLock::new();
+    static POOL: std::sync::OnceLock<CfWorkerPool> = std::sync::OnceLock::new();
     let pool_res = POOL.get_or_init(|| {
         const WORKERS: usize = 4;
         let mut senders = Vec::with_capacity(WORKERS);
@@ -165,28 +165,28 @@ pub(crate) fn cf_put_cas_blocking(
     })
 }
 
-/// Checks remote Cloudflare R2 ETag and downloads updated bytes only when changed or absent.
+/// Checks remote Cloudflare R2 ETag and downloads updated bytes atomically with the body's own ETag.
 pub(crate) fn cf_head_and_fetch_if_stale(
     cf: &Arc<CloudflareR2Client>,
     key: String,
     known_etag: Option<String>,
-) -> Result<Option<(String, Option<Vec<u8>>)>, FabricError> {
+) -> Result<CfStaleCheckResult, FabricError> {
     run_cf_blocking(cf, move |c| async move {
-        let Some(remote_etag) = c.head_object_etag(&key).await? else {
+        let Some(head_etag) = c.head_object_etag(&key).await? else {
             return Ok(None);
         };
-        if known_etag.as_deref() == Some(remote_etag.as_str()) {
-            return Ok(Some((remote_etag, None)));
+        if known_etag.as_deref() == Some(head_etag.as_str()) {
+            return Ok(Some((head_etag, None)));
         }
-        match c.get_object(&key).await? {
-            Some(bytes) => Ok(Some((remote_etag, Some(bytes)))),
+        match c.get_object_with_etag(&key).await? {
+            Some((bytes, get_etag)) => Ok(Some((get_etag.unwrap_or(head_etag), Some(bytes)))),
             None => Ok(None),
         }
     })
 }
 
 /// Acquires an exclusive distributed lease directly on Cloudflare R2 using `If-None-Match: *`
-/// and stale-lease takeover via `If-Match: <etag>`.
+/// and stale-lease takeover via `If-Match: <etag>` matched to the fetched body's ETag.
 pub(crate) fn cf_acquire_lease_blocking(
     cf: &Arc<CloudflareR2Client>,
     lock_key: String,
@@ -208,26 +208,21 @@ pub(crate) fn cf_acquire_lease_blocking(
             CasPutOutcome::Committed(_) => return Ok(true),
             CasPutOutcome::Conflict => {}
         }
-        let Some(etag) = c.head_object_etag(&lock_key).await? else {
+        let Some((existing_bytes, maybe_etag)) = c.get_object_with_etag(&lock_key).await? else {
             let retry = c
                 .put_object_conditional(&lock_key, body, "application/json", None, true)
                 .await?;
             return Ok(matches!(retry, CasPutOutcome::Committed(_)));
         };
-        if let Some(existing_bytes) = c.get_object(&lock_key).await? {
-            if let Ok(existing) = serde_json::from_slice::<R2LeaseRecord>(&existing_bytes) {
-                if existing.owner == owner || existing.expires_at_ms <= now_ms {
-                    let takeover = c
-                        .put_object_conditional(
-                            &lock_key,
-                            body,
-                            "application/json",
-                            Some(&etag),
-                            false,
-                        )
-                        .await?;
-                    return Ok(matches!(takeover, CasPutOutcome::Committed(_)));
-                }
+        let Some(etag) = maybe_etag else {
+            return Ok(false);
+        };
+        if let Ok(existing) = serde_json::from_slice::<R2LeaseRecord>(&existing_bytes) {
+            if existing.owner == owner || existing.expires_at_ms <= now_ms {
+                let takeover = c
+                    .put_object_conditional(&lock_key, body, "application/json", Some(&etag), false)
+                    .await?;
+                return Ok(matches!(takeover, CasPutOutcome::Committed(_)));
             }
         }
         Ok(false)
@@ -235,36 +230,37 @@ pub(crate) fn cf_acquire_lease_blocking(
 }
 
 /// Releases a Cloudflare R2 distributed lease atomically using conditional tombstone CAS (`If-Match`)
-/// so a stalled lease holder cannot delete a new owner's re-acquired lease.
+/// matched to the fetched body's ETag so a stalled lease holder cannot delete a new owner's lease.
 pub(crate) fn cf_release_lease_blocking(
     cf: &Arc<CloudflareR2Client>,
     lock_key: String,
     owner: String,
 ) -> Result<(), FabricError> {
     run_cf_blocking(cf, move |c| async move {
-        let Some(etag) = c.head_object_etag(&lock_key).await? else {
+        let Some((bytes, maybe_etag)) = c.get_object_with_etag(&lock_key).await? else {
             return Ok(());
         };
-        if let Some(bytes) = c.get_object(&lock_key).await? {
-            if let Ok(existing) = serde_json::from_slice::<R2LeaseRecord>(&bytes) {
-                if existing.owner == owner {
-                    let tombstone = serde_json::to_vec(&R2LeaseRecord {
-                        owner,
-                        expires_at_ms: 0,
-                    })
-                    .map_err(|e| {
-                        FabricError::Internal(format!("serialize lease tombstone failed: {e}"))
-                    })?;
-                    let _ = c
-                        .put_object_conditional(
-                            &lock_key,
-                            tombstone,
-                            "application/json",
-                            Some(&etag),
-                            false,
-                        )
-                        .await?;
-                }
+        let Some(etag) = maybe_etag else {
+            return Ok(());
+        };
+        if let Ok(existing) = serde_json::from_slice::<R2LeaseRecord>(&bytes) {
+            if existing.owner == owner {
+                let tombstone = serde_json::to_vec(&R2LeaseRecord {
+                    owner,
+                    expires_at_ms: 0,
+                })
+                .map_err(|e| {
+                    FabricError::Internal(format!("serialize lease tombstone failed: {e}"))
+                })?;
+                let _ = c
+                    .put_object_conditional(
+                        &lock_key,
+                        tombstone,
+                        "application/json",
+                        Some(&etag),
+                        false,
+                    )
+                    .await?;
             }
         }
         Ok(())
