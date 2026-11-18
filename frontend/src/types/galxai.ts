@@ -286,6 +286,7 @@ export interface RunSessionItem {
 export type NavSection =
   | "landing"
   | "home"
+  | "marketplace"
   | "workspace"
   | "shards"
   | "ledger"
@@ -326,7 +327,87 @@ export type CmsSectionBlock =
       handle?: string;
       bio?: string;
       items: BioLinkItem[];
+    }
+  | {
+      id: string;
+      type: "testimonials";
+      heading: string;
+      items: { quote: string; author: string; role?: string }[];
+    }
+  | {
+      id: string;
+      type: "timeline";
+      heading: string;
+      items: { phase: string; title: string; description: string }[];
+    }
+  | {
+      id: string;
+      type: "gallery";
+      heading: string;
+      items: { title: string; caption: string; aspect?: string }[];
+    }
+  | {
+      id: string;
+      type: "pricing_tiers";
+      heading: string;
+      items: {
+        name: string;
+        price: string;
+        period?: string;
+        badge?: string;
+        features: string[];
+        ctaLabel?: string;
+      }[];
+    }
+  | {
+      id: string;
+      type: "feature_split";
+      heading: string;
+      eyebrow?: string;
+      title: string;
+      description: string;
+      bullets: string[];
     };
+
+export interface ThemeUserOverrides {
+  site_title?: string;
+  subtitle?: string;
+  accent?: string;
+  accent_secondary?: string;
+  accent_solid?: string;
+  bg?: string;
+  surface?: string;
+  text?: string;
+  muted?: string;
+  surface_mode?: string;
+  accent_key?: string;
+  font_preset?: string;
+  radius_preset?: string;
+  layout_mode?: string;
+  header_style?: string;
+  footer_style?: string;
+  density?: string;
+  default_locale?: string;
+  enabled_locales?: string[];
+}
+
+export interface SiteThemeSnapshot {
+  revision: number;
+  theme_id: string;
+  theme_version: string;
+  schema_version: number;
+  overrides: ThemeUserOverrides;
+  captured_at: string;
+}
+
+export interface SiteThemeBinding {
+  theme_id: string;
+  theme_version: string;
+  schema_version: number;
+  overrides: ThemeUserOverrides;
+  applied_at: string;
+  rollback_history?: SiteThemeSnapshot[];
+}
 
 export interface BioLinkItem {
   id: string;
@@ -422,6 +503,7 @@ export interface CmsAppRecord {
   files: AppFile[];
   pages: CmsPageOverlay[];
   micro_revision: number;
+  theme_binding?: SiteThemeBinding | null;
   published?: {
     is_published: boolean;
     publish_target: "heav3ns-press";

@@ -35,6 +35,7 @@ interface CommandItem {
 
 export type PaletteWorkspaceAction =
   | "open-cms-pages"
+  | "open-cms-themes"
   | "open-cms-design"
   | "open-publish";
 
@@ -103,6 +104,34 @@ export function CommandPalette({
         icon: AppWindow,
         onSelect: () => onNavigate("workspace"),
       },
+      {
+        id: "nav-marketplace",
+        group: "Navigation",
+        label: "Theme Marketplace",
+        hint: "32 themes, 10 collections, reviews & demos",
+        icon: Palette,
+        onSelect: () => onNavigate("marketplace"),
+      },
+      ...(onNavigateRoute
+        ? [
+            {
+              id: "nav-theme-collections",
+              group: "Navigation" as const,
+              label: "Theme Collections & Genres",
+              hint: "Explore 10 curated collections & professions",
+              icon: LayoutTemplate,
+              onSelect: () => onNavigateRoute(APP_ROUTES.themeCollections),
+            },
+            {
+              id: "nav-theme-favorites",
+              group: "Navigation" as const,
+              label: "Saved Favorite Themes",
+              hint: "Your bookmarked marketplace themes",
+              icon: Palette,
+              onSelect: () => onNavigateRoute(`${APP_ROUTES.themes}?favorites=1`),
+            },
+          ]
+        : []),
       {
         id: "nav-shards",
         group: "Navigation",
@@ -203,6 +232,14 @@ export function CommandPalette({
               hint: "CMS Studio",
               icon: LayoutTemplate,
               onSelect: () => onOpenWorkspaceAction("open-cms-pages"),
+            },
+            {
+              id: "ws-cms-themes",
+              group: "Actions",
+              label: "Browse Microsite Theme Store",
+              hint: "Themes & Templates",
+              icon: Palette,
+              onSelect: () => onOpenWorkspaceAction("open-cms-themes"),
             },
             {
               id: "ws-cms-design",

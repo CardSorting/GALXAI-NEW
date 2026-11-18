@@ -19,6 +19,7 @@ pub mod product_commands;
 pub mod product_contracts;
 pub mod product_domain;
 pub mod runtime;
+pub mod themes;
 
 pub use analytics::{
     extract_bio_links_from_pages, extract_bio_profile, normalize_share_channel,
@@ -58,3 +59,4 @@ pub use product_commands::*;
 pub use product_contracts::*;
 pub use product_domain::*;
 pub use runtime::{CmsAppFile, CmsFileLayer, PressRuntimeManifest};
+pub use themes::*;

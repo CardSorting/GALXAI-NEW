@@ -48,6 +48,7 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
     let single_flight = Arc::new(SingleFlightCoordinator::new());
     let cms_bridge = Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone()));
     let cms_ops = Arc::new(infrastructure::CmsOpsStore::new(r2.clone()));
+    let cms_themes = Arc::new(infrastructure::CmsThemeStore::new(r2.clone()));
     let isolation = Arc::new(infrastructure::IsolationStore::new());
 
     HeavensFabric::new(
@@ -63,6 +64,7 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
         single_flight,
         cms_bridge,
         cms_ops,
+        cms_themes,
         isolation,
     )
 }
@@ -97,7 +99,7 @@ pub fn build_production_fabric_with_redis(
     let shard_registry = ShardRegistry::new(ledger.clone(), vault)
         .with_allow_loopback_endpoints(allow_loopback_http);
     let router = FederationRouter::new(ledger.clone());
-    let (stream_hub, queue, cms_bridge, cms_ops) = if let Some(url) = redis_url {
+    let (stream_hub, queue, cms_bridge, cms_ops, cms_themes) = if let Some(url) = redis_url {
         let redis = Arc::new(infrastructure::RedisBus::connect_url(url)?);
         (
             StreamHubDO::with_redis(Arc::clone(&redis)),
@@ -106,7 +108,14 @@ pub fn build_production_fabric_with_redis(
                 r2.clone(),
                 Arc::clone(&redis),
             )),
-            Arc::new(infrastructure::CmsOpsStore::with_redis(r2.clone(), redis)),
+            Arc::new(infrastructure::CmsOpsStore::with_redis(
+                r2.clone(),
+                Arc::clone(&redis),
+            )),
+            Arc::new(infrastructure::CmsThemeStore::with_coordinator(
+                r2.clone(),
+                Some(infrastructure::CoherenceCoordinator::Redis(redis)),
+            )),
         )
     } else {
         (
@@ -114,6 +123,7 @@ pub fn build_production_fabric_with_redis(
             DispatchQueue::new(),
             Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone())),
             Arc::new(infrastructure::CmsOpsStore::new(r2.clone())),
+            Arc::new(infrastructure::CmsThemeStore::new(r2.clone())),
         )
     };
     let providers = ProviderAdapterRegistry::with_heav3ns_runtime(allow_loopback_http);
@@ -138,6 +148,7 @@ pub fn build_production_fabric_with_redis(
         single_flight,
         cms_bridge,
         cms_ops,
+        cms_themes,
         isolation,
     );
     let _ = fabric.recover_on_startup();
@@ -321,25 +332,32 @@ pub fn build_production_fabric_with_cloudflare(
         None
     };
 
-    let (cms_bridge, mut ops_store) = if let Some(coord_url) = cf.coordination_url.as_deref() {
-        let secret = cf.internal_secret.as_deref().unwrap_or("");
-        let ops_do = Arc::new(infrastructure::CloudflareCoordinationClient::new(
-            coord_url, "cms_ops", secret,
-        ));
-        let press_do = Arc::new(ops_do.with_namespace("cms_press"));
-        (
-            Arc::new(infrastructure::Heav3nsPressBridge::with_cloudflare_do(
-                r2.clone(),
-                press_do,
-            )),
-            infrastructure::CmsOpsStore::with_cloudflare_do(r2.clone(), ops_do),
-        )
-    } else {
-        (
-            Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone())),
-            infrastructure::CmsOpsStore::new(r2.clone()),
-        )
-    };
+    let (cms_bridge, mut ops_store, cms_themes) =
+        if let Some(coord_url) = cf.coordination_url.as_deref() {
+            let secret = cf.internal_secret.as_deref().unwrap_or("");
+            let ops_do = Arc::new(infrastructure::CloudflareCoordinationClient::new(
+                coord_url, "cms_ops", secret,
+            ));
+            let press_do = Arc::new(ops_do.with_namespace("cms_press"));
+            let theme_do = Arc::new(ops_do.with_namespace("cms_themes"));
+            (
+                Arc::new(infrastructure::Heav3nsPressBridge::with_cloudflare_do(
+                    r2.clone(),
+                    press_do,
+                )),
+                infrastructure::CmsOpsStore::with_cloudflare_do(r2.clone(), ops_do),
+                Arc::new(infrastructure::CmsThemeStore::with_coordinator(
+                    r2.clone(),
+                    Some(infrastructure::CoherenceCoordinator::CloudflareDo(theme_do)),
+                )),
+            )
+        } else {
+            (
+                Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone())),
+                infrastructure::CmsOpsStore::new(r2.clone()),
+                Arc::new(infrastructure::CmsThemeStore::new(r2.clone())),
+            )
+        };
     if let Some(d1) = d1_mirror {
         ops_store = ops_store.with_d1_mirror(d1);
     }
@@ -365,6 +383,7 @@ pub fn build_production_fabric_with_cloudflare(
         single_flight,
         cms_bridge,
         cms_ops,
+        cms_themes,
         isolation,
     );
     let _ = fabric.recover_on_startup();

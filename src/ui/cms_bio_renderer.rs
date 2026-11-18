@@ -9,7 +9,7 @@ use crate::domain::cms::{
     resolve_page_fields, CmsAppRecord, CmsSiteAnalytics,
 };
 use crate::plumbing::escape_html;
-use crate::ui::cms_renderer::extract_micro_theme;
+use crate::ui::cms_theme_css::resolve_effective_micro_theme;
 
 fn theme_vars(
     surface: &str,
@@ -94,7 +94,7 @@ pub fn render_link_in_bio_html_with_locale(
     requested_lang: Option<&str>,
     accept_lang: Option<&str>,
 ) -> Html<String> {
-    let theme = extract_micro_theme(app);
+    let theme = resolve_effective_micro_theme(app);
     let active_code = negotiate_cms_locale(
         requested_lang,
         accept_lang,

@@ -153,6 +153,7 @@ export function WorkspaceView({
     const onWorkspaceAction = (ev: Event) => {
       const action = (ev as CustomEvent<{ action?: string }>).detail?.action;
       if (action === "open-cms-pages") openCmsTab("pages");
+      else if (action === "open-cms-themes") openCmsTab("themes");
       else if (action === "open-cms-design") openCmsTab("design");
       else if (action === "open-publish") setPublishOpen(true);
     };
@@ -557,6 +558,7 @@ export function WorkspaceView({
 
       {currentTab === "cms" && (
         <CmsStudioPane
+          appId={app.id}
           files={app.files}
           isStreaming={app.status === "Streaming" || app.status === "Queued"}
           publishedSlug={app.published?.isPublished ? app.published.slug : undefined}

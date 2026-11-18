@@ -4,14 +4,17 @@
 //! is bound to a formal `I<ClassName>` contract in `src/domain/interfaces/`.
 
 mod cms_ops_bridge;
+mod cms_themes;
 mod isolation;
 pub use cms_ops_bridge::ICmsOpsBridge;
+pub use cms_themes::{ICmsThemeRegistry, ThemeEventKind};
 pub use isolation::IIsolationRegistry;
 
 use chrono::{DateTime, Utc};
 
 use crate::domain::cms::{
-    CmsAppRecord, CmsSyndicationFeed, CreateCmsAppRequest, MicroUpdateRequest, PublishCmsRequest,
+    CmsAppFile, CmsAppRecord, CmsPageOverlay, CmsSyndicationFeed, CreateCmsAppRequest,
+    MicroUpdateRequest, PublishCmsRequest, SiteThemeBinding,
 };
 use crate::domain::types::{
     EncryptedCredential, ExecutionRun, FabricError, ProviderKind, ResultManifest, Shard,
@@ -149,6 +152,15 @@ pub trait ICmsBridge: Send + Sync {
     ) -> Result<CmsAppRecord, FabricError>;
 
     fn delete_app(&self, tenant_id: &str, app_id: &str) -> Result<(), FabricError>;
+
+    fn commit_theme_mutation(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        binding: SiteThemeBinding,
+        updated_files: Vec<CmsAppFile>,
+        appended_pages: Vec<CmsPageOverlay>,
+    ) -> Result<CmsAppRecord, FabricError>;
 
     fn get_published_by_slug(
         &self,

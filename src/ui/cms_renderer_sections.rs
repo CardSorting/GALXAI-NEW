@@ -17,6 +17,22 @@ pub(crate) struct MicroSiteTheme {
     pub(crate) density: String,
     pub(crate) default_locale: Option<String>,
     pub(crate) enabled_locales: Vec<String>,
+    pub(crate) theme_id: Option<String>,
+    pub(crate) theme_version: Option<String>,
+    pub(crate) header_style: Option<String>,
+    pub(crate) footer_style: Option<String>,
+    pub(crate) hero_style: Option<String>,
+    pub(crate) shadow_style: Option<String>,
+    pub(crate) heading_font: Option<String>,
+    pub(crate) body_font: Option<String>,
+    pub(crate) max_width_px: Option<u16>,
+    pub(crate) grid_min_col_px: Option<u16>,
+    pub(crate) radius_card_px: Option<u16>,
+    pub(crate) radius_hero_px: Option<u16>,
+    pub(crate) radius_button_px: Option<u16>,
+    pub(crate) mobile_bp_px: Option<u16>,
+    pub(crate) tablet_bp_px: Option<u16>,
+    pub(crate) custom_palette: Option<serde_json::Value>,
 }
 
 pub(crate) fn extract_micro_theme(app: &CmsAppRecord) -> MicroSiteTheme {
@@ -112,6 +128,58 @@ pub(crate) fn extract_micro_theme(app: &CmsAppRecord) -> MicroSiteTheme {
                 .filter(|s| !s.is_empty())
                 .collect();
         }
+        for (key, slot) in [
+            ("themeId", &mut theme.theme_id),
+            ("themeVersion", &mut theme.theme_version),
+            ("headerStyle", &mut theme.header_style),
+            ("footerStyle", &mut theme.footer_style),
+            ("heroStyle", &mut theme.hero_style),
+            ("shadowStyle", &mut theme.shadow_style),
+            ("headingFont", &mut theme.heading_font),
+            ("bodyFont", &mut theme.body_font),
+        ] {
+            if let Some(s) = val
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                *slot = Some(s.to_string());
+            }
+        }
+        theme.max_width_px = val
+            .get("maxWidthPx")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u16::try_from(n).ok());
+        theme.grid_min_col_px = val
+            .get("gridMinColPx")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u16::try_from(n).ok());
+        theme.radius_card_px = val
+            .get("radiusCardPx")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u16::try_from(n).ok());
+        theme.radius_hero_px = val
+            .get("radiusHeroPx")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u16::try_from(n).ok());
+        theme.radius_button_px = val
+            .get("radiusButtonPx")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u16::try_from(n).ok());
+        theme.mobile_bp_px = val
+            .get("mobileBpPx")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u16::try_from(n).ok());
+        theme.tablet_bp_px = val
+            .get("tabletBpPx")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u16::try_from(n).ok());
+        if let Some(cp) = val.get("customPalette") {
+            if cp.is_object() {
+                theme.custom_palette = Some(cp.clone());
+            }
+        }
     }
     theme
 }
@@ -152,6 +220,42 @@ pub(crate) fn render_page_sections_html(sections: &[serde_json::Value]) -> Strin
             out.push_str("<span class=\"cta-pill\">");
             out.push_str(&escape_html(btn));
             out.push_str("</span>");
+        } else if kind == "feature_split" {
+            let eyebrow = sec.get("eyebrow").and_then(|v| v.as_str()).unwrap_or("");
+            let title = sec.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let desc = sec
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            out.push_str("<div class=\"feature-split\"><div>");
+            if !eyebrow.is_empty() {
+                out.push_str("<div class=\"feature-eyebrow\">");
+                out.push_str(&escape_html(eyebrow));
+                out.push_str("</div>");
+            }
+            if !title.is_empty() {
+                out.push_str("<strong>");
+                out.push_str(&escape_html(title));
+                out.push_str("</strong>");
+            }
+            if !desc.is_empty() {
+                out.push_str("<p class=\"section-sub\">");
+                out.push_str(&escape_html(desc));
+                out.push_str("</p>");
+            }
+            out.push_str("</div>");
+            if let Some(bullets) = sec.get("bullets").and_then(|v| v.as_array()) {
+                out.push_str("<ul class=\"section-items\">");
+                for b in bullets {
+                    if let Some(text) = b.as_str() {
+                        out.push_str("<li>");
+                        out.push_str(&escape_html(text));
+                        out.push_str("</li>");
+                    }
+                }
+                out.push_str("</ul>");
+            }
+            out.push_str("</div>");
         } else if let Some(items) = sec.get("items").and_then(|v| v.as_array()) {
             if kind == "stats" {
                 out.push_str("<div class=\"stats-grid\">");
@@ -234,6 +338,112 @@ pub(crate) fn render_page_sections_html(sections: &[serde_json::Value]) -> Strin
                     }
                 }
                 out.push_str("</div>");
+            } else if kind == "testimonials" {
+                out.push_str("<div class=\"testimonial-grid\">");
+                for item in items {
+                    let quote = item.get("quote").and_then(|v| v.as_str()).unwrap_or("");
+                    let author = item.get("author").and_then(|v| v.as_str()).unwrap_or("");
+                    let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                    out.push_str("<figure class=\"testimonial-card\"><blockquote>“");
+                    out.push_str(&escape_html(quote));
+                    out.push_str("”</blockquote><figcaption>");
+                    out.push_str(&escape_html(author));
+                    if !role.is_empty() {
+                        out.push_str(" · ");
+                        out.push_str(&escape_html(role));
+                    }
+                    out.push_str("</figcaption></figure>");
+                }
+                out.push_str("</div>");
+            } else if kind == "timeline" {
+                out.push_str("<ol class=\"timeline-list\">");
+                for item in items {
+                    let phase = item.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+                    let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                    let desc = item
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    out.push_str("<li>");
+                    if !phase.is_empty() {
+                        out.push_str("<div class=\"timeline-phase\">");
+                        out.push_str(&escape_html(phase));
+                        out.push_str("</div>");
+                    }
+                    out.push_str("<div class=\"timeline-title\">");
+                    out.push_str(&escape_html(title));
+                    out.push_str("</div>");
+                    if !desc.is_empty() {
+                        out.push_str("<div class=\"timeline-desc\">");
+                        out.push_str(&escape_html(desc));
+                        out.push_str("</div>");
+                    }
+                    out.push_str("</li>");
+                }
+                out.push_str("</ol>");
+            } else if kind == "gallery" {
+                out.push_str("<div class=\"gallery-grid\">");
+                for item in items {
+                    let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                    let caption = item.get("caption").and_then(|v| v.as_str()).unwrap_or("");
+                    let aspect = item
+                        .get("aspect")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("16:9");
+                    out.push_str("<div class=\"gallery-plate\"><div class=\"gallery-swatch\">");
+                    out.push_str(&escape_html(aspect));
+                    out.push_str("</div><div class=\"gallery-meta\"><strong>");
+                    out.push_str(&escape_html(title));
+                    out.push_str("</strong><span>");
+                    out.push_str(&escape_html(caption));
+                    out.push_str("</span></div></div>");
+                }
+                out.push_str("</div>");
+            } else if kind == "pricing_tiers" {
+                out.push_str("<div class=\"pricing-grid\">");
+                for item in items {
+                    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let price = item.get("price").and_then(|v| v.as_str()).unwrap_or("");
+                    let period = item.get("period").and_then(|v| v.as_str()).unwrap_or("");
+                    let badge = item.get("badge").and_then(|v| v.as_str()).unwrap_or("");
+                    let cta = item
+                        .get("ctaLabel")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Select");
+                    out.push_str(
+                        "<div class=\"pricing-card\"><div class=\"pricing-head\"><strong>",
+                    );
+                    out.push_str(&escape_html(name));
+                    out.push_str("</strong>");
+                    if !badge.is_empty() {
+                        out.push_str("<span class=\"price-pill\">");
+                        out.push_str(&escape_html(badge));
+                        out.push_str("</span>");
+                    }
+                    out.push_str("</div><div class=\"pricing-price\">");
+                    out.push_str(&escape_html(price));
+                    if !period.is_empty() {
+                        out.push_str(" <span class=\"stat-lbl\">");
+                        out.push_str(&escape_html(period));
+                        out.push_str("</span>");
+                    }
+                    out.push_str("</div>");
+                    if let Some(feats) = item.get("features").and_then(|v| v.as_array()) {
+                        out.push_str("<ul class=\"pricing-features\">");
+                        for f in feats {
+                            if let Some(txt) = f.as_str() {
+                                out.push_str("<li>");
+                                out.push_str(&escape_html(txt));
+                                out.push_str("</li>");
+                            }
+                        }
+                        out.push_str("</ul>");
+                    }
+                    out.push_str("<span class=\"cta-pill\">");
+                    out.push_str(&escape_html(cta));
+                    out.push_str("</span></div>");
+                }
+                out.push_str("</div>");
             } else {
                 out.push_str("<ul class=\"section-items\">");
                 for item in items {
@@ -304,23 +514,26 @@ pub(crate) fn render_page_article_html(
         )
     };
     let heading_tag = if is_focused_view { "h1" } else { "h2" };
-    let messenger_html =
-        if is_focused_view && (p.slug == "contact" || p.slug.starts_with("contact-")) {
-            let site_slug = base_preview_href
-                .and_then(|h| h.strip_prefix("/v1/cms/sites/"))
-                .and_then(|rest| rest.split('/').next())
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    let clean = fallback_site_slug.trim();
-                    (!clean.is_empty()).then_some(clean)
-                })
-                .unwrap_or("site");
-            crate::ui::cms_messenger_renderer::render_contact_messenger_html_with_ui(
-                &p.title, site_slug, ui,
-            )
-        } else {
-            String::new()
-        };
+    let is_theme_demo = base_preview_href.is_some_and(|h| h.starts_with("/v1/cms/themes/"));
+    let messenger_html = if !is_theme_demo
+        && is_focused_view
+        && (p.slug == "contact" || p.slug.starts_with("contact-"))
+    {
+        let site_slug = base_preview_href
+            .and_then(|h| h.strip_prefix("/v1/cms/sites/"))
+            .and_then(|rest| rest.split('/').next())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let clean = fallback_site_slug.trim();
+                (!clean.is_empty()).then_some(clean)
+            })
+            .unwrap_or("site");
+        crate::ui::cms_messenger_renderer::render_contact_messenger_html_with_ui(
+            &p.title, site_slug, ui,
+        )
+    } else {
+        String::new()
+    };
     format!(
         "<article id=\"page-{slug_esc}\" class=\"card\" data-slug=\"{slug_esc}\"><div class=\"card-head\"><div class=\"card-title-row\">{badge_html}{route_action}</div><{heading_tag}>{}</{heading_tag}></div><p class=\"card-summary\">{}</p><div class=\"card-prose\">{body}</div>{sections_html}{messenger_html}</article>",
         escape_html(&p.title),

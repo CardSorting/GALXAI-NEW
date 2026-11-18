@@ -373,6 +373,7 @@ mod tests {
                 },
             ],
             micro_revision: 1,
+            theme_binding: None,
             published: Some(CmsPublishRecord {
                 is_published: true,
                 publish_target: CmsPublishTarget::Heav3nsPress,

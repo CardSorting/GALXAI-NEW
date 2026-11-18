@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::cms::models::{CmsPageOverlay, CmsPublishTarget, CmsVisibility};
 use crate::domain::cms::runtime::{CmsAppFile, PressRuntimeManifest};
+use crate::domain::cms::themes::SiteThemeBinding;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CmsPublishRecord {
@@ -36,6 +37,8 @@ pub struct CmsAppRecord {
     pub files: Vec<CmsAppFile>,
     pub pages: Vec<CmsPageOverlay>,
     pub micro_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_binding: Option<SiteThemeBinding>,
     pub published: Option<CmsPublishRecord>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

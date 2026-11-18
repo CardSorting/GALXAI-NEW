@@ -1,7 +1,6 @@
 // [LAYER: UI]
 import type { AppFile, CmsPageOverlay, CmsSectionBlock } from "@/types/galxai";
 import {
-  ACCENT_HEX_MAP,
   normalizeAccentKey,
   type MicroThemeConfig,
 } from "./micro-cms-presets.ts";
@@ -126,7 +125,11 @@ export function extractMicroThemeFromFiles(files: AppFile[]): MicroThemeConfig {
       parsed.layout === "showcase" ||
       parsed.layout === "editorial" ||
       parsed.layout === "docs" ||
-      parsed.layout === "garden"
+      parsed.layout === "garden" ||
+      parsed.layout === "split_hero" ||
+      parsed.layout === "magazine" ||
+      parsed.layout === "storefront_grid" ||
+      parsed.layout === "studio_bento"
     ) {
       result.layout = parsed.layout;
     }
@@ -145,6 +148,24 @@ export function extractMicroThemeFromFiles(files: AppFile[]): MicroThemeConfig {
         .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
         .map((x) => x.trim());
       if (cleaned.length > 0) result.enabledLocales = cleaned;
+    }
+    if (typeof parsed.themeId === "string" && parsed.themeId.trim()) result.themeId = parsed.themeId.trim();
+    if (typeof parsed.themeVersion === "string" && parsed.themeVersion.trim()) result.themeVersion = parsed.themeVersion.trim();
+    if (typeof parsed.headerStyle === "string" && parsed.headerStyle.trim()) result.headerStyle = parsed.headerStyle.trim();
+    if (typeof parsed.footerStyle === "string" && parsed.footerStyle.trim()) result.footerStyle = parsed.footerStyle.trim();
+    if (typeof parsed.heroStyle === "string" && parsed.heroStyle.trim()) result.heroStyle = parsed.heroStyle.trim();
+    if (typeof parsed.shadowStyle === "string" && parsed.shadowStyle.trim()) result.shadowStyle = parsed.shadowStyle.trim();
+    if (typeof parsed.headingFont === "string" && parsed.headingFont.trim()) result.headingFont = parsed.headingFont.trim();
+    if (typeof parsed.bodyFont === "string" && parsed.bodyFont.trim()) result.bodyFont = parsed.bodyFont.trim();
+    if (typeof parsed.maxWidthPx === "number") result.maxWidthPx = parsed.maxWidthPx;
+    if (typeof parsed.gridMinColPx === "number") result.gridMinColPx = parsed.gridMinColPx;
+    if (typeof parsed.radiusCardPx === "number") result.radiusCardPx = parsed.radiusCardPx;
+    if (typeof parsed.radiusHeroPx === "number") result.radiusHeroPx = parsed.radiusHeroPx;
+    if (typeof parsed.radiusButtonPx === "number") result.radiusButtonPx = parsed.radiusButtonPx;
+    if (typeof parsed.mobileBpPx === "number") result.mobileBpPx = parsed.mobileBpPx;
+    if (typeof parsed.tabletBpPx === "number") result.tabletBpPx = parsed.tabletBpPx;
+    if (parsed.customPalette && typeof parsed.customPalette === "object") {
+      result.customPalette = parsed.customPalette;
     }
     return result;
   } catch {
@@ -173,6 +194,22 @@ export function serializeMicroPagesFile(
     ...(theme.enabledLocales && theme.enabledLocales.length > 0
       ? { enabledLocales: theme.enabledLocales }
       : {}),
+    ...(theme.themeId ? { themeId: theme.themeId } : {}),
+    ...(theme.themeVersion ? { themeVersion: theme.themeVersion } : {}),
+    ...(theme.headerStyle ? { headerStyle: theme.headerStyle } : {}),
+    ...(theme.footerStyle ? { footerStyle: theme.footerStyle } : {}),
+    ...(theme.heroStyle ? { heroStyle: theme.heroStyle } : {}),
+    ...(theme.shadowStyle ? { shadowStyle: theme.shadowStyle } : {}),
+    ...(theme.headingFont ? { headingFont: theme.headingFont } : {}),
+    ...(theme.bodyFont ? { bodyFont: theme.bodyFont } : {}),
+    ...(theme.maxWidthPx ? { maxWidthPx: theme.maxWidthPx } : {}),
+    ...(theme.gridMinColPx ? { gridMinColPx: theme.gridMinColPx } : {}),
+    ...(theme.radiusCardPx ? { radiusCardPx: theme.radiusCardPx } : {}),
+    ...(theme.radiusHeroPx ? { radiusHeroPx: theme.radiusHeroPx } : {}),
+    ...(theme.radiusButtonPx ? { radiusButtonPx: theme.radiusButtonPx } : {}),
+    ...(theme.mobileBpPx ? { mobileBpPx: theme.mobileBpPx } : {}),
+    ...(theme.tabletBpPx ? { tabletBpPx: theme.tabletBpPx } : {}),
+    ...(theme.customPalette ? { customPalette: theme.customPalette } : {}),
   };
   return `// HEAV3NS-MICRO Page & Customization Overlay (edits here never mutate HEAV3NS-PRESS core)
 export type CmsSectionBlock =
@@ -187,7 +224,12 @@ export type CmsSectionBlock =
       handle?: string;
       bio?: string;
       items: { id: string; platform: string; label: string; handle?: string; href: string }[];
-    };
+    }
+  | { id: string; type: "testimonials"; heading: string; items: { quote: string; author: string; role?: string }[] }
+  | { id: string; type: "timeline"; heading: string; items: { phase: string; title: string; description: string }[] }
+  | { id: string; type: "gallery"; heading: string; items: { title: string; caption: string; aspect?: string }[] }
+  | { id: string; type: "pricing_tiers"; heading: string; items: { name: string; price: string; period?: string; badge?: string; features: string[]; ctaLabel?: string }[] }
+  | { id: string; type: "feature_split"; heading: string; eyebrow?: string; title: string; description: string; bullets: string[] };
 
 export interface CmsPageTranslation {
   title: string;
@@ -215,10 +257,26 @@ export interface MicroTheme {
   surface: "light" | "paper" | "dark";
   font: "sans" | "serif" | "mono";
   radius: "sharp" | "rounded" | "pill";
-  layout?: "showcase" | "editorial" | "docs" | "garden";
+  layout?: "showcase" | "editorial" | "docs" | "garden" | "split_hero" | "magazine" | "storefront_grid" | "studio_bento";
   density?: "compact" | "comfortable" | "airy";
   defaultLocale?: string;
   enabledLocales?: string[];
+  themeId?: string;
+  themeVersion?: string;
+  headerStyle?: string;
+  footerStyle?: string;
+  heroStyle?: string;
+  shadowStyle?: string;
+  headingFont?: string;
+  bodyFont?: string;
+  maxWidthPx?: number;
+  gridMinColPx?: number;
+  radiusCardPx?: number;
+  radiusHeroPx?: number;
+  radiusButtonPx?: number;
+  mobileBpPx?: number;
+  tabletBpPx?: number;
+  customPalette?: Record<string, string>;
 }
 
 export const MICRO_THEME: MicroTheme = ${JSON.stringify(normalizedTheme, null, 2)};
@@ -311,6 +369,71 @@ export function createDefaultSection(
             href: "https://github.com/heav3ns",
           },
         ],
+      };
+    case "testimonials":
+      return {
+        id,
+        type: "testimonials",
+        heading: "Customer Voices",
+        items: [
+          {
+            quote: "Thoughtful design system and zero-friction publishing.",
+            author: "Jordan M.",
+            role: "Founder",
+          },
+        ],
+      };
+    case "timeline":
+      return {
+        id,
+        type: "timeline",
+        heading: "Milestones & Schedule",
+        items: [
+          {
+            phase: "Phase 01",
+            title: "Initial Launch",
+            description: "Published modular theme configuration.",
+          },
+        ],
+      };
+    case "gallery":
+      return {
+        id,
+        type: "gallery",
+        heading: "Visual Showcase",
+        items: [
+          {
+            title: "Featured Plate",
+            caption: "Design composition · 2026",
+            aspect: "16:9",
+          },
+        ],
+      };
+    case "pricing_tiers":
+      return {
+        id,
+        type: "pricing_tiers",
+        heading: "Plans & Tiers",
+        items: [
+          {
+            name: "Standard",
+            price: "$29",
+            period: "/ mo",
+            badge: "Popular",
+            features: ["Custom Themes", "Global Edge"],
+            ctaLabel: "Select Plan",
+          },
+        ],
+      };
+    case "feature_split":
+      return {
+        id,
+        type: "feature_split",
+        heading: "Capability Spotlight",
+        eyebrow: "Architecture",
+        title: "Content-Preserving Themes",
+        description: "Swap visual identity anytime without rebuilding your site copy.",
+        bullets: ["Semantic tokens", "Responsive layouts"],
       };
   }
 }
@@ -503,194 +626,6 @@ export function ensureStandardSitePages(
     );
   }
   return next;
-}
-
-/**
- * Generates deterministic CSS variables for `src/styles.css` from `MicroThemeConfig`.
- */
-export function buildMicroStylesCss(theme: MicroThemeConfig): string {
-  const accentKey = normalizeAccentKey(theme.accentClass);
-  const accent = ACCENT_HEX_MAP[accentKey];
-  const layout = theme.layout ?? "showcase";
-  const density = theme.density ?? "comfortable";
-
-  const surfaceVars =
-    theme.surface === "dark"
-      ? {
-          bg: "#09090b",
-          surface: "#18181b",
-          border: "#27272a",
-          text: "#f4f4f5",
-          muted: "#a1a1aa",
-          softBadgeBg: "rgba(255,255,255,0.08)",
-          softBadgeFg: "#e4e4e7",
-        }
-      : theme.surface === "paper"
-        ? {
-            bg: "#faf7f2",
-            surface: "#fffdf9",
-            border: "#e7e0d3",
-            text: "#1c1917",
-            muted: "#57534e",
-            softBadgeBg: accent.soft,
-            softBadgeFg: accent.text,
-          }
-        : {
-            bg: "#f8fafc",
-            surface: "#ffffff",
-            border: "#e2e8f0",
-            text: "#0f172a",
-            muted: "#475569",
-            softBadgeBg: accent.soft,
-            softBadgeFg: accent.text,
-          };
-
-  const fontStack =
-    theme.font === "serif"
-      ? 'Georgia, "Times New Roman", serif'
-      : theme.font === "mono"
-        ? '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace'
-        : 'Inter, ui-sans-serif, system-ui, -apple-system, sans-serif';
-
-  const radiusVal =
-    theme.radius === "sharp" ? "4px" : theme.radius === "pill" ? "20px" : "12px";
-
-  const spacing =
-    density === "compact"
-      ? { pad: "1.15rem", gap: "0.9rem" }
-      : density === "airy"
-        ? { pad: "2.1rem", gap: "1.65rem" }
-        : { pad: "1.6rem", gap: "1.25rem" };
-
-  const maxW = layout === "editorial" ? "760px" : "1120px";
-
-  return `/* HEAV3NS-MICRO Theme Variables (never modifies HEAV3NS-PRESS core runtime) */
-:root {
-  --cms-bg: ${surfaceVars.bg};
-  --cms-surface: ${surfaceVars.surface};
-  --cms-border: ${surfaceVars.border};
-  --cms-text: ${surfaceVars.text};
-  --cms-muted: ${surfaceVars.muted};
-  --cms-accent: ${accent.primary};
-  --cms-accent-soft: ${surfaceVars.softBadgeBg};
-  --cms-accent-text: ${surfaceVars.softBadgeFg};
-  --cms-radius: ${radiusVal};
-  --cms-font: ${fontStack};
-  --cms-pad: ${spacing.pad};
-  --cms-gap: ${spacing.gap};
-  --cms-max-w: ${maxW};
-}
-
-body {
-  margin: 0;
-  background-color: var(--cms-bg);
-  color: var(--cms-text);
-  font-family: var(--cms-font);
-  -webkit-font-smoothing: antialiased;
-}
-
-.cms-shell {
-  min-height: 100vh;
-  background-color: var(--cms-bg);
-  color: var(--cms-text);
-}
-
-.cms-main {
-  max-width: var(--cms-max-w);
-  margin: 0 auto;
-  padding: var(--cms-pad);
-  display: flex;
-  flex-direction: column;
-  gap: var(--cms-gap);
-}
-
-.cms-docs-grid {
-  display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-  gap: var(--cms-gap);
-  align-items: start;
-}
-
-@media (max-width: 760px) {
-  .cms-docs-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.cms-surface {
-  background-color: var(--cms-surface);
-  border-color: var(--cms-border);
-  border-radius: var(--cms-radius);
-}
-
-.cms-header,
-.cms-footer {
-  border-radius: 0;
-  border-left-width: 0;
-  border-right-width: 0;
-}
-
-.cms-dropdown {
-  background-color: var(--cms-surface);
-  border-color: var(--cms-border);
-  border-radius: var(--cms-radius);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.16);
-}
-
-.cms-nav-desktop {
-  display: none;
-}
-
-.cms-mobile-toggle {
-  display: inline-flex;
-}
-
-.cms-search-desktop,
-.cms-search-toggle {
-  display: none;
-}
-
-@media (min-width: 520px) {
-  .cms-nav-desktop {
-    display: flex;
-  }
-  .cms-mobile-toggle {
-    display: none;
-  }
-}
-
-@media (min-width: 520px) and (max-width: 767px) {
-  .cms-search-toggle {
-    display: inline-flex;
-  }
-}
-
-@media (min-width: 768px) {
-  .cms-search-desktop {
-    display: flex;
-  }
-}
-
-.cms-muted {
-  color: var(--cms-muted);
-}
-
-.accent-badge {
-  background-color: var(--cms-accent-soft);
-  color: var(--cms-accent-text);
-}
-
-.accent-btn {
-  background-color: var(--cms-accent);
-  color: #ffffff;
-  border-radius: var(--cms-radius);
-}
-
-:focus-visible {
-  outline: 2px solid var(--cms-accent);
-  outline-offset: 2px;
-}
-`;
 }
 
 export function slugifyPageTitle(title: string): string {

@@ -32,6 +32,7 @@ export interface StreamCallbacks {
 }
 import { getSimulatorForTenant, type LocalFabricSimulator } from "./local-fabric-simulator.ts";
 import { CmsClientOps } from "./cms-client.ts";
+import { CmsThemeClientOps } from "./cms-theme-client.ts";
 import {
   fromWireProvider,
   normalizeWireCacheStats,
@@ -53,6 +54,7 @@ export { parseSseFrames };
 export class GalxaiClient {
   private settings: AppSettings;
   private readonly cms: CmsClientOps;
+  readonly themes: CmsThemeClientOps;
 
   private sim(): LocalFabricSimulator {
     return getSimulatorForTenant(this.settings.tenantId);
@@ -60,13 +62,19 @@ export class GalxaiClient {
 
   constructor(settings: AppSettings) {
     this.settings = settings;
-    this.cms = new CmsClientOps({
+    const adapter = {
       settings: () => this.settings,
-      url: (p) => this.url(p),
-      headers: (e) => this.headers(e),
-      fetchCmsOrFallback: (p, init, fb) => this.fetchCmsOrFallback(p, init, fb),
+      url: (p: string) => this.url(p),
+      headers: (e?: Record<string, string>) => this.headers(e),
+      fetchCmsOrFallback: <T,>(
+        p: string,
+        init: RequestInit | undefined,
+        fb: () => T | Promise<T>,
+      ) => this.fetchCmsOrFallback(p, init, fb),
       simulator: () => this.sim(),
-    });
+    };
+    this.cms = new CmsClientOps(adapter);
+    this.themes = new CmsThemeClientOps(adapter);
   }
 
   updateSettings(settings: AppSettings) {

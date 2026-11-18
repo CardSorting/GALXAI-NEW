@@ -34,3 +34,30 @@ impl Drop for InternalSecretGuard {
         std::env::remove_var("GALXAI_INTERNAL_SECRET");
     }
 }
+
+pub struct WebhookSecretGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl WebhookSecretGuard {
+    pub async fn new(stripe_secret: &str, adyen_key_hex: &str) -> Self {
+        let lock = env_lock().lock().await;
+        std::env::set_var("GALXAI_STRIPE_WEBHOOK_SECRET", stripe_secret);
+        std::env::set_var("GALXAI_ADYEN_HMAC_KEY", adyen_key_hex);
+        Self { _lock: lock }
+    }
+
+    pub async fn cleared() -> Self {
+        let lock = env_lock().lock().await;
+        std::env::remove_var("GALXAI_STRIPE_WEBHOOK_SECRET");
+        std::env::remove_var("GALXAI_ADYEN_HMAC_KEY");
+        Self { _lock: lock }
+    }
+}
+
+impl Drop for WebhookSecretGuard {
+    fn drop(&mut self) {
+        std::env::remove_var("GALXAI_STRIPE_WEBHOOK_SECRET");
+        std::env::remove_var("GALXAI_ADYEN_HMAC_KEY");
+    }
+}

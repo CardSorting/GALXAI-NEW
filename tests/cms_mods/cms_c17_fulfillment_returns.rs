@@ -201,8 +201,7 @@ async fn test_commission17_webhooks_sweeper_and_hardening() {
     // SCENARIO 11: Stripe & Adyen HMAC Payment Webhook Signature Verification
     let stripe_secret = "whsec_c17_test_secret";
     let adyen_key_hex = hex::encode(b"adyen_c17_hmac_key_32bytes_00001");
-    std::env::set_var("GALXAI_STRIPE_WEBHOOK_SECRET", stripe_secret);
-    std::env::set_var("GALXAI_ADYEN_HMAC_KEY", &adyen_key_hex);
+    let _wh_guard = crate::env_guard::WebhookSecretGuard::new(stripe_secret, &adyen_key_hex).await;
 
     let wh_body = serde_json::to_vec(&json!({
         "event_id": "evt_c17_stripe_sig_1",
@@ -295,8 +294,7 @@ async fn test_commission17_webhooks_sweeper_and_hardening() {
         StatusCode::OK
     );
 
-    std::env::remove_var("GALXAI_STRIPE_WEBHOOK_SECRET");
-    std::env::remove_var("GALXAI_ADYEN_HMAC_KEY");
+    drop(_wh_guard);
 
     // SCENARIO 12: Internal Cron Reservation Sweeper & Secret Guard
     let _env_guard = crate::env_guard::InternalSecretGuard::new("c17_cron_internal_secret").await;

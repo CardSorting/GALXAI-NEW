@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::api::{map_error, verify_internal_secret};
 use crate::domain::{
-    is_public_cms_route, CreateScopedTokenRequest, FabricError, PlatformAuthPrincipal,
+    is_public_cms_request, CreateScopedTokenRequest, FabricError, PlatformAuthPrincipal,
     PlatformLoginRequest, PlatformSignupRequest, RevokeTokenRequest,
 };
 use crate::execution::HeavensFabric;
@@ -186,7 +186,7 @@ pub(crate) async fn rbac_middleware(
     if !path.starts_with("/v1/")
         || path == "/v1/auth/signup"
         || path == "/v1/auth/login"
-        || is_public_cms_route(path)
+        || is_public_cms_request(method, path)
     {
         return next.run(req).await;
     }

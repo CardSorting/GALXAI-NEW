@@ -383,3 +383,80 @@ export function buildCmsContactChatRuntimeSource(): string {
     } catch {}
   };`;
 }
+
+export function buildCmsExtendedSectionRendererSource(): string {
+  return `
+            {sec.type === "testimonials" && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(sec.items || []).map((item: any, idx: number) => (
+                  <blockquote key={idx} className="cms-surface border p-4 space-y-2">
+                    <p className="text-xs italic leading-relaxed">&ldquo;{item.quote}&rdquo;</p>
+                    <footer className="cms-muted text-[11px] font-semibold">
+                      {item.author}{item.role ? " · " + item.role : ""}
+                    </footer>
+                  </blockquote>
+                ))}
+              </div>
+            )}
+            {sec.type === "timeline" && (
+              <ol className="space-y-3 border-l-2 pl-4" style={{ borderColor: "var(--cms-accent)" }}>
+                {(sec.items || []).map((item: any, idx: number) => (
+                  <li key={idx} className="space-y-0.5">
+                    {item.phase && <div className="font-mono text-[10px] font-bold uppercase opacity-75">{item.phase}</div>}
+                    <div className="text-xs font-semibold">{item.title}</div>
+                    <p className="cms-muted text-xs">{item.description}</p>
+                  </li>
+                ))}
+              </ol>
+            )}
+            {sec.type === "gallery" && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {(sec.items || []).map((item: any, idx: number) => (
+                  <div key={idx} className="cms-surface border overflow-hidden">
+                    <div className="h-20 border-b border-current/10 flex items-end justify-end p-2 font-mono text-[10px] cms-muted" style={{ backgroundColor: "var(--cms-accent-soft)" }}>
+                      {item.aspect || "16:9"}
+                    </div>
+                    <div className="p-3">
+                      <div className="text-xs font-semibold">{item.title}</div>
+                      <p className="cms-muted text-[11px]">{item.caption}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {sec.type === "pricing_tiers" && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(sec.items || []).map((tier: any, idx: number) => (
+                  <div key={idx} className="cms-surface border p-4 flex flex-col justify-between gap-3">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-sm">{tier.name}</strong>
+                        {tier.badge && <span className="accent-badge rounded-full px-2 py-0.5 text-[10px] font-semibold">{tier.badge}</span>}
+                      </div>
+                      <div className="text-xl font-bold">{tier.price} <span className="cms-muted text-xs font-normal">{tier.period || ""}</span></div>
+                      <ul className="cms-muted space-y-1 text-xs">
+                        {(tier.features || []).map((f: string, fi: number) => (
+                          <li key={fi}>• {f}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <span className="accent-btn inline-block px-3 py-1.5 text-center text-xs font-semibold">{tier.ctaLabel || "Select"}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {sec.type === "feature_split" && (
+              <div className="cms-surface border p-4 grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                <div className="space-y-1.5">
+                  {sec.eyebrow && <div className="font-mono text-[10px] font-bold uppercase tracking-wider opacity-75">{sec.eyebrow}</div>}
+                  <div className="text-sm font-semibold">{sec.title}</div>
+                  <p className="cms-muted text-xs leading-relaxed">{sec.description}</p>
+                </div>
+                <ul className="cms-muted space-y-1.5 text-xs">
+                  {(sec.bullets || []).map((b: string, bi: number) => (
+                    <li key={bi}>✓ {b}</li>
+                  ))}
+                </ul>
+              </div>
+            )}`;
+}

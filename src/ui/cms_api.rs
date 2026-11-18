@@ -118,6 +118,7 @@ pub fn cms_router() -> Router<HeavensFabric> {
         )
         .route("/v1/cms/resolve/:host", get(resolve_site_by_host_handler))
         .merge(crate::ui::cms_chat_api::cms_chat_router())
+        .merge(crate::ui::cms_theme_api::cms_theme_router())
 }
 
 async fn create_cms_app_handler(

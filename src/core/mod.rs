@@ -3,6 +3,8 @@
 
 pub mod async_runner;
 pub mod auth;
+pub mod cms_theme_marketplace;
+pub mod cms_themes;
 pub mod isolation_guard;
 pub mod joyride;
 pub mod reconciliation;

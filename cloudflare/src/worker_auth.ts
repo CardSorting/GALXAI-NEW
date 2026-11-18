@@ -303,6 +303,15 @@ export function requiredPermissionForRoute(method: string, pathname: string): st
   if (/^\/v1\/cms\/sites\/[^/]+\/admin$/.test(pathname)) {
     return "accounts:read";
   }
+  if (pathname === "/v1/cms/themes/recommend") {
+    return null;
+  }
+  if (pathname === "/v1/cms/themes" || pathname.startsWith("/v1/cms/themes/")) {
+    return method === "GET" || method === "HEAD" ? "accounts:read" : "accounts:write";
+  }
+  if (/^\/v1\/cms\/apps\/[^/]+\/theme\/preview$/.test(pathname)) {
+    return "accounts:read";
+  }
   if (pathname === "/v1/cms/apps" || pathname.startsWith("/v1/cms/apps/")) {
     return method === "GET" || method === "HEAD" ? "accounts:read" : "accounts:write";
   }
@@ -351,6 +360,26 @@ export function isPublicCmsSiteRoute(pathname: string): boolean {
     rest === "/auth/me" ||
     rest === "/auth/password"
   );
+}
+
+/**
+ * Method-aware public CMS route check covering storefront routes plus public theme
+ * gallery browsing, standalone previews, clustering, and recommendations.
+ */
+export function isPublicCmsRequest(method: string, pathname: string): boolean {
+  if (isPublicCmsSiteRoute(pathname)) return true;
+  const isRead = method === "GET" || method === "HEAD";
+  if (
+    isRead &&
+    pathname !== "/v1/cms/themes/favorites" &&
+    !pathname.startsWith("/v1/cms/themes/favorites/") &&
+    (pathname === "/v1/cms/themes" ||
+      pathname === "/v1/cms/themes/clusters" ||
+      pathname.startsWith("/v1/cms/themes/"))
+  ) {
+    return true;
+  }
+  return method === "POST" && pathname === "/v1/cms/themes/recommend";
 }
 
 export async function recordAuthAudit(

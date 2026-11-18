@@ -5,7 +5,7 @@ import {
   type Env,
   authenticatePrincipal,
   constantTimeEqual,
-  isPublicCmsSiteRoute,
+  isPublicCmsRequest,
   recordAuthAudit,
   requiredPermissionForRoute,
   edgeSha256Hex,
@@ -166,7 +166,7 @@ export default {
     const pubAuthResp = await handlePublicEdgeAuthRoutes(request, url, env);
     if (pubAuthResp) return pubAuthResp;
 
-    const isPublicCms = isPublicCmsSiteRoute(url.pathname);
+    const isPublicCms = isPublicCmsRequest(request.method, url.pathname);
     const principal = await authenticatePrincipal(request, env);
     if (!principal && !isPublicCms && url.pathname.startsWith("/v1/")) {
       return edgeErrorJson(401, "unauthorized", "missing or invalid bearer credential");
@@ -211,7 +211,11 @@ export default {
       fwdHeaders.set("x-forwarded-proto", url.protocol.replace(/:$/, "") || "https");
     }
     const cmsWriteOrReadPerm =
-      request.method === "GET" || request.method === "HEAD" ? "accounts:read" : "accounts:write";
+      request.method === "GET" ||
+      request.method === "HEAD" ||
+      url.pathname === "/v1/cms/themes/recommend"
+        ? "accounts:read"
+        : "accounts:write";
     if (principal && (!isPublicCms || principal.permissions.includes(cmsWriteOrReadPerm))) {
       fwdHeaders.set("x-galxai-tenant-id", principal.tenantId);
       fwdHeaders.set("x-galxai-role-id", principal.roleId);

@@ -20,6 +20,10 @@ mod cms_c17_fulfillment_returns;
 mod cms_c18_adversarial;
 #[path = "cms_mods/cms_c18_discovery_imports.rs"]
 mod cms_c18_discovery_imports;
+#[path = "cms_mods/cms_c20_community.rs"]
+mod cms_c20_community;
+#[path = "cms_mods/cms_c20_themes.rs"]
+mod cms_c20_themes;
 #[path = "cms_mods/cms_cart_e2e.rs"]
 mod cms_cart_e2e;
 #[path = "cms_mods/cms_cloudflare_email_and_sync.rs"]

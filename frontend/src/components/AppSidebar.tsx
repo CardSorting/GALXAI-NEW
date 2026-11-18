@@ -11,6 +11,7 @@ import {
   Layers,
   MessageCircle,
   Moon,
+  Palette,
   Plus,
   Search,
   Server,
@@ -46,6 +47,7 @@ const WORKSPACE_NAV_ITEMS: { id: NavSection; label: string; icon: typeof Plus }[
   { id: "landing", label: "Home", icon: Home },
   { id: "home", label: "Apps & Studio", icon: Plus },
   { id: "workspace", label: "CMS Editor", icon: AppWindow },
+  { id: "marketplace", label: "Theme Marketplace", icon: Palette },
 ];
 
 const INFRA_NAV_ITEMS: { id: NavSection; label: string; icon: typeof Plus }[] = [

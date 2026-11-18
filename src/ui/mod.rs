@@ -17,6 +17,9 @@ pub mod cms_portal_renderer;
 pub mod cms_renderer;
 pub(crate) mod cms_renderer_sections;
 pub mod cms_site_resolver;
+pub mod cms_theme_api;
+pub(crate) mod cms_theme_community_api;
+pub(crate) mod cms_theme_css;
 pub mod isolation_api;
 pub mod quota_api;
 

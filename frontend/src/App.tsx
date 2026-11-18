@@ -24,6 +24,7 @@ import { ToastProvider, useToast } from "@/components/ui/Toast";
 import { CmsAdminPanel } from "@/components/workspace/CmsAdminPanel";
 import { CmsAnalyticsPage } from "@/components/workspace/CmsAnalyticsPage";
 import { CmsChatInbox } from "@/components/workspace/CmsChatInbox";
+import { ThemeMarketplaceRoutes } from "@/components/marketplace/ThemeMarketplaceRoutes";
 import { WorkspaceView } from "@/components/WorkspaceView";
 import {
   DEFAULT_SETTINGS,
@@ -141,9 +142,11 @@ function AppShell() {
             ? "Ledger & Cache"
             : location.pathname.startsWith(APP_ROUTES.settings)
               ? "Settings"
-              : location.pathname.startsWith(APP_ROUTES.studio)
-                ? "Apps & Studio"
-                : "CMS Editor";
+              : location.pathname.startsWith(APP_ROUTES.themes)
+                ? "Theme Marketplace"
+                : location.pathname.startsWith(APP_ROUTES.studio)
+                  ? "Apps & Studio"
+                  : "CMS Editor";
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
@@ -222,6 +225,32 @@ function AppShell() {
                       onDuplicateApp={ws.handleDuplicateApp}
                       onDeleteApp={(id) => ws.setPendingDeleteAppId(id)}
                       onNavigate={ws.setActiveSection}
+                    />
+                  }
+                />
+                <Route
+                  path={APP_ROUTES.themes}
+                  element={
+                    <ThemeMarketplaceRoutes
+                      client={ws.client}
+                      settings={ws.settings}
+                      connectionStatus={ws.connectionStatus}
+                      apps={ws.apps}
+                      onSelectApp={openAppInWorkspace}
+                      onRefreshWorkspace={ws.refreshAll}
+                    />
+                  }
+                />
+                <Route
+                  path={`${APP_ROUTES.themes}/*`}
+                  element={
+                    <ThemeMarketplaceRoutes
+                      client={ws.client}
+                      settings={ws.settings}
+                      connectionStatus={ws.connectionStatus}
+                      apps={ws.apps}
+                      onSelectApp={openAppInWorkspace}
+                      onRefreshWorkspace={ws.refreshAll}
                     />
                   }
                 />

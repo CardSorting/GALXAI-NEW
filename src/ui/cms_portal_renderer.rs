@@ -5,7 +5,7 @@ use axum::response::Html;
 
 use crate::domain::cms::{find_cms_locale, negotiate_cms_locale, CmsAppRecord};
 use crate::plumbing::escape_html;
-use crate::ui::cms_renderer::extract_micro_theme;
+use crate::ui::cms_theme_css::resolve_effective_micro_theme;
 
 /// Renders the per-site Customer Auth + Staff Admin RBAC Enterprise Portal (`/v1/cms/sites/:slug/portal`).
 pub fn render_cms_portal_html(
@@ -14,7 +14,7 @@ pub fn render_cms_portal_html(
     requested_lang: Option<&str>,
     accept_lang: Option<&str>,
 ) -> Html<String> {
-    let theme = extract_micro_theme(app);
+    let theme = resolve_effective_micro_theme(app);
     let active_code = negotiate_cms_locale(
         requested_lang,
         accept_lang,

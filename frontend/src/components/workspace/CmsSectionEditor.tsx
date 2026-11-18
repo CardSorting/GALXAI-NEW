@@ -69,6 +69,31 @@ export function CmsSectionEditor({
         ...section,
         items: [...section.items, { ...next, id: `${next.id}-${Date.now().toString(36)}` }],
       });
+    } else if (section.type === "testimonials") {
+      onChange({
+        ...section,
+        items: [...section.items, { quote: "Great experience.", author: "Alex K.", role: "Customer" }],
+      });
+    } else if (section.type === "timeline") {
+      onChange({
+        ...section,
+        items: [...section.items, { phase: "Step", title: "Milestone", description: "Details" }],
+      });
+    } else if (section.type === "gallery") {
+      onChange({
+        ...section,
+        items: [...section.items, { title: "New Plate", caption: "2026", aspect: "16:9" }],
+      });
+    } else if (section.type === "pricing_tiers") {
+      onChange({
+        ...section,
+        items: [...section.items, { name: "Tier", price: "$19", period: "/ mo", badge: "Plan", features: ["Core access"], ctaLabel: "Choose" }],
+      });
+    } else if (section.type === "feature_split") {
+      onChange({
+        ...section,
+        bullets: [...section.bullets, "New highlight"],
+      });
     }
     setExpanded(true);
   };
@@ -457,6 +482,195 @@ export function CmsSectionEditor({
                 }
                 placeholder="Button label"
                 className="w-full rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
+              />
+            </div>
+          )}
+
+          {section.type === "testimonials" &&
+            section.items.map((item, idx) => (
+              <div key={idx} className="rounded border border-border/70 bg-card/70 p-2 space-y-1.5">
+                <input
+                  type="text"
+                  value={item.quote}
+                  onChange={(e) =>
+                    onChange({
+                      ...section,
+                      items: section.items.map((it, i) =>
+                        i === idx ? { ...it, quote: e.target.value } : it,
+                      ),
+                    })
+                  }
+                  placeholder="Quote"
+                  className="w-full rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={item.author}
+                    onChange={(e) =>
+                      onChange({
+                        ...section,
+                        items: section.items.map((it, i) =>
+                          i === idx ? { ...it, author: e.target.value } : it,
+                        ),
+                      })
+                    }
+                    placeholder="Author"
+                    className="flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                  />
+                  <input
+                    type="text"
+                    value={item.role ?? ""}
+                    onChange={(e) =>
+                      onChange({
+                        ...section,
+                        items: section.items.map((it, i) =>
+                          i === idx ? { ...it, role: e.target.value } : it,
+                        ),
+                      })
+                    }
+                    placeholder="Role"
+                    className="flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                  />
+                </div>
+              </div>
+            ))}
+
+          {section.type === "timeline" &&
+            section.items.map((item, idx) => (
+              <div key={idx} className="rounded border border-border/70 bg-card/70 p-2 space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={item.phase}
+                    onChange={(e) =>
+                      onChange({
+                        ...section,
+                        items: section.items.map((it, i) =>
+                          i === idx ? { ...it, phase: e.target.value } : it,
+                        ),
+                      })
+                    }
+                    placeholder="Phase / Date"
+                    className="w-24 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                  />
+                  <input
+                    type="text"
+                    value={item.title}
+                    onChange={(e) =>
+                      onChange({
+                        ...section,
+                        items: section.items.map((it, i) =>
+                          i === idx ? { ...it, title: e.target.value } : it,
+                        ),
+                      })
+                    }
+                    placeholder="Title"
+                    className="flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={item.description}
+                  onChange={(e) =>
+                    onChange({
+                      ...section,
+                      items: section.items.map((it, i) =>
+                        i === idx ? { ...it, description: e.target.value } : it,
+                      ),
+                    })
+                  }
+                  placeholder="Description"
+                  className="w-full rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                />
+              </div>
+            ))}
+
+          {section.type === "gallery" &&
+            section.items.map((item, idx) => (
+              <div key={idx} className="rounded border border-border/70 bg-card/70 p-2 flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={item.title}
+                  onChange={(e) =>
+                    onChange({
+                      ...section,
+                      items: section.items.map((it, i) =>
+                        i === idx ? { ...it, title: e.target.value } : it,
+                      ),
+                    })
+                  }
+                  placeholder="Title"
+                  className="flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                />
+                <input
+                  type="text"
+                  value={item.caption}
+                  onChange={(e) =>
+                    onChange({
+                      ...section,
+                      items: section.items.map((it, i) =>
+                        i === idx ? { ...it, caption: e.target.value } : it,
+                      ),
+                    })
+                  }
+                  placeholder="Caption"
+                  className="flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                />
+              </div>
+            ))}
+
+          {section.type === "pricing_tiers" &&
+            section.items.map((item, idx) => (
+              <div key={idx} className="rounded border border-border/70 bg-card/70 p-2 space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={item.name}
+                    onChange={(e) =>
+                      onChange({
+                        ...section,
+                        items: section.items.map((it, i) =>
+                          i === idx ? { ...it, name: e.target.value } : it,
+                        ),
+                      })
+                    }
+                    placeholder="Tier name"
+                    className="flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                  />
+                  <input
+                    type="text"
+                    value={item.price}
+                    onChange={(e) =>
+                      onChange({
+                        ...section,
+                        items: section.items.map((it, i) =>
+                          i === idx ? { ...it, price: e.target.value } : it,
+                        ),
+                      })
+                    }
+                    placeholder="Price"
+                    className="w-24 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                  />
+                </div>
+              </div>
+            ))}
+
+          {section.type === "feature_split" && (
+            <div className="space-y-1.5">
+              <input
+                type="text"
+                value={section.title}
+                onChange={(e) => onChange({ ...section, title: e.target.value })}
+                placeholder="Split title"
+                className="w-full rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground"
+              />
+              <input
+                type="text"
+                value={section.description}
+                onChange={(e) => onChange({ ...section, description: e.target.value })}
+                placeholder="Split description"
+                className="w-full rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground"
               />
             </div>
           )}

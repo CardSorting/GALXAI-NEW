@@ -1,16 +1,10 @@
 // [LAYER: UI]
 import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { resolveBackendOrigin, resolveBackendPath } from "@/lib/site-urls";
+import { useParams } from "react-router-dom";
 import {
   Copy,
-  ExternalLink,
-  Eye,
   FilePlus2,
   LayoutTemplate,
-  Lock,
-  Palette,
-  QrCode,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -21,6 +15,9 @@ import { CmsPageNavControls } from "@/components/workspace/CmsPageNavControls";
 import { CmsPageTranslationBar } from "@/components/workspace/CmsPageTranslationBar";
 import { CmsPageTreeSidebar } from "@/components/workspace/CmsPageTreeSidebar";
 import { CmsSectionEditor } from "@/components/workspace/CmsSectionEditor";
+import { CmsStudioTopBar, type StudioSection } from "@/components/workspace/CmsStudioTopBar";
+import { CmsThemeGallery } from "@/components/workspace/CmsThemeGallery";
+import { manifestToMicroThemeConfig, templatePagesForManifest } from "@/lib/cms-theme-catalog";
 import { resolveSiteNavigation } from "@/lib/cms-nav";
 import { getCmsLocaleSpec, normalizeCmsLocale } from "@/lib/cms-i18n";
 import {
@@ -39,9 +36,10 @@ import {
 import { cn } from "@/lib/utils";
 import type { AppFile, CmsPageOverlay, CmsSectionBlock } from "@/types/galxai";
 
-export type StudioSection = "pages" | "design";
+export type { StudioSection };
 
 interface CmsStudioPaneProps {
+  appId?: string;
   files: AppFile[];
   isStreaming?: boolean;
   publishedSlug?: string;
@@ -56,6 +54,7 @@ interface CmsStudioPaneProps {
 }
 
 export function CmsStudioPane({
+  appId: propAppId,
   files,
   isStreaming = false,
   publishedSlug,
@@ -68,7 +67,8 @@ export function CmsStudioPane({
   onUpdateFile,
   onAskAgent,
 }: CmsStudioPaneProps) {
-  const { appId = "" } = useParams<{ appId?: string }>();
+  const { appId: routeAppId = "" } = useParams<{ appId?: string }>();
+  const appId = propAppId || routeAppId;
   const [internalSection, setInternalSection] = useState<StudioSection>("pages");
   const section = activeSection ?? internalSection;
   const setSection = (next: StudioSection) => {
@@ -303,126 +303,18 @@ export function CmsStudioPane({
 
   return (
     <div className="flex flex-1 min-h-0 flex-col overflow-hidden bg-background">
-      {/* Studio Sub-header */}
-      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2 bg-background-lighter/60 shrink-0">
-        <div
-          role="tablist"
-          aria-label="CMS Studio sections"
-          className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === "pages"}
-            onClick={() => setSection("pages")}
-            className={cn(
-              "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
-              section === "pages"
-                ? "bg-card text-foreground shadow-2xs border border-border/60"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <LayoutTemplate className="h-3.5 w-3.5" />
-            <span>Pages ({pages.length})</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === "design"}
-            onClick={() => setSection("design")}
-            className={cn(
-              "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
-              section === "design"
-                ? "bg-card text-foreground shadow-2xs border border-border/60"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <Palette className="h-3.5 w-3.5" />
-            <span>Design</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {syncStatus !== "idle" && (
-            <span
-              aria-live="polite"
-              className={cn(
-                "rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                syncStatus === "saving" &&
-                  "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-                syncStatus === "saved" &&
-                  "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-                syncStatus === "local" &&
-                  "border-border bg-muted/60 text-muted-foreground",
-              )}
-            >
-              {syncStatus === "saving"
-                ? "Syncing…"
-                : syncStatus === "saved"
-                  ? "Synced"
-                  : "Local draft"}
-            </span>
-          )}
-          {onOpenPreview && (
-            <button
-              type="button"
-              onClick={onOpenPreview}
-              className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors cursor-pointer"
-            >
-              <Eye className="h-2.5 w-2.5 text-primary" />
-              <span>Open Canvas</span>
-            </button>
-          )}
-          {publishedSlug && (
-            <>
-              <a
-                href={resolveBackendPath(`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/preview`)}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/15 transition-colors"
-              >
-                <span>Preview Site</span>
-                <ExternalLink className="h-2.5 w-2.5" />
-              </a>
-              <a
-                href={resolveBackendPath(`/v1/cms/sites/${encodeURIComponent(publishedSlug)}/bio`)}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors"
-              >
-                <span>Link in Bio</span>
-                <ExternalLink className="h-2.5 w-2.5" />
-              </a>
-              <button
-                type="button"
-                onClick={() =>
-                  setQrTarget({
-                    label: `${theme.siteTitle} · Link in Bio`,
-                    url: `${resolveBackendOrigin()}/v1/cms/sites/${encodeURIComponent(publishedSlug)}/bio`,
-                    publishedSlug,
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors cursor-pointer"
-              >
-                <QrCode className="h-2.5 w-2.5 text-primary" />
-                <span>Bio QR</span>
-              </button>
-              {appId && (
-                <Link
-                  to={`/analytics/${encodeURIComponent(appId)}`}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/40 transition-colors"
-                >
-                  <span>Analytics</span>
-                </Link>
-              )}
-            </>
-          )}
-          <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-            <Lock className="h-3 w-3" />
-            <span>Core Immutable</span>
-          </span>
-        </div>
-      </div>
+      <CmsStudioTopBar
+        section={section}
+        onSelectSection={setSection}
+        pageCount={pages.length}
+        activeThemeName={theme.themeId}
+        siteTitle={theme.siteTitle}
+        appId={appId}
+        publishedSlug={publishedSlug}
+        syncStatus={syncStatus}
+        onOpenPreview={onOpenPreview}
+        onOpenBioQr={setQrTarget}
+      />
 
       {lastDeletedPage && (
         <div className="flex items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200">
@@ -725,7 +617,7 @@ export function CmsStudioPane({
                     Page Sections ({activePage.sections?.length ?? 0})
                   </span>
                   <div className="flex flex-wrap gap-1">
-                    {(["stats", "cards", "faq", "cta", "links"] as const).map((kind) => (
+                    {(["stats", "cards", "faq", "cta", "links", "testimonials", "timeline", "gallery", "pricing_tiers", "feature_split"] as const).map((kind) => (
                       <button
                         key={kind}
                         type="button"
@@ -778,12 +670,32 @@ export function CmsStudioPane({
             </div>
           )}
         </div>
+      ) : section === "themes" ? (
+        <CmsThemeGallery
+          appId={appId}
+          files={files}
+          pages={pages}
+          currentTheme={theme}
+          onApplyTheme={(selectedManifest, seedMissing) => {
+            const nextTheme = manifestToMicroThemeConfig(selectedManifest, theme);
+            const extra = seedMissing
+              ? templatePagesForManifest(selectedManifest, pages)
+              : [];
+            commitOverlay(nextTheme, [...pages, ...extra], true);
+          }}
+          onRollbackTheme={(restoredManifest) => {
+            const nextTheme = manifestToMicroThemeConfig(restoredManifest, theme);
+            commitOverlay(nextTheme, pages, true);
+          }}
+          onOpenCustomize={() => setSection("design")}
+        />
       ) : (
         <CmsDesignPanel
           theme={theme}
           pageCount={pages.length}
           pages={pages}
           previewLocale={previewLocale}
+          onBrowseThemes={() => setSection("themes")}
           onSelectPreviewLocale={(loc) => {
             onPreviewLocaleChange?.(loc);
             onOpenPreview?.();

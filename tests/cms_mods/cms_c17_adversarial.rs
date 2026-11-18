@@ -216,6 +216,7 @@ async fn test_commission17_all_10_adversarial_scenarios() {
     assert_eq!(ord_retry["order_id"], ord1_id);
 
     // Scenario 3: Delayed payment webhook reconciles ambiguous order + resolves exception
+    let _wh_guard = crate::env_guard::WebhookSecretGuard::cleared().await;
     let (st, ord_reconciled) = send_json(
         &router,
         Method::POST,
@@ -253,6 +254,7 @@ async fn test_commission17_all_10_adversarial_scenarios() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ord_replay["status"], "confirmed");
+    drop(_wh_guard);
 
     // -------------------------------------------------------------------------
     // SCENARIO 4 & 6: Partial Fulfillment + Concurrent Cancellation Conflict

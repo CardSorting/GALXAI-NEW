@@ -21,6 +21,7 @@ interface CmsDesignPanelProps {
   pageCount: number;
   pages?: CmsPageOverlay[];
   previewLocale?: string;
+  onBrowseThemes?: () => void;
   onSelectPreviewLocale?: (locale: string) => void;
   onUpdateTheme: (patch: Partial<MicroThemeConfig>) => void;
 }
@@ -36,6 +37,10 @@ const LAYOUT_OPTIONS: { id: MicroLayout; label: string; desc: string }[] = [
   { id: "editorial", label: "Editorial", desc: "Focused 740px col" },
   { id: "docs", label: "Docs", desc: "Sticky outline nav" },
   { id: "garden", label: "Garden", desc: "Indexed card matrix" },
+  { id: "split_hero", label: "Split Hero", desc: "Asymmetric folio" },
+  { id: "magazine", label: "Magazine", desc: "Centered broadsheet" },
+  { id: "storefront_grid", label: "Storefront", desc: "Lookbook & catalog" },
+  { id: "studio_bento", label: "Studio Bento", desc: "Exhibition matrix" },
 ];
 
 /**
@@ -49,6 +54,7 @@ export function CmsDesignPanel({
   pageCount,
   pages,
   previewLocale,
+  onBrowseThemes,
   onSelectPreviewLocale,
   onUpdateTheme,
 }: CmsDesignPanelProps) {
@@ -216,18 +222,29 @@ export function CmsDesignPanel({
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
             <Sparkles className="h-3 w-3 text-primary" />
-            <span>Curated CMS Design Presets</span>
+            <span>Curated CMS Design Presets {theme.themeId ? `· Active: ${theme.themeId}` : ""}</span>
           </span>
-          {!activePreset && (
-            <button
-              type="button"
-              onClick={() => onUpdateTheme(DESIGN_PRESETS[0].theme)}
-              className="inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-            >
-              <RotateCcw className="h-2.5 w-2.5" />
-              <span>Reset preset</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {onBrowseThemes && (
+              <button
+                type="button"
+                onClick={onBrowseThemes}
+                className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/15 cursor-pointer"
+              >
+                Browse Theme Store
+              </button>
+            )}
+            {!activePreset && (
+              <button
+                type="button"
+                onClick={() => onUpdateTheme(DESIGN_PRESETS[0].theme)}
+                className="inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>Reset preset</span>
+              </button>
+            )}
+          </div>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {DESIGN_PRESETS.map((preset) => {

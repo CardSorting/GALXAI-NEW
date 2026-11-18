@@ -10,7 +10,7 @@ use crate::core::joyride::{
     ExecutionIdentityV1, JoyRideEngine, SingleFlightCoordinator, TokenCompressionService,
 };
 use crate::domain::{
-    ExecutionRun, FabricError, FailureClassification, ICmsBridge, ICmsOpsBridge,
+    ExecutionRun, FabricError, FailureClassification, ICmsBridge, ICmsOpsBridge, ICmsThemeRegistry,
     IIsolationRegistry, InfrastructureEfficiencyMetrics, IsolationBoundaryKind, NormalizedResult,
     PlatformAuthPrincipal, RecoveryStatus, RunEvent, RunStatus, RunSubmissionRequest,
     RunSubmissionResponse, APP_ID_FEDERATED_INFERENCE,
@@ -38,6 +38,7 @@ pub struct HeavensFabric {
     pub single_flight: Arc<SingleFlightCoordinator>,
     pub cms_bridge: Arc<dyn ICmsBridge>,
     pub cms_ops: Arc<dyn ICmsOpsBridge>,
+    pub cms_themes: Arc<dyn ICmsThemeRegistry>,
     pub isolation: Arc<dyn IIsolationRegistry>,
     pub cms_chat_tx: tokio::sync::broadcast::Sender<CmsChatSignal>,
 }
@@ -57,6 +58,7 @@ impl HeavensFabric {
         single_flight: Arc<SingleFlightCoordinator>,
         cms_bridge: Arc<dyn ICmsBridge>,
         cms_ops: Arc<dyn ICmsOpsBridge>,
+        cms_themes: Arc<dyn ICmsThemeRegistry>,
         isolation: Arc<dyn IIsolationRegistry>,
     ) -> Self {
         let (cms_chat_tx, _) = tokio::sync::broadcast::channel(256);
@@ -74,6 +76,7 @@ impl HeavensFabric {
             single_flight,
             cms_bridge,
             cms_ops,
+            cms_themes,
             isolation,
             cms_chat_tx,
         }

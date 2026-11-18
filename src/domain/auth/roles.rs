@@ -178,6 +178,25 @@ pub fn is_public_cms_route(pathname: &str) -> bool {
         || rest.starts_with("/ops/")
 }
 
+/// Method-aware public CMS route check covering storefront routes plus public theme browsing/preview/recommendation.
+/// Note: `/v1/cms/themes/favorites` and mutating community endpoints ALWAYS require authentication.
+pub fn is_public_cms_request(method: &str, pathname: &str) -> bool {
+    if is_public_cms_route(pathname) {
+        return true;
+    }
+    let is_read = matches!(method, "GET" | "HEAD");
+    if is_read
+        && pathname != "/v1/cms/themes/favorites"
+        && !pathname.starts_with("/v1/cms/themes/favorites/")
+        && (pathname == "/v1/cms/themes"
+            || pathname == "/v1/cms/themes/clusters"
+            || pathname.starts_with("/v1/cms/themes/"))
+    {
+        return true;
+    }
+    method == "POST" && pathname == "/v1/cms/themes/recommend"
+}
+
 /// Maps HTTP method + path to the required GALXAI platform RBAC permission.
 /// Returns `None` when authenticated identity alone suffices.
 pub fn required_platform_permission(method: &str, pathname: &str) -> Option<&'static str> {
@@ -221,6 +240,17 @@ pub fn required_platform_permission(method: &str, pathname: &str) -> Option<&'st
             Some("accounts:write")
         }
         _ if pathname.starts_with("/v1/cms/sites/") && pathname.ends_with("/admin") => {
+            Some("accounts:read")
+        }
+        _ if pathname == "/v1/cms/themes/recommend" => None,
+        _ if pathname == "/v1/cms/themes" || pathname.starts_with("/v1/cms/themes/") => {
+            Some(if is_read {
+                "accounts:read"
+            } else {
+                "accounts:write"
+            })
+        }
+        _ if pathname.starts_with("/v1/cms/apps/") && pathname.ends_with("/theme/preview") => {
             Some("accounts:read")
         }
         _ if pathname == "/v1/cms/apps" || pathname.starts_with("/v1/cms/apps/") => {

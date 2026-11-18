@@ -4,6 +4,7 @@ import {
   buildCmsCommerceHeaderControls,
   buildCmsContactChatRuntimeSource,
   buildCmsExplorerAndFooterSection,
+  buildCmsExtendedSectionRendererSource,
   buildCmsMobileChromeSection,
 } from "./cms-app-chrome.ts";
 import {
@@ -443,6 +444,7 @@ ${buildCmsOrderRuntimeSource()}
                 </div>
               </div>
             )}
+            ${buildCmsExtendedSectionRendererSource()}
           </div>
         ))}
         {activePage && (activePage.slug === "contact" || activePage.slug.startsWith("contact-")) && (

@@ -18,7 +18,7 @@ use crate::domain::types::{
     ChatSenderRole, CmsAppFile, CmsAppRecord, CmsChatMessage, CmsChatThread, CmsFileLayer,
     CmsPageOverlay, CmsPublishRecord, CmsPublishTarget, CmsSiteAnalytics, CmsSyndicationFeed,
     CmsVisibility, CreateCmsAppRequest, FabricError, MicroUpdateRequest, PostChatMessageInput,
-    PostChatOutcome, PressRuntimeManifest, PublishCmsRequest, PRESS_RUNTIME_PATH,
+    PostChatOutcome, PressRuntimeManifest, PublishCmsRequest, SiteThemeBinding, PRESS_RUNTIME_PATH,
 };
 use crate::infrastructure::cf_coordination::CloudflareCoordinationClient;
 use crate::infrastructure::cms_analytics::CmsAnalyticsStore;
@@ -86,7 +86,7 @@ impl Heav3nsPressBridge {
         }
     }
 
-    fn sanitize_files_with_micro(files: Vec<CmsAppFile>) -> Vec<CmsAppFile> {
+    pub(crate) fn sanitize_files_with_micro(files: Vec<CmsAppFile>) -> Vec<CmsAppFile> {
         files
             .into_iter()
             .map(|mut f| {
@@ -109,7 +109,7 @@ impl Heav3nsPressBridge {
         }
     }
 
-    fn sanitize_pages_with_micro(pages: Vec<CmsPageOverlay>) -> Vec<CmsPageOverlay> {
+    pub(crate) fn sanitize_pages_with_micro(pages: Vec<CmsPageOverlay>) -> Vec<CmsPageOverlay> {
         pages
             .into_iter()
             .map(|mut p| {
@@ -211,6 +211,7 @@ impl ICmsBridge for Heav3nsPressBridge {
             files,
             pages,
             micro_revision: 1,
+            theme_binding: None,
             published: None,
             created_at: now,
             updated_at: now,
@@ -274,6 +275,7 @@ impl ICmsBridge for Heav3nsPressBridge {
                 }
             }
             app.files = next_files;
+            self.sync_binding_from_micro_files(&mut app);
         }
 
         if !req.pages.is_empty() {
@@ -482,6 +484,17 @@ impl ICmsBridge for Heav3nsPressBridge {
             .delete_site_verified(tenant_id, &app.app_id, published_slug.as_deref());
         self.release_app_owner(app_id);
         self.delete_app_coherent(tenant_id, app_id)
+    }
+
+    fn commit_theme_mutation(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        binding: SiteThemeBinding,
+        updated_files: Vec<CmsAppFile>,
+        appended_pages: Vec<CmsPageOverlay>,
+    ) -> Result<CmsAppRecord, FabricError> {
+        self.commit_theme_mutation_inner(tenant_id, app_id, binding, updated_files, appended_pages)
     }
 
     fn get_published_by_slug(
