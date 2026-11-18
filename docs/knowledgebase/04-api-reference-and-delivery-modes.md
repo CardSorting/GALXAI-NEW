@@ -230,6 +230,8 @@ Returns `200 OK` with a JSON array of [`AttributionRecord`](../../src/domain/run
 | `BadRequest(_)` | `400 Bad Request` | `bad_request` | Empty `model`, empty `input`, or invalid identifier format |
 | `Unauthorized` | `401 Unauthorized` | `unauthorized` | Missing/invalid Bearer token or revoked shard credential decryption |
 | `CrossTenantAccess { .. }` | `403 Forbidden` | `cross_tenant_forbidden` | Accessing or colliding with another tenant's shard, pool, run, or result |
+| `CrossApplicationAccess { .. }` | `403 Forbidden` | `cross_application_forbidden` | Token pinned to one `application_id` or `tenant_application_id` attempting to access a different boundary |
+| `BoundaryUnavailable { .. }` | `503 Service Unavailable` | `boundary_unavailable` | Target tenant, application, installation, or shared dependency circuit is suspended, quarantined, retired, or open |
 | `ShardNotFound` / `PoolNotFound` / `RunNotFound` / `ArtifactNotFound` | `404 Not Found` | `not_found` | Requested resource or R2 object key does not exist |
 | `DuplicateExecutionClaim` | `409 Conflict` | `duplicate_claim` | Duplicate queue execution claim on an already-claimed run |
 | `InvalidStateTransition` | `409 Conflict` | `invalid_transition` | Illegal `RunStatus` transition (e.g., reconciling a non-`UNKNOWN` run) |
@@ -255,3 +257,12 @@ Returns `200 OK` with a JSON array of [`AttributionRecord`](../../src/domain/run
   - **Generated SPA & Static Preview Commerce Routes**: Static HTML preview (`render_published_site_html`) remains zero-script and surfaces topbar links (`Shop`, `Cart`, `Track Order`) and footer `Commerce & Orders` shortcuts targeting `/v1/cms/sites/:slug/portal?view=...` (or `/portal?view=...` on custom hosts); the generated React+TS SPA mounts slide-over `QuickCartDrawer` and dedicated hash views `#/shop`, `#/cart`, `#/checkout`, `#/orders`, `#/orders/<orderId>?token=...`, `#/track`, and `#/portal`.
   - **Commission 18 Product Domain Integrity**: `GET /v1/cms/sites/:slug/products/:product_id{/page,/variants,/availability,/recommendations,/url}`, `GET .../product-url/resolve` (`200`/`301`/`404`/`410`), `GET .../search/products`, `GET .../categories/:category_id/products`, `GET .../ops/products/:product_id`, `GET .../ops/products/quality`, `POST .../ops/products/{draft,merge}`, `POST .../ops/products/:product_id/{variants,slug,publish,unpublish,rollback,retire}`, `POST .../ops/relationships`, `POST .../ops/imports/{stage,:batch_id/commit}`, and `POST .../ops/projections/{rebuild,reconcile}`. See [**KB-09**](09-cms-admin-panel-rbac-auth-and-enterprise-ops.md) for full details.
 
+
+---
+
+## 6. Three-Boundary Isolation & Lifecycle Endpoints ([`src/ui/isolation_api.rs`](../../src/ui/isolation_api.rs))
+
+- **Tenant Governance**: `GET /v1/isolation/tenant/health`, `PUT /v1/isolation/tenants/:tenant_id/status` (self-service active/restricted/suspended or `x-galxai-internal-secret` cross-tenant admin quarantine/recovery; non-executable statuses trigger resource fencing).
+- **Application Governance**: `GET|POST /v1/isolation/applications`, `GET /v1/isolation/applications/:app_id`, `GET /v1/isolation/applications/:app_id/health`, `PUT /v1/isolation/applications/:app_id/status`.
+- **Installation Lifecycle (12-Stage FSM)**: `GET|POST /v1/isolation/installations`, `GET /v1/isolation/installations/:inst_id`, `PUT /v1/isolation/installations/:inst_id/config`, `POST /v1/isolation/installations/:inst_id/lifecycle` (`configure`, `activate`, `suspend`, `quarantine`, `restart`, `recover`, `upgrade`, `rollback`, `uninstall` with resource fencing & epoch bump), and `GET /v1/isolation/installations/:inst_id/health`.
+- **Attribution & Shared Dependency Circuits**: `GET /v1/isolation/events`, `GET /v1/isolation/dependencies`, and `POST /internal/isolation/dependencies/:dep/circuit` (gated by `x-galxai-internal-secret`). See [**KB-11**](11-tenant-application-isolation-and-fault-domains.md).

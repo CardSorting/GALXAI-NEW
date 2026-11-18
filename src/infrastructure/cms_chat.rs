@@ -28,14 +28,10 @@ pub(crate) struct CmsChatStore {
     threads_cache: SharedState<HashMap<String, Vec<CmsChatThread>>>,
     messages_cache: SharedState<HashMap<String, Vec<CmsChatMessage>>>,
     presence: SharedState<HashMap<String, (bool, DateTime<Utc>)>>,
-    write_lock: Arc<Mutex<()>>,
+    site_locks: SharedState<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl CmsChatStore {
-    pub(crate) fn new(r2: R2ObjectStore) -> Self {
-        Self::with_coordinator(r2, None)
-    }
-
     pub(crate) fn with_coordinator(
         r2: R2ObjectStore,
         coordinator: Option<CoherenceCoordinator>,
@@ -46,8 +42,16 @@ impl CmsChatStore {
             threads_cache: SharedState::default(),
             messages_cache: SharedState::default(),
             presence: SharedState::default(),
-            write_lock: Arc::new(Mutex::new(())),
+            site_locks: SharedState::default(),
         }
+    }
+
+    fn site_lock(&self, slug: &str) -> Arc<Mutex<()>> {
+        self.site_locks
+            .write()
+            .entry(slug.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     fn threads_r2_key(slug: &str) -> String {
@@ -58,37 +62,57 @@ impl CmsChatStore {
         format!("cms/chat/{slug}/threads/{thread_id}.json")
     }
 
-    fn presence_r2_key(app_id: &str) -> String {
-        format!("cms/chat/presence/{app_id}.json")
+    fn presence_map_key(tenant_id: &str, app_id: &str) -> String {
+        format!("{tenant_id}:{app_id}")
     }
 
-    fn load_threads(&self, slug: &str) -> Vec<CmsChatThread> {
+    fn presence_r2_key(tenant_id: &str, app_id: &str) -> String {
+        format!("cms/chat/presence/{tenant_id}/{app_id}.json")
+    }
+
+    fn presence_coord_key(tenant_id: &str, app_id: &str) -> String {
+        format!("galxai:cms_chat:presence:{tenant_id}:{app_id}")
+    }
+
+    fn load_threads(&self, slug: &str) -> Result<Vec<CmsChatThread>, FabricError> {
         let coord_key = format!("galxai:cms_chat:threads:{slug}");
         if let Some(ref coord) = self.coordinator {
-            if let Ok(Some(bytes)) = coord.get_bytes_sync(&coord_key) {
-                if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatThread>>(&bytes) {
-                    self.threads_cache
-                        .write()
-                        .insert(slug.to_string(), parsed.clone());
-                    return parsed;
-                }
+            if let Some(bytes) = coord.get_bytes_sync(&coord_key)? {
+                let parsed = serde_json::from_slice::<Vec<CmsChatThread>>(&bytes).map_err(|e| {
+                    FabricError::Internal(format!(
+                        "corrupt CMS chat threads coordinator state for '{slug}': {e}"
+                    ))
+                })?;
+                self.threads_cache
+                    .write()
+                    .insert(slug.to_string(), parsed.clone());
+                return Ok(parsed);
             }
         }
         if self.r2.has_cloudflare() || !self.threads_cache.read().contains_key(slug) {
-            if let Ok(bytes) = self.r2.get_bytes_fresh(&Self::threads_r2_key(slug)) {
-                if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatThread>>(&bytes) {
+            match self.r2.get_bytes_fresh(&Self::threads_r2_key(slug)) {
+                Ok(bytes) => {
+                    let parsed =
+                        serde_json::from_slice::<Vec<CmsChatThread>>(&bytes).map_err(|e| {
+                            FabricError::Internal(format!(
+                                "corrupt CMS chat threads R2 state for '{slug}': {e}"
+                            ))
+                        })?;
                     self.threads_cache
                         .write()
                         .insert(slug.to_string(), parsed.clone());
-                    return parsed;
+                    return Ok(parsed);
                 }
+                Err(FabricError::ArtifactNotFound(_)) => {}
+                Err(e) => return Err(e),
             }
         }
-        self.threads_cache
+        Ok(self
+            .threads_cache
             .read()
             .get(slug)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     fn persist_threads(&self, slug: &str, threads: &[CmsChatThread]) -> Result<(), FabricError> {
@@ -110,37 +134,54 @@ impl CmsChatStore {
         Ok(())
     }
 
-    fn load_messages(&self, slug: &str, thread_id: &str) -> Vec<CmsChatMessage> {
+    fn load_messages(
+        &self,
+        slug: &str,
+        thread_id: &str,
+    ) -> Result<Vec<CmsChatMessage>, FabricError> {
         let cache_key = format!("{slug}:{thread_id}");
         let coord_key = format!("galxai:cms_chat:msgs:{slug}:{thread_id}");
         if let Some(ref coord) = self.coordinator {
-            if let Ok(Some(bytes)) = coord.get_bytes_sync(&coord_key) {
-                if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatMessage>>(&bytes) {
-                    self.messages_cache
-                        .write()
-                        .insert(cache_key, parsed.clone());
-                    return parsed;
-                }
+            if let Some(bytes) = coord.get_bytes_sync(&coord_key)? {
+                let parsed =
+                    serde_json::from_slice::<Vec<CmsChatMessage>>(&bytes).map_err(|e| {
+                        FabricError::Internal(format!(
+                        "corrupt CMS chat messages coordinator state for '{slug}/{thread_id}': {e}"
+                    ))
+                    })?;
+                self.messages_cache
+                    .write()
+                    .insert(cache_key, parsed.clone());
+                return Ok(parsed);
             }
         }
         if self.r2.has_cloudflare() || !self.messages_cache.read().contains_key(&cache_key) {
-            if let Ok(bytes) = self
+            match self
                 .r2
                 .get_bytes_fresh(&Self::messages_r2_key(slug, thread_id))
             {
-                if let Ok(parsed) = serde_json::from_slice::<Vec<CmsChatMessage>>(&bytes) {
+                Ok(bytes) => {
+                    let parsed =
+                        serde_json::from_slice::<Vec<CmsChatMessage>>(&bytes).map_err(|e| {
+                            FabricError::Internal(format!(
+                                "corrupt CMS chat messages R2 state for '{slug}/{thread_id}': {e}"
+                            ))
+                        })?;
                     self.messages_cache
                         .write()
                         .insert(cache_key, parsed.clone());
-                    return parsed;
+                    return Ok(parsed);
                 }
+                Err(FabricError::ArtifactNotFound(_)) => {}
+                Err(e) => return Err(e),
             }
         }
-        self.messages_cache
+        Ok(self
+            .messages_cache
             .read()
             .get(&cache_key)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     fn persist_messages(
@@ -185,13 +226,21 @@ impl CmsChatStore {
         )
     }
 
+    fn thread_belongs_to_app(thread: &CmsChatThread, app: &CmsAppRecord) -> bool {
+        thread.app_id == app.app_id
+            && thread
+                .tenant_id
+                .as_deref()
+                .is_none_or(|tid| tid == app.tenant_id)
+    }
+
     fn authorize_thread_access(
         app: &CmsAppRecord,
         thread: &CmsChatThread,
         visitor_secret: Option<&str>,
         owner_tenant_id: Option<&str>,
     ) -> Result<(), FabricError> {
-        if thread.app_id != app.app_id {
+        if !Self::thread_belongs_to_app(thread, app) {
             return Err(FabricError::ArtifactNotFound(format!(
                 "chat thread '{}'",
                 thread.thread_id
@@ -260,13 +309,13 @@ impl CmsChatStore {
             return Err(FabricError::Unauthorized);
         }
 
-        let _guard = self
-            .write_lock
+        let mtx = self.site_lock(slug);
+        let _guard = mtx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _peer = self.lock_site_chat(slug)?;
         let now = Utc::now();
-        let mut threads = self.load_threads(slug);
+        let mut threads = self.load_threads(slug)?;
         let is_new_thread = input
             .thread_id
             .map(str::trim)
@@ -277,7 +326,7 @@ impl CmsChatStore {
             Some(tid) => {
                 let idx = threads
                     .iter()
-                    .position(|t| t.thread_id == tid && t.app_id == app.app_id)
+                    .position(|t| t.thread_id == tid && Self::thread_belongs_to_app(t, app))
                     .ok_or_else(|| FabricError::ArtifactNotFound(format!("chat thread '{tid}'")))?;
                 Self::authorize_thread_access(
                     app,
@@ -312,6 +361,7 @@ impl CmsChatStore {
                 }
                 let new_thread = CmsChatThread {
                     thread_id: format!("thr_{}", Uuid::new_v4().simple()),
+                    tenant_id: Some(app.tenant_id.clone()),
                     app_id: app.app_id.clone(),
                     slug: slug.to_string(),
                     visitor_name,
@@ -362,14 +412,14 @@ impl CmsChatStore {
             created_at: now,
         };
 
-        let mut messages = self.load_messages(slug, &msg.thread_id);
+        let mut messages = self.load_messages(slug, &msg.thread_id)?;
         messages.push(msg.clone());
 
         // When a visitor starts a new conversation while the owner is explicitly set Away,
         // emit a concise automatic receipt confirmation (tawk.to / Tidio offline pattern).
         let auto_reply = if is_new_thread
             && input.sender_role == ChatSenderRole::Visitor
-            && self.is_explicitly_away(&app.app_id)
+            && self.is_explicitly_away(&app.tenant_id, &app.app_id)
         {
             let email_hint = if threads[target_idx].visitor_email.is_some()
                 || sanitize_chat_email(input.visitor_email).is_some()
@@ -448,10 +498,10 @@ impl CmsChatStore {
         })
     }
 
-    pub(crate) fn is_explicitly_away(&self, app_id: &str) -> bool {
+    pub(crate) fn is_explicitly_away(&self, tenant_id: &str, app_id: &str) -> bool {
         if let Some(ref coord) = self.coordinator {
             if let Ok(Some(bytes)) =
-                coord.get_bytes_sync(&format!("galxai:cms_chat:presence:{app_id}"))
+                coord.get_bytes_sync(&Self::presence_coord_key(tenant_id, app_id))
             {
                 if let Ok((online, _)) = serde_json::from_slice::<(bool, DateTime<Utc>)>(&bytes) {
                     return !online;
@@ -459,7 +509,10 @@ impl CmsChatStore {
             }
         }
         if self.r2.has_cloudflare() {
-            if let Ok(bytes) = self.r2.get_bytes_fresh(&Self::presence_r2_key(app_id)) {
+            if let Ok(bytes) = self
+                .r2
+                .get_bytes_fresh(&Self::presence_r2_key(tenant_id, app_id))
+            {
                 if let Ok((online, _)) = serde_json::from_slice::<(bool, DateTime<Utc>)>(&bytes) {
                     return !online;
                 }
@@ -467,7 +520,7 @@ impl CmsChatStore {
         }
         self.presence
             .read()
-            .get(app_id)
+            .get(&Self::presence_map_key(tenant_id, app_id))
             .is_some_and(|(online, _)| !*online)
     }
 
@@ -479,14 +532,14 @@ impl CmsChatStore {
         visitor_secret: Option<&str>,
         owner_tenant_id: Option<&str>,
     ) -> Result<(CmsChatThread, Vec<CmsChatMessage>), FabricError> {
-        let threads = self.load_threads(slug);
+        let threads = self.load_threads(slug)?;
         let thread = threads
             .into_iter()
-            .find(|t| t.thread_id == thread_id && t.app_id == app.app_id)
+            .find(|t| t.thread_id == thread_id && Self::thread_belongs_to_app(t, app))
             .ok_or_else(|| FabricError::ArtifactNotFound(format!("chat thread '{thread_id}'")))?;
         Self::authorize_thread_access(app, &thread, visitor_secret, owner_tenant_id)?;
         let is_owner = owner_tenant_id.is_some_and(|t| t == app.tenant_id);
-        let mut messages = self.load_messages(slug, thread_id);
+        let mut messages = self.load_messages(slug, thread_id)?;
         if !is_owner {
             // Never expose owner-only private whisper notes to visitors.
             messages.retain(|m| !m.is_internal);
@@ -494,11 +547,15 @@ impl CmsChatStore {
         Ok((thread, messages))
     }
 
-    pub(crate) fn list_owner_threads(&self, app: &CmsAppRecord, slug: &str) -> Vec<CmsChatThread> {
-        let mut threads = self.load_threads(slug);
-        threads.retain(|t| t.app_id == app.app_id);
+    pub(crate) fn list_owner_threads(
+        &self,
+        app: &CmsAppRecord,
+        slug: &str,
+    ) -> Result<Vec<CmsChatThread>, FabricError> {
+        let mut threads = self.load_threads(slug)?;
+        threads.retain(|t| Self::thread_belongs_to_app(t, app));
         threads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        threads
+        Ok(threads)
     }
 
     pub(crate) fn set_thread_status(
@@ -509,15 +566,15 @@ impl CmsChatStore {
         status: &str,
     ) -> Result<CmsChatThread, FabricError> {
         let clean_status = normalize_chat_thread_status(status)?;
-        let _guard = self
-            .write_lock
+        let mtx = self.site_lock(slug);
+        let _guard = mtx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _peer = self.lock_site_chat(slug)?;
-        let mut threads = self.load_threads(slug);
+        let mut threads = self.load_threads(slug)?;
         let thread = threads
             .iter_mut()
-            .find(|t| t.thread_id == thread_id && t.app_id == app.app_id)
+            .find(|t| t.thread_id == thread_id && Self::thread_belongs_to_app(t, app))
             .ok_or_else(|| FabricError::ArtifactNotFound(format!("chat thread '{thread_id}'")))?;
         thread.status = clean_status.to_string();
         thread.updated_at = Utc::now();
@@ -535,15 +592,15 @@ impl CmsChatStore {
         visitor_secret: Option<&str>,
         owner_tenant_id: Option<&str>,
     ) -> Result<CmsChatThread, FabricError> {
-        let _guard = self
-            .write_lock
+        let mtx = self.site_lock(slug);
+        let _guard = mtx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _peer = self.lock_site_chat(slug)?;
-        let mut threads = self.load_threads(slug);
+        let mut threads = self.load_threads(slug)?;
         let idx = threads
             .iter()
-            .position(|t| t.thread_id == thread_id && t.app_id == app.app_id)
+            .position(|t| t.thread_id == thread_id && Self::thread_belongs_to_app(t, app))
             .ok_or_else(|| FabricError::ArtifactNotFound(format!("chat thread '{thread_id}'")))?;
         Self::authorize_thread_access(app, &threads[idx], visitor_secret, owner_tenant_id)?;
         if viewer_role == ChatSenderRole::Owner && owner_tenant_id != Some(app.tenant_id.as_str()) {
@@ -558,30 +615,30 @@ impl CmsChatStore {
         Ok(updated)
     }
 
-    pub(crate) fn set_presence(&self, app_id: &str, online: bool) {
+    pub(crate) fn set_presence(&self, tenant_id: &str, app_id: &str, online: bool) {
         let now = Utc::now();
         self.presence
             .write()
-            .insert(app_id.to_string(), (online, now));
+            .insert(Self::presence_map_key(tenant_id, app_id), (online, now));
         if let Ok(bytes) = serde_json::to_vec(&(online, now)) {
             if let Some(ref coord) = self.coordinator {
                 let _ = coord.set_bytes_sync(
-                    &format!("galxai:cms_chat:presence:{app_id}"),
+                    &Self::presence_coord_key(tenant_id, app_id),
                     &bytes,
                     "galxai:cms_chat:invalidate",
-                    app_id.as_bytes(),
+                    format!("{tenant_id}:{app_id}").as_bytes(),
                 );
             }
             let _ = self
                 .r2
-                .put_bytes_coherent(&Self::presence_r2_key(app_id), bytes);
+                .put_bytes_coherent(&Self::presence_r2_key(tenant_id, app_id), bytes);
         }
     }
 
-    pub(crate) fn is_online(&self, app_id: &str) -> bool {
+    pub(crate) fn is_online(&self, tenant_id: &str, app_id: &str) -> bool {
         if let Some(ref coord) = self.coordinator {
             if let Ok(Some(bytes)) =
-                coord.get_bytes_sync(&format!("galxai:cms_chat:presence:{app_id}"))
+                coord.get_bytes_sync(&Self::presence_coord_key(tenant_id, app_id))
             {
                 if let Ok((online, ts)) = serde_json::from_slice::<(bool, DateTime<Utc>)>(&bytes) {
                     return online && Utc::now() - ts <= Duration::seconds(60);
@@ -589,7 +646,10 @@ impl CmsChatStore {
             }
         }
         if self.r2.has_cloudflare() {
-            if let Ok(bytes) = self.r2.get_bytes_fresh(&Self::presence_r2_key(app_id)) {
+            if let Ok(bytes) = self
+                .r2
+                .get_bytes_fresh(&Self::presence_r2_key(tenant_id, app_id))
+            {
                 if let Ok((online, ts)) = serde_json::from_slice::<(bool, DateTime<Utc>)>(&bytes) {
                     return online && Utc::now() - ts <= Duration::seconds(60);
                 }
@@ -597,7 +657,7 @@ impl CmsChatStore {
         }
         self.presence
             .read()
-            .get(app_id)
+            .get(&Self::presence_map_key(tenant_id, app_id))
             .is_some_and(|(online, ts)| *online && Utc::now() - *ts <= Duration::seconds(60))
     }
 
@@ -609,15 +669,15 @@ impl CmsChatStore {
         tags: &[String],
     ) -> Result<CmsChatThread, FabricError> {
         let clean_tags = sanitize_chat_tags(tags);
-        let _guard = self
-            .write_lock
+        let mtx = self.site_lock(slug);
+        let _guard = mtx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _peer = self.lock_site_chat(slug)?;
-        let mut threads = self.load_threads(slug);
+        let mut threads = self.load_threads(slug)?;
         let thread = threads
             .iter_mut()
-            .find(|t| t.thread_id == thread_id && t.app_id == app.app_id)
+            .find(|t| t.thread_id == thread_id && Self::thread_belongs_to_app(t, app))
             .ok_or_else(|| FabricError::ArtifactNotFound(format!("chat thread '{thread_id}'")))?;
         thread.tags = clean_tags;
         thread.updated_at = Utc::now();
@@ -640,15 +700,15 @@ impl CmsChatStore {
                 "csat_rating must be between 1 and 5".to_string(),
             ));
         }
-        let _guard = self
-            .write_lock
+        let mtx = self.site_lock(slug);
+        let _guard = mtx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _peer = self.lock_site_chat(slug)?;
-        let mut threads = self.load_threads(slug);
+        let mut threads = self.load_threads(slug)?;
         let idx = threads
             .iter()
-            .position(|t| t.thread_id == thread_id && t.app_id == app.app_id)
+            .position(|t| t.thread_id == thread_id && Self::thread_belongs_to_app(t, app))
             .ok_or_else(|| FabricError::ArtifactNotFound(format!("chat thread '{thread_id}'")))?;
         Self::authorize_thread_access(app, &threads[idx], visitor_secret, None)?;
         threads[idx].csat_rating = Some(rating);
@@ -658,35 +718,51 @@ impl CmsChatStore {
         Ok(updated)
     }
 
-    pub(crate) fn delete_site(&self, app_id: &str, slug: &str) {
-        let _guard = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let threads = self.load_threads(slug);
-        self.threads_cache.write().remove(slug);
-        self.messages_cache
+    pub(crate) fn delete_site_verified(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        published_slug: Option<&str>,
+    ) {
+        self.presence
             .write()
-            .retain(|k, _| !k.starts_with(&format!("{slug}:")));
-        self.presence.write().remove(app_id);
-        let _ = self.r2.delete_bytes(&Self::threads_r2_key(slug));
-        let _ = self.r2.delete_bytes(&Self::presence_r2_key(app_id));
-        let mut keys = vec![
-            format!("galxai:cms_chat:threads:{slug}"),
-            format!("galxai:cms_chat:presence:{app_id}"),
-        ];
-        for t in &threads {
-            let _ = self
-                .r2
-                .delete_bytes(&Self::messages_r2_key(slug, &t.thread_id));
-            keys.push(format!("galxai:cms_chat:msgs:{slug}:{}", t.thread_id));
+            .remove(&Self::presence_map_key(tenant_id, app_id));
+        let _ = self
+            .r2
+            .delete_bytes(&Self::presence_r2_key(tenant_id, app_id));
+        let mut keys = vec![Self::presence_coord_key(tenant_id, app_id)];
+
+        if let Some(slug) = published_slug.filter(|s| !s.trim().is_empty()) {
+            let mtx = self.site_lock(slug);
+            let _guard = mtx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let threads = self.load_threads(slug).unwrap_or_default();
+            let matching: Vec<CmsChatThread> = threads
+                .into_iter()
+                .filter(|t| {
+                    t.app_id == app_id && t.tenant_id.as_deref().is_none_or(|tid| tid == tenant_id)
+                })
+                .collect();
+            self.threads_cache.write().remove(slug);
+            self.messages_cache
+                .write()
+                .retain(|k, _| !k.starts_with(&format!("{slug}:")));
+            let _ = self.r2.delete_bytes(&Self::threads_r2_key(slug));
+            keys.push(format!("galxai:cms_chat:threads:{slug}"));
+            for t in &matching {
+                let _ = self
+                    .r2
+                    .delete_bytes(&Self::messages_r2_key(slug, &t.thread_id));
+                keys.push(format!("galxai:cms_chat:msgs:{slug}:{}", t.thread_id));
+            }
         }
         if let Some(ref coord) = self.coordinator {
             let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
             let _ = coord.del_and_publish_sync(
                 &key_refs,
                 "galxai:cms_chat:invalidate",
-                slug.as_bytes(),
+                published_slug.unwrap_or(app_id).as_bytes(),
             );
         }
     }

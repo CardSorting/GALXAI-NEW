@@ -144,33 +144,39 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
                     ],
                 ),
                 (
-                    "UPDATE execution_runs SET requested_provider = ?2, required_capabilities_json = ?3, requested_pool_id = ?4 WHERE run_id = ?1".to_string(),
+                    "UPDATE execution_runs SET requested_provider = ?2, required_capabilities_json = ?3, requested_pool_id = ?4, application_id = ?5, tenant_application_id = ?6, installation_epoch = ?7 WHERE run_id = ?1 AND tenant_id = ?8".to_string(),
                     vec![
                         json!(run.run_id),
                         json!(run.requested_provider),
                         json!(req_caps),
                         json!(run.requested_pool_id),
+                        json!(run.application_id),
+                        json!(run.tenant_application_id),
+                        json!(run.installation_epoch),
+                        json!(run.tenant_id),
                     ],
                 ),
             ]
         }
         LedgerWalEntry::TransitionRunStatus {
             run_id,
+            tenant_id,
             status,
             error_message,
             completed_at,
         } => vec![(
-            "UPDATE execution_runs SET status = ?1, error_message = ?2, completed_at = ?3 WHERE run_id = ?4".to_string(),
+            "UPDATE execution_runs SET status = ?1, error_message = ?2, completed_at = ?3 WHERE run_id = ?4 AND (?5 = '' OR tenant_id = ?5)".to_string(),
             vec![
                 json!(status),
                 json!(error_message),
                 json!(completed_at.map(|t| t.to_rfc3339())),
                 json!(run_id),
+                json!(tenant_id),
             ],
         )],
         LedgerWalEntry::CommitReservationAndOutbox { run, outbox } => vec![
             (
-                "UPDATE execution_runs SET pool_id = ?1, shard_id = ?2, lease_id = ?3, provider = ?4, status = ?5 WHERE run_id = ?6".to_string(),
+                "UPDATE execution_runs SET pool_id = ?1, shard_id = ?2, lease_id = ?3, provider = ?4, status = ?5 WHERE run_id = ?6 AND tenant_id = ?7".to_string(),
                 vec![
                     json!(run.pool_id),
                     json!(run.shard_id),
@@ -178,6 +184,7 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
                     json!(run.provider),
                     json!(run.status),
                     json!(run.run_id),
+                    json!(run.tenant_id),
                 ],
             ),
             (
@@ -193,41 +200,45 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
         LedgerWalEntry::MarkOutboxDispatched {
             entry_id,
             run_id,
+            tenant_id,
             status,
         } => vec![
             (
-                "UPDATE outbox_dispatch SET dispatched = 1 WHERE entry_id = ?1".to_string(),
-                vec![json!(entry_id)],
+                "UPDATE outbox_dispatch SET dispatched = 1 WHERE entry_id = ?1 AND (?2 = '' OR tenant_id = ?2)".to_string(),
+                vec![json!(entry_id), json!(tenant_id)],
             ),
             (
-                "UPDATE execution_runs SET status = ?1 WHERE run_id = ?2".to_string(),
-                vec![json!(status), json!(run_id)],
+                "UPDATE execution_runs SET status = ?1 WHERE run_id = ?2 AND (?3 = '' OR tenant_id = ?3)".to_string(),
+                vec![json!(status), json!(run_id), json!(tenant_id)],
             ),
         ],
         LedgerWalEntry::ClaimExecution {
             run_id,
+            tenant_id,
             attempt_id,
             status,
         } => vec![(
-            "UPDATE execution_runs SET attempt_id = ?1, status = ?2, heartbeat_at = ?3 WHERE run_id = ?4".to_string(),
+            "UPDATE execution_runs SET attempt_id = ?1, status = ?2, heartbeat_at = ?3 WHERE run_id = ?4 AND (?5 = '' OR tenant_id = ?5)".to_string(),
             vec![
                 json!(attempt_id),
                 json!(status),
                 json!(Utc::now().to_rfc3339()),
                 json!(run_id),
+                json!(tenant_id),
             ],
         )],
         LedgerWalEntry::CommitTerminalSuccess { run, attribution } => {
             let usage_str = serde_json::to_string(&attribution.usage).unwrap_or_else(|_| "{}".to_string());
             vec![
                 (
-                    "UPDATE execution_runs SET status = ?1, result_manifest_key = ?2, usage_json = ?3, completed_at = ?4 WHERE run_id = ?5".to_string(),
+                    "UPDATE execution_runs SET status = ?1, result_manifest_key = ?2, usage_json = ?3, completed_at = ?4 WHERE run_id = ?5 AND tenant_id = ?6".to_string(),
                     vec![
                         json!(run.status),
                         json!(run.result_manifest_key),
                         json!(usage_str),
                         json!(run.completed_at.map(|t| t.to_rfc3339())),
                         json!(run.run_id),
+                        json!(run.tenant_id),
                     ],
                 ),
                 (
@@ -246,14 +257,14 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
                 ),
             ]
         }
-        LedgerWalEntry::EnsureDispatchedUnclaimed { run_id } => vec![
+        LedgerWalEntry::EnsureDispatchedUnclaimed { run_id, tenant_id } => vec![
             (
-                "UPDATE execution_runs SET status = ?2 WHERE run_id = ?1".to_string(),
-                vec![json!(run_id), json!(RunStatus::Dispatched)],
+                "UPDATE execution_runs SET status = ?2 WHERE run_id = ?1 AND (?3 = '' OR tenant_id = ?3)".to_string(),
+                vec![json!(run_id), json!(RunStatus::Dispatched), json!(tenant_id)],
             ),
             (
-                "UPDATE outbox_dispatch SET dispatched = 1 WHERE run_id = ?1".to_string(),
-                vec![json!(run_id)],
+                "UPDATE outbox_dispatch SET dispatched = 1 WHERE run_id = ?1 AND (?2 = '' OR tenant_id = ?2)".to_string(),
+                vec![json!(run_id), json!(tenant_id)],
             ),
         ],
         LedgerWalEntry::SetTenantTier { assignment } => vec![
@@ -315,10 +326,21 @@ pub(crate) fn wal_entry_to_d1_sql(entry: &LedgerWalEntry) -> Vec<(String, Vec<se
             }
             stmts
         }
-        LedgerWalEntry::InvalidateIdempotentRun { run_id } => vec![(
-            "UPDATE execution_runs SET idempotency_key = NULL WHERE run_id = ?1".to_string(),
-            vec![json!(run_id)],
+        LedgerWalEntry::InvalidateIdempotentRun { run_id, tenant_id } => vec![(
+            "UPDATE execution_runs SET idempotency_key = NULL WHERE run_id = ?1 AND (?2 = '' OR tenant_id = ?2)".to_string(),
+            vec![json!(run_id), json!(tenant_id)],
         )],
+        LedgerWalEntry::UpdateTenantStatus { tenant_id, status } => {
+            let d1_status = match status.as_str() {
+                "active" | "restricted" => "active",
+                _ => "suspended",
+            };
+            vec![(
+                "UPDATE tenants SET status = ?2, lifecycle_status = ?3 WHERE tenant_id = ?1"
+                    .to_string(),
+                vec![json!(tenant_id), json!(d1_status), json!(status)],
+            )]
+        }
         LedgerWalEntry::UpsertPlatformSignup {
             account,
             tenant,
@@ -590,6 +612,15 @@ pub(super) fn parse_run_row(row: &serde_json::Value) -> Option<ExecutionRun> {
     Some(ExecutionRun {
         run_id,
         tenant_id,
+        application_id: row
+            .get("application_id")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string),
+        tenant_application_id: row
+            .get("tenant_application_id")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string),
+        installation_epoch: row.get("installation_epoch").and_then(|v| v.as_u64()),
         idempotency_key: row
             .get("idempotency_key")
             .and_then(|v| v.as_str())

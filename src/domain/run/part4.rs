@@ -21,6 +21,10 @@ pub struct RunSubmissionRequest {
     pub input: Vec<ChatMessage>,
     #[serde(default)]
     pub stream: bool,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

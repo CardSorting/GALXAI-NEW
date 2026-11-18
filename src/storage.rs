@@ -79,6 +79,7 @@ impl R2ObjectStore {
     const MAX_CACHE_ENTRIES: usize = 4096;
     const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
     const STARTUP_PRELOAD_MAX_BYTES: usize = 32 * 1024 * 1024;
+    const MAX_IN_MEMORY_OBJECTS_BYTES: usize = 128 * 1024 * 1024;
 
     pub(crate) fn has_durable_backing(&self) -> bool {
         self.root_dir.is_some() || self.cf_r2.is_some()
@@ -91,7 +92,13 @@ impl R2ObjectStore {
         data: Vec<u8>,
     ) {
         if !durable {
-            guard.insert(key, data);
+            let existing = guard.get(&key).map(Vec::len).unwrap_or(0);
+            let total: usize = guard.values().map(Vec::len).sum();
+            if total.saturating_sub(existing).saturating_add(data.len())
+                <= Self::MAX_IN_MEMORY_OBJECTS_BYTES
+            {
+                guard.insert(key, data);
+            }
             return;
         }
         if data.len() > Self::MAX_CACHE_BYTES {
@@ -199,7 +206,7 @@ impl R2ObjectStore {
             Err(poisoned) => poisoned.into_inner(),
         };
         if guard.is_none() {
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Vec<u8>, bool)>(4096);
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Vec<u8>, bool)>(2048);
             let cf_client = Arc::clone(cf);
             handle.spawn(async move {
                 while let Some((k, body, absent)) = rx.recv().await {
@@ -216,13 +223,8 @@ impl R2ObjectStore {
             *guard = Some(tx);
         }
         if let Some(ref tx) = *guard {
-            if let Err(tokio::sync::mpsc::error::TrySendError::Full((k, body, absent))) =
-                tx.try_send((key.to_string(), data.to_vec(), if_absent))
-            {
-                let tx_clone = tx.clone();
-                handle.spawn(async move {
-                    let _ = tx_clone.send((k, body, absent)).await;
-                });
+            if let Err(err) = tx.try_send((key.to_string(), data.to_vec(), if_absent)) {
+                eprintln!("WARN: R2 async write queue saturated for '{key}': {err}");
             }
         }
     }
@@ -288,6 +290,23 @@ impl R2ObjectStore {
     pub fn put_bytes(&self, key: &str, data: Vec<u8>) {
         self.insert_cached_object(key.to_string(), data.clone());
         self.persist_object(key, &data);
+    }
+
+    fn try_put_checked(&self, key: &str, data: Vec<u8>) -> Result<(), FabricError> {
+        if !self.has_durable_backing() {
+            let guard = self.objects.read();
+            let existing = guard.get(key).map(Vec::len).unwrap_or(0);
+            let total: usize = guard.values().map(Vec::len).sum();
+            if total.saturating_sub(existing).saturating_add(data.len())
+                > Self::MAX_IN_MEMORY_OBJECTS_BYTES
+            {
+                return Err(FabricError::Conflict(
+                    "in-memory object store capacity exceeded".to_string(),
+                ));
+            }
+        }
+        self.put_bytes(key, data);
+        Ok(())
     }
 
     pub fn cached_cf_etag(&self, key: &str) -> Option<String> {
@@ -569,7 +588,7 @@ impl R2ObjectStore {
         let bytes = serde_json::to_vec_pretty(messages)
             .map_err(|e| FabricError::BadRequest(e.to_string()))?;
         let checksum = sha256_hex(&bytes);
-        self.put_bytes(&key, bytes.clone());
+        self.try_put_checked(&key, bytes.clone())?;
         let should_write_cas = self
             .selective_cas_min_bytes
             .map(|min| bytes.len() >= min)
@@ -680,13 +699,15 @@ impl R2ObjectStore {
         let result_bytes = serde_json::to_vec_pretty(result)
             .map_err(|e| FabricError::BadRequest(e.to_string()))?;
         let result_checksum_sha256 = sha256_hex(&result_bytes);
-        self.put_bytes(&result_key, result_bytes.clone());
+        self.try_put_checked(&result_key, result_bytes.clone())?;
         let cas_result_key = Self::cas_key(tenant_id, &result_checksum_sha256);
         self.put_if_absent(&cas_result_key, result_bytes);
 
         let manifest = ResultManifest {
             run_id: run_id.to_string(),
             tenant_id: tenant_id.to_string(),
+            application_id: result.application_id.clone(),
+            tenant_application_id: result.tenant_application_id.clone(),
             provider,
             model: model.to_string(),
             input_key,
@@ -702,9 +723,26 @@ impl R2ObjectStore {
         let manifest_key = Self::manifest_key(tenant_id, run_id);
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| FabricError::BadRequest(e.to_string()))?;
-        self.put_bytes(&manifest_key, manifest_bytes);
+        self.try_put_checked(&manifest_key, manifest_bytes)?;
 
         Ok(manifest)
+    }
+
+    fn decode_verified_tenant<T: serde::de::DeserializeOwned>(
+        bytes: &[u8],
+        tenant_id: &str,
+        get_tid: impl FnOnce(&T) -> &str,
+    ) -> Result<T, FabricError> {
+        let item: T =
+            serde_json::from_slice(bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
+        let actual = get_tid(&item);
+        if actual != tenant_id {
+            return Err(FabricError::CrossTenantAccess {
+                expected: tenant_id.to_string(),
+                actual: actual.to_string(),
+            });
+        }
+        Ok(item)
     }
 
     pub fn load_result(
@@ -712,17 +750,8 @@ impl R2ObjectStore {
         tenant_id: &str,
         run_id: &str,
     ) -> Result<NormalizedResult, FabricError> {
-        let key = Self::result_key(tenant_id, run_id);
-        let bytes = self.get_bytes(&key)?;
-        let res: NormalizedResult =
-            serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
-        if res.tenant_id != tenant_id {
-            return Err(FabricError::CrossTenantAccess {
-                expected: tenant_id.to_string(),
-                actual: res.tenant_id,
-            });
-        }
-        Ok(res)
+        let bytes = self.get_bytes(&Self::result_key(tenant_id, run_id))?;
+        Self::decode_verified_tenant(&bytes, tenant_id, |r: &NormalizedResult| &r.tenant_id)
     }
 
     pub fn load_manifest(
@@ -730,17 +759,8 @@ impl R2ObjectStore {
         tenant_id: &str,
         run_id: &str,
     ) -> Result<ResultManifest, FabricError> {
-        let key = Self::manifest_key(tenant_id, run_id);
-        let bytes = self.get_bytes(&key)?;
-        let manifest: ResultManifest =
-            serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
-        if manifest.tenant_id != tenant_id {
-            return Err(FabricError::CrossTenantAccess {
-                expected: tenant_id.to_string(),
-                actual: manifest.tenant_id,
-            });
-        }
-        Ok(manifest)
+        let bytes = self.get_bytes(&Self::manifest_key(tenant_id, run_id))?;
+        Self::decode_verified_tenant(&bytes, tenant_id, |m: &ResultManifest| &m.tenant_id)
     }
 
     pub async fn load_result_async(
@@ -748,17 +768,10 @@ impl R2ObjectStore {
         tenant_id: &str,
         run_id: &str,
     ) -> Result<NormalizedResult, FabricError> {
-        let key = Self::result_key(tenant_id, run_id);
-        let bytes = self.get_bytes_async(&key).await?;
-        let res: NormalizedResult =
-            serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
-        if res.tenant_id != tenant_id {
-            return Err(FabricError::CrossTenantAccess {
-                expected: tenant_id.to_string(),
-                actual: res.tenant_id,
-            });
-        }
-        Ok(res)
+        let bytes = self
+            .get_bytes_async(&Self::result_key(tenant_id, run_id))
+            .await?;
+        Self::decode_verified_tenant(&bytes, tenant_id, |r: &NormalizedResult| &r.tenant_id)
     }
 
     pub async fn load_manifest_async(
@@ -766,16 +779,9 @@ impl R2ObjectStore {
         tenant_id: &str,
         run_id: &str,
     ) -> Result<ResultManifest, FabricError> {
-        let key = Self::manifest_key(tenant_id, run_id);
-        let bytes = self.get_bytes_async(&key).await?;
-        let manifest: ResultManifest =
-            serde_json::from_slice(&bytes).map_err(|e| FabricError::BadRequest(e.to_string()))?;
-        if manifest.tenant_id != tenant_id {
-            return Err(FabricError::CrossTenantAccess {
-                expected: tenant_id.to_string(),
-                actual: manifest.tenant_id,
-            });
-        }
-        Ok(manifest)
+        let bytes = self
+            .get_bytes_async(&Self::manifest_key(tenant_id, run_id))
+            .await?;
+        Self::decode_verified_tenant(&bytes, tenant_id, |m: &ResultManifest| &m.tenant_id)
     }
 }

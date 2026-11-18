@@ -772,4 +772,21 @@ impl ICmsOpsBridge for CmsOpsStore {
     fn take_d1_sync_status(&self) -> bool {
         crate::infrastructure::cms_ops_email_d1::take_d1_sync_status()
     }
+
+    fn bind_site_tenant(
+        &self,
+        site_key: &str,
+        app_id: &str,
+        tenant_id: &str,
+    ) -> Result<(), FabricError> {
+        self.bind_site_tenant_impl(site_key, app_id, tenant_id)
+    }
+
+    fn delete_site_state_for_tenant(
+        &self,
+        site_key: &str,
+        tenant_id: &str,
+    ) -> Result<(), FabricError> {
+        self.delete_site_state_for_tenant_impl(site_key, tenant_id)
+    }
 }

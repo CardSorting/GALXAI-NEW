@@ -200,6 +200,24 @@ pub trait ICmsOpsBridge: Send + Sync {
 
     fn delete_site_state(&self, site_key: &str);
 
+    fn bind_site_tenant(
+        &self,
+        _site_key: &str,
+        _app_id: &str,
+        _tenant_id: &str,
+    ) -> Result<(), FabricError> {
+        Ok(())
+    }
+
+    fn delete_site_state_for_tenant(
+        &self,
+        site_key: &str,
+        _tenant_id: &str,
+    ) -> Result<(), FabricError> {
+        self.delete_site_state(site_key);
+        Ok(())
+    }
+
     fn start_coherence_subscriber(&self) -> bool {
         false
     }

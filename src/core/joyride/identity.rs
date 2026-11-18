@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::joyride::compression::TokenCompressionService;
 use crate::core::joyride::keys::{create_joyride_fingerprint, JoyRideKeyMaterial};
+use crate::domain::isolation::APP_ID_FEDERATED_INFERENCE;
 use crate::domain::run::{NormalizedResult, RunSubmissionRequest};
 use crate::plumbing::crypto::sha256_hex;
 
@@ -20,6 +21,12 @@ pub const EXECUTION_IDENTITY_VERSION: u32 = 1;
 pub struct ExecutionIdentityV1 {
     pub version: u32,
     pub tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_application_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_epoch: Option<u64>,
     pub model: String,
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,6 +39,17 @@ pub struct ExecutionIdentityV1 {
 impl ExecutionIdentityV1 {
     /// Construct canonical V1 identity from tenant submission request.
     pub fn from_submission(tenant_id: &str, req: &RunSubmissionRequest) -> Self {
+        Self::from_submission_scoped(tenant_id, req, None, None, None)
+    }
+
+    /// Construct canonical V1 identity isolated by application, installation, and lifecycle epoch.
+    pub fn from_submission_scoped(
+        tenant_id: &str,
+        req: &RunSubmissionRequest,
+        application_id: Option<&str>,
+        tenant_application_id: Option<&str>,
+        installation_epoch: Option<u64>,
+    ) -> Self {
         let mut caps: Vec<String> = req
             .required_capabilities
             .iter()
@@ -60,9 +78,28 @@ impl ExecutionIdentityV1 {
             Some(sha256_hex(system_contents.join("\n---\n").as_bytes()))
         };
 
+        let raw_inst = tenant_application_id
+            .or(req.tenant_application_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let raw_app = application_id
+            .or(req.application_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        // Preserve exact V1 canonical bytes for un-installed default federated-inference runs.
+        let scoped_app = match raw_app {
+            Some(APP_ID_FEDERATED_INFERENCE) if raw_inst.is_none() => None,
+            Some(other) => Some(other.to_string()),
+            None => None,
+        };
+
         Self {
             version: EXECUTION_IDENTITY_VERSION,
             tenant_id: tenant_id.to_string(),
+            application_id: scoped_app,
+            tenant_application_id: raw_inst,
+            installation_epoch,
             model: req.model.trim().to_lowercase(),
             provider: req.provider.map(|p| p.to_string()),
             pool_id: req.pool_id.clone(),
@@ -122,6 +159,8 @@ mod tests {
                 content: "Hello".to_string(),
             }],
             stream: true,
+            application_id: None,
+            tenant_application_id: None,
         };
 
         let req2 = RunSubmissionRequest {
@@ -135,6 +174,8 @@ mod tests {
                 content: "Hello".to_string(),
             }],
             stream: true,
+            application_id: None,
+            tenant_application_id: None,
         };
 
         let id1 = ExecutionIdentityV1::from_submission("tenant_1", &req1);
@@ -156,6 +197,8 @@ mod tests {
                 content: "Think carefully".to_string(),
             }],
             stream: false,
+            application_id: None,
+            tenant_application_id: None,
         };
 
         let mut req2 = req1.clone();
@@ -185,6 +228,8 @@ mod tests {
                 },
             ],
             stream: false,
+            application_id: None,
+            tenant_application_id: None,
         };
 
         let mut req2 = req1.clone();

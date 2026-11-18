@@ -311,7 +311,21 @@ impl JoyRideEngine {
             };
         }
 
-        // 5. If entry already exists under this key, remove it first and invoke cleanup handler
+        // 5. Reject cross-owner overwrite before touching existing entry, then replace safely.
+        if let Some(existing) = guard.entries.get(key) {
+            if !existing.owner_task_id.is_empty()
+                && !meta.owner_task_id.is_empty()
+                && existing.owner_task_id != meta.owner_task_id
+            {
+                guard.cross_tenant_access_denied_count += 1;
+                guard.rejected_admission_count += 1;
+                return JoyRideSetResult {
+                    accepted: false,
+                    key: key.to_string(),
+                    reason: "rejected_owner_mismatch".to_string(),
+                };
+            }
+        }
         Self::remove_and_cleanup(&mut guard, key, false);
 
         // Proactively sweep expired entries to free natural memory
@@ -340,15 +354,6 @@ impl JoyRideEngine {
 
         // 7. Per-task memory budget pressure check & LRU eviction
         if !meta.owner_task_id.is_empty() && self.budget.max_per_task_bytes > 0 {
-            if estimated_bytes > self.budget.max_per_task_bytes {
-                guard.rejected_admission_count += 1;
-                guard.rejected_oversized_entry_count += 1;
-                return JoyRideSetResult {
-                    accepted: false,
-                    key: key.to_string(),
-                    reason: "rejected_task_oversize".to_string(),
-                };
-            }
             Self::evict_task_under_pressure(
                 &mut guard,
                 &meta.owner_task_id,
@@ -442,32 +447,20 @@ impl JoyRideEngine {
             .entries
             .iter()
             .filter(|(_, entry)| {
-                if let Some(ref s) = target.scope {
-                    if &entry.scope != s {
-                        return false;
-                    }
-                }
-                if let Some(k) = target.cache_kind {
-                    if entry.cache_kind != k {
-                        return false;
-                    }
-                }
-                if let Some(ref t) = target.owner_task_id {
-                    if &entry.owner_task_id != t {
-                        return false;
-                    }
-                }
-                if let Some(ref w) = target.workspace_fingerprint {
-                    if &entry.workspace_fingerprint != w {
-                        return false;
-                    }
-                }
-                if let Some(ref a) = target.approval_boundary_id {
-                    if &entry.approval_boundary_id != a {
-                        return false;
-                    }
-                }
-                true
+                target.scope.as_ref().is_none_or(|s| &entry.scope == s)
+                    && target.cache_kind.is_none_or(|k| entry.cache_kind == k)
+                    && target
+                        .owner_task_id
+                        .as_ref()
+                        .is_none_or(|t| &entry.owner_task_id == t)
+                    && target
+                        .workspace_fingerprint
+                        .as_ref()
+                        .is_none_or(|w| &entry.workspace_fingerprint == w)
+                    && target
+                        .approval_boundary_id
+                        .as_ref()
+                        .is_none_or(|a| &entry.approval_boundary_id == a)
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -479,6 +472,18 @@ impl JoyRideEngine {
 
         guard.stale_invalidation_count += count as u64;
         count
+    }
+
+    /// Invalidates all entries belonging to a specific `(tenant_id, boundary_id)` execution boundary.
+    pub fn invalidate_boundary(&self, tenant_id: &str, boundary_id: &str) -> usize {
+        self.invalidate(JoyRideInvalidateTarget {
+            scope: None,
+            cache_kind: None,
+            owner_task_id: Some(tenant_id.to_string()),
+            workspace_fingerprint: None,
+            approval_boundary_id: Some(boundary_id.to_string()),
+            reason: Some(JoyRideInvalidationReason::ApprovalBoundaryChanged),
+        })
     }
 
     /// Trim pressure: evicts LRU entries according to priority rank until target is freed.

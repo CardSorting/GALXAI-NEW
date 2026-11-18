@@ -13,6 +13,10 @@ use std::collections::{BTreeSet, HashMap};
 pub struct AttributionRecord {
     pub attribution_id: String,
     pub tenant_id: String,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
     pub run_id: String,
     pub pool_id: String,
     pub shard_id: String,
@@ -49,6 +53,12 @@ pub struct InfrastructureEfficiencyMetrics {
 pub struct ExecutionRun {
     pub run_id: String,
     pub tenant_id: String,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
+    #[serde(default)]
+    pub installation_epoch: Option<u64>,
     pub idempotency_key: Option<String>,
     pub pool_id: Option<String>,
     #[serde(default)]

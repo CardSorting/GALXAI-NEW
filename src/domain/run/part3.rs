@@ -14,6 +14,12 @@ pub struct OutboxDispatchEntry {
     pub entry_id: String,
     pub run_id: String,
     pub tenant_id: String,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
+    #[serde(default)]
+    pub installation_epoch: Option<u64>,
     pub created_at: DateTime<Utc>,
     pub dispatched: bool,
 }

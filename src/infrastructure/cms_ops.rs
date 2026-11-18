@@ -108,11 +108,11 @@ impl CmsOpsStore {
         format!("cms/ops/{slug}/lease.json")
     }
 
-    fn redis_state_key(slug: &str) -> String {
+    pub(crate) fn redis_state_key(slug: &str) -> String {
         format!("galxai:cms_ops:state:{slug}")
     }
 
-    fn redis_ver_key(slug: &str) -> String {
+    pub(crate) fn redis_ver_key(slug: &str) -> String {
         format!("galxai:cms_ops:ver:{slug}")
     }
 
@@ -178,30 +178,38 @@ impl CmsOpsStore {
         parsed
     }
 
-    fn load_from_backing_or_default(
+    fn try_load_from_backing_or_default(
         &self,
         slug: &str,
         app_id: &str,
-    ) -> (OpsSiteState, Option<(u128, u64)>) {
+    ) -> Result<(OpsSiteState, Option<(u128, u64)>), FabricError> {
         if let Some(ref coord) = self.coordinator {
-            if let Ok(Some(bytes)) = coord.get_bytes_sync(&Self::redis_state_key(slug)) {
-                if let Ok(parsed) = serde_json::from_slice::<OpsSiteState>(&bytes) {
-                    let norm = self.normalize_loaded_state(slug, app_id, parsed);
-                    return (norm, self.r2.disk_version_token(&Self::state_key(slug)));
-                }
+            if let Some(bytes) = coord.get_bytes_sync(&Self::redis_state_key(slug))? {
+                let parsed = serde_json::from_slice::<OpsSiteState>(&bytes).map_err(|e| {
+                    FabricError::Internal(format!(
+                        "corrupt CMS ops coordinator state for '{slug}': {e}"
+                    ))
+                })?;
+                let norm = self.normalize_loaded_state(slug, app_id, parsed);
+                return Ok((norm, self.r2.disk_version_token(&Self::state_key(slug))));
             }
         }
         let key = Self::state_key(slug);
-        if let Ok(bytes) = self.r2.get_bytes_fresh(&key) {
-            if let Ok(parsed) = serde_json::from_slice::<OpsSiteState>(&bytes) {
+        match self.r2.get_bytes_fresh(&key) {
+            Ok(bytes) => {
+                let parsed = serde_json::from_slice::<OpsSiteState>(&bytes).map_err(|e| {
+                    FabricError::Internal(format!("corrupt CMS ops R2 state for '{slug}': {e}"))
+                })?;
                 let mut norm = self.normalize_loaded_state(slug, app_id, parsed);
                 if let Some(ref coord) = self.coordinator {
                     norm.state_version = coord
                         .get_ver_sync(&Self::redis_state_key(slug), &Self::redis_ver_key(slug))
                         .unwrap_or(0);
                 }
-                return (norm, self.r2.disk_version_token(&key));
+                return Ok((norm, self.r2.disk_version_token(&key)));
             }
+            Err(FabricError::ArtifactNotFound(_)) => {}
+            Err(e) => return Err(e),
         }
         let mut fresh = OpsSiteState {
             slug: slug.to_string(),
@@ -210,7 +218,7 @@ impl CmsOpsStore {
             ..OpsSiteState::default()
         };
         Self::seed_site_defaults(&mut fresh);
-        (fresh, self.r2.disk_version_token(&key))
+        Ok((fresh, self.r2.disk_version_token(&key)))
     }
 
     /// Lock-free O(1) warm read path via CoW `Arc<OpsSiteState>` when backing version matches,
@@ -244,7 +252,7 @@ impl CmsOpsStore {
         let _guard = lock
             .lock()
             .map_err(|p| FabricError::Internal(format!("ops lock poisoned: {p}")))?;
-        let (loaded, disk_stamp) = self.load_from_backing_or_default(slug, app_id);
+        let (loaded, disk_stamp) = self.try_load_from_backing_or_default(slug, app_id)?;
         let arc = Arc::new(loaded);
         self.states.write().insert(
             slug.to_string(),
@@ -257,14 +265,21 @@ impl CmsOpsStore {
     }
 
     /// Loads the latest committed state from Cloudflare DO / R2 / Redis / shared disk.
-    /// Must be invoked inside `with_distributed_site_lock(slug, ...)`.
-    pub(crate) fn load_for_write(&self, slug: &str, app_id: &str) -> OpsSiteState {
+    /// Must be invoked inside `with_distributed_site_lock(slug, ...)`. Fails closed on corrupt JSON.
+    pub(crate) fn load_for_write(
+        &self,
+        slug: &str,
+        app_id: &str,
+    ) -> Result<OpsSiteState, FabricError> {
         let key = Self::state_key(slug);
         if let Some(ref coord) = self.coordinator {
-            if let Ok(Some(bytes)) = coord.get_bytes_sync(&Self::redis_state_key(slug)) {
-                if let Ok(parsed) = serde_json::from_slice::<OpsSiteState>(&bytes) {
-                    return self.normalize_loaded_state(slug, app_id, parsed);
-                }
+            if let Some(bytes) = coord.get_bytes_sync(&Self::redis_state_key(slug))? {
+                let parsed = serde_json::from_slice::<OpsSiteState>(&bytes).map_err(|e| {
+                    FabricError::Internal(format!(
+                        "corrupt CMS ops coordinator state for '{slug}': {e}"
+                    ))
+                })?;
+                return Ok(self.normalize_loaded_state(slug, app_id, parsed));
             }
         }
         if self.coordinator.is_none() && !self.r2.has_cloudflare() {
@@ -272,12 +287,12 @@ impl CmsOpsStore {
             let disk_stamp = self.r2.disk_version_token(&key);
             if let Some(entry) = cached {
                 if disk_stamp == entry.disk_stamp {
-                    return (*entry.state).clone();
+                    return Ok((*entry.state).clone());
                 }
             }
         }
-        let (loaded, _) = self.load_from_backing_or_default(slug, app_id);
-        loaded
+        let (loaded, _) = self.try_load_from_backing_or_default(slug, app_id)?;
+        Ok(loaded)
     }
 
     pub(crate) fn save_state(

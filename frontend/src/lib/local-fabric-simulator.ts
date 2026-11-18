@@ -18,85 +18,103 @@ import type {
   WorkloadPool,
 } from "@/types/galxai";
 
-export class LocalFabricSimulator {
-  shards: ShardRecord[] = [
-    {
-      shard_id: "shard_a1_openai",
-      tenant_id: "tenant_A",
-      provider: "OpenAI",
-      max_concurrency: 4,
-      active_leases: 0,
-      healthy: true,
-      model_evidence: [
-        {
-          model_id: "gpt-4o",
-          capabilities: ["Reasoning", "LowLatency", "ToolsAndCode", "Streaming"],
-          verified_at: new Date(Date.now() - 1000 * 60 * 18).toISOString(),
-        },
-        {
-          model_id: "o3-mini",
-          capabilities: ["Reasoning", "ToolsAndCode", "Streaming"],
-          verified_at: new Date(Date.now() - 1000 * 60 * 18).toISOString(),
-        },
-      ],
-      created_at: new Date(Date.now() - 1000 * 60 * 45).toISOString(),
-    },
-    {
-      shard_id: "shard_a2_anthropic",
-      tenant_id: "tenant_A",
-      provider: "Anthropic",
-      max_concurrency: 4,
-      active_leases: 0,
-      healthy: true,
-      model_evidence: [
-        {
-          model_id: "claude-3-7-sonnet",
-          capabilities: ["Reasoning", "ToolsAndCode", "Streaming", "LongContext"],
-          verified_at: new Date(Date.now() - 1000 * 60 * 14).toISOString(),
-        },
-      ],
-      created_at: new Date(Date.now() - 1000 * 60 * 40).toISOString(),
-    },
-    {
-      shard_id: "shard_a3_gemini",
-      tenant_id: "tenant_A",
-      provider: "Gemini",
-      max_concurrency: 6,
-      active_leases: 0,
-      healthy: true,
-      model_evidence: [
-        {
-          model_id: "gemini-2.5-pro",
-          capabilities: ["Reasoning", "LowLatency", "ToolsAndCode", "Streaming", "LongContext"],
-          verified_at: new Date(Date.now() - 1000 * 60 * 9).toISOString(),
-        },
-      ],
-      created_at: new Date(Date.now() - 1000 * 60 * 30).toISOString(),
-    },
-  ];
+const tenantSimulators = new Map<string, LocalFabricSimulator>();
 
-  pools: WorkloadPool[] = [
-    {
-      pool_id: "pool_reasoning",
-      tenant_id: "tenant_A",
-      name: "Reasoning Pool",
-      required_capabilities: ["Reasoning"],
-      supported_models: ["gpt-4o", "claude-3-7-sonnet", "gemini-2.5-pro", "o3-mini"],
-      shard_ids: ["shard_a1_openai", "shard_a2_anthropic", "shard_a3_gemini"],
-      policy: "LeastLoaded",
-      max_pool_concurrency: 10,
-    },
-    {
-      pool_id: "pool_fast",
-      tenant_id: "tenant_A",
-      name: "Fast Inference Pool",
-      required_capabilities: ["LowLatency"],
-      supported_models: ["gpt-4o", "gemini-2.5-pro"],
-      shard_ids: ["shard_a1_openai", "shard_a3_gemini"],
-      policy: "LeastLoaded",
-      max_pool_concurrency: 8,
-    },
-  ];
+export function getSimulatorForTenant(tenantId: string): LocalFabricSimulator {
+  const key = tenantId.trim() || "tenant_A";
+  let sim = tenantSimulators.get(key);
+  if (!sim) {
+    sim = new LocalFabricSimulator(key);
+    tenantSimulators.set(key, sim);
+  }
+  return sim;
+}
+
+export class LocalFabricSimulator {
+  readonly tenantId: string;
+  shards: ShardRecord[];
+  pools: WorkloadPool[];
+
+  constructor(tenantId = "tenant_A") {
+    this.tenantId = tenantId.trim() || "tenant_A";
+    this.shards = [
+      {
+        shard_id: "shard_a1_openai",
+        tenant_id: this.tenantId,
+        provider: "OpenAI",
+        max_concurrency: 4,
+        active_leases: 0,
+        healthy: true,
+        model_evidence: [
+          {
+            model_id: "gpt-4o",
+            capabilities: ["Reasoning", "LowLatency", "ToolsAndCode", "Streaming"],
+            verified_at: new Date(Date.now() - 1000 * 60 * 18).toISOString(),
+          },
+          {
+            model_id: "o3-mini",
+            capabilities: ["Reasoning", "ToolsAndCode", "Streaming"],
+            verified_at: new Date(Date.now() - 1000 * 60 * 18).toISOString(),
+          },
+        ],
+        created_at: new Date(Date.now() - 1000 * 60 * 45).toISOString(),
+      },
+      {
+        shard_id: "shard_a2_anthropic",
+        tenant_id: this.tenantId,
+        provider: "Anthropic",
+        max_concurrency: 4,
+        active_leases: 0,
+        healthy: true,
+        model_evidence: [
+          {
+            model_id: "claude-3-7-sonnet",
+            capabilities: ["Reasoning", "ToolsAndCode", "Streaming", "LongContext"],
+            verified_at: new Date(Date.now() - 1000 * 60 * 14).toISOString(),
+          },
+        ],
+        created_at: new Date(Date.now() - 1000 * 60 * 40).toISOString(),
+      },
+      {
+        shard_id: "shard_a3_gemini",
+        tenant_id: this.tenantId,
+        provider: "Gemini",
+        max_concurrency: 6,
+        active_leases: 0,
+        healthy: true,
+        model_evidence: [
+          {
+            model_id: "gemini-2.5-pro",
+            capabilities: ["Reasoning", "LowLatency", "ToolsAndCode", "Streaming", "LongContext"],
+            verified_at: new Date(Date.now() - 1000 * 60 * 9).toISOString(),
+          },
+        ],
+        created_at: new Date(Date.now() - 1000 * 60 * 30).toISOString(),
+      },
+    ];
+    this.pools = [
+      {
+        pool_id: "pool_reasoning",
+        tenant_id: this.tenantId,
+        name: "Reasoning Pool",
+        required_capabilities: ["Reasoning"],
+        supported_models: ["gpt-4o", "claude-3-7-sonnet", "gemini-2.5-pro", "o3-mini"],
+        shard_ids: ["shard_a1_openai", "shard_a2_anthropic", "shard_a3_gemini"],
+        policy: "LeastLoaded",
+        max_pool_concurrency: 10,
+      },
+      {
+        pool_id: "pool_fast",
+        tenant_id: this.tenantId,
+        name: "Fast Inference Pool",
+        required_capabilities: ["LowLatency"],
+        supported_models: ["gpt-4o", "gemini-2.5-pro"],
+        shard_ids: ["shard_a1_openai", "shard_a3_gemini"],
+        policy: "LeastLoaded",
+        max_pool_concurrency: 8,
+      },
+    ];
+  }
 
   cacheStats: CacheStatsResponse = {
     cache: {
@@ -197,7 +215,7 @@ Routed through **\`${poolId}\`** onto **\`${shard.shard_id}\`** (${shard.provide
 > ${prompt.trim()}
 
 **Fabric Observations:**
-- **Tenant Isolation**: Authored and scoped to \`tenant_A\` with encrypted credential lookup.
+- **Tenant Isolation**: Authored and scoped to \`${this.tenantId}\` with encrypted credential lookup.
 - **Durable Execution**: Event stream persisted to R2 segments with SHA-256 manifest verification.
 - **Efficiency**: JoyRide cache checked prior to dispatch; token usage attributed to \`${shard.shard_id}\`.
 
@@ -214,7 +232,11 @@ You can inspect the raw **SSE Events**, **R2 Manifest**, and **Federation Trace*
     const existing = this.cmsApps.get(key);
     if (!existing) throw new Error(`CMS app '${appId}' not found`);
 
-    const takenSlugs = Array.from(this.cmsApps.values())
+    const allPublishedApps = Array.from(tenantSimulators.values())
+      .flatMap((s) => Array.from(s.cmsApps.values()))
+      .concat(Array.from(this.cmsApps.values()));
+
+    const takenSlugs = allPublishedApps
       .filter((a) => a.app_id !== appId && a.published?.is_published)
       .map((a) => a.published!.slug.toLowerCase());
 
@@ -233,7 +255,7 @@ You can inspect the raw **SSE Events**, **R2 Manifest**, and **Federation Trace*
     if (normalizedCustomDomain) {
       const domainError = validateCustomDomain(normalizedCustomDomain);
       if (domainError) throw new Error(domainError);
-      const domainTaken = Array.from(this.cmsApps.values()).some(
+      const domainTaken = allPublishedApps.some(
         (a) =>
           a.app_id !== appId &&
           a.published?.is_published &&

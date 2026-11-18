@@ -257,7 +257,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
         let requests: Vec<AddCartItemRequest> = {
             let Some(order) = state.orders.iter().find(|o| o.order_id == order_id) else {
@@ -338,7 +338,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let user = Self::resolve_session_user(&state, portal_token)?;
         if user.role.is_staff() {
             return Ok(());

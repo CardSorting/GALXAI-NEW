@@ -5,13 +5,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
-use uuid::Uuid;
 
 use crate::domain::types::{
-    AccountTierQuota, AttributionRecord, Capability, ExecutionRun, FabricError,
-    OutboxDispatchEntry, PlatformAccountRecord, PlatformApiTokenRecord, PlatformAuditRecord,
-    PlatformTenantRecord, ProviderKind, RunStatus, Shard, ShardAvailability, ShardQuotaState,
-    WorkloadPool,
+    AccountTierQuota, AttributionRecord, ExecutionRun, FabricError, OutboxDispatchEntry,
+    PlatformAccountRecord, PlatformApiTokenRecord, PlatformAuditRecord, PlatformTenantRecord,
+    RunStatus, Shard, ShardAvailability, ShardQuotaState, WorkloadPool,
 };
 use crate::infrastructure::{wal_entry_to_d1_sql, CloudflareD1Client};
 use crate::plumbing::{crypto::sha256_hex, sync::SharedState};
@@ -138,6 +136,8 @@ pub(crate) enum LedgerWalEntry {
     },
     TransitionRunStatus {
         run_id: String,
+        #[serde(default)]
+        tenant_id: String,
         status: RunStatus,
         error_message: Option<String>,
         completed_at: Option<DateTime<Utc>>,
@@ -149,10 +149,14 @@ pub(crate) enum LedgerWalEntry {
     MarkOutboxDispatched {
         entry_id: String,
         run_id: String,
+        #[serde(default)]
+        tenant_id: String,
         status: RunStatus,
     },
     ClaimExecution {
         run_id: String,
+        #[serde(default)]
+        tenant_id: String,
         attempt_id: String,
         status: RunStatus,
     },
@@ -162,6 +166,8 @@ pub(crate) enum LedgerWalEntry {
     },
     EnsureDispatchedUnclaimed {
         run_id: String,
+        #[serde(default)]
+        tenant_id: String,
     },
     SetTenantTier {
         assignment: AccountTierQuota,
@@ -178,6 +184,12 @@ pub(crate) enum LedgerWalEntry {
     },
     InvalidateIdempotentRun {
         run_id: String,
+        #[serde(default)]
+        tenant_id: String,
+    },
+    UpdateTenantStatus {
+        tenant_id: String,
+        status: String,
     },
     UpsertPlatformSignup {
         account: PlatformAccountRecord,
@@ -202,11 +214,8 @@ const WAL_COMPACTION_THRESHOLD: usize = 250;
 /// D1 Run Ledger & Control Plane system of record with transactional outbox.
 /// When opened with a `data_dir`, mutations are appended O(1) to `d1_wal.jsonl` and
 /// periodically compacted into `d1_ledger.json`.
-type CfD1WriteSender = Arc<
-    std::sync::Mutex<
-        Option<tokio::sync::mpsc::UnboundedSender<Vec<(String, Vec<serde_json::Value>)>>>,
-    >,
->;
+type CfD1WriteSender =
+    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<Vec<(String, Vec<serde_json::Value>)>>>>>;
 
 #[derive(Clone, Default)]
 pub struct D1Ledger {
@@ -270,6 +279,7 @@ impl D1Ledger {
             }
             LedgerWalEntry::TransitionRunStatus {
                 run_id,
+                tenant_id: _,
                 status,
                 error_message,
                 completed_at,
@@ -291,6 +301,7 @@ impl D1Ledger {
             LedgerWalEntry::MarkOutboxDispatched {
                 entry_id,
                 run_id,
+                tenant_id: _,
                 status,
             } => {
                 if let Some(item) = state.outbox.iter_mut().find(|o| o.entry_id == entry_id) {
@@ -302,6 +313,7 @@ impl D1Ledger {
             }
             LedgerWalEntry::ClaimExecution {
                 run_id,
+                tenant_id: _,
                 attempt_id,
                 status,
             } => {
@@ -314,7 +326,10 @@ impl D1Ledger {
                 state.runs.insert(run.run_id.clone(), run);
                 state.attributions.push(attribution);
             }
-            LedgerWalEntry::EnsureDispatchedUnclaimed { run_id } => {
+            LedgerWalEntry::EnsureDispatchedUnclaimed {
+                run_id,
+                tenant_id: _,
+            } => {
                 let mut tenant_id = String::new();
                 if let Some(run) = state.runs.get_mut(&run_id) {
                     run.status = RunStatus::Dispatched;
@@ -372,20 +387,33 @@ impl D1Ledger {
                     sq.tokens_used = sq.tokens_used.saturating_add(tokens_delta);
                 }
             }
-            LedgerWalEntry::InvalidateIdempotentRun { run_id } => {
+            LedgerWalEntry::InvalidateIdempotentRun {
+                run_id,
+                tenant_id: _,
+            } => {
                 if let Some(run) = state.runs.get_mut(&run_id) {
                     if let Some(key) = run.idempotency_key.take() {
+                        let skey = Self::scoped_idempotency_key(
+                            run.application_id.as_deref(),
+                            run.tenant_application_id.as_deref(),
+                            &key,
+                        );
                         state
                             .idempotency_index
-                            .remove(&(run.tenant_id.clone(), key));
+                            .remove(&(run.tenant_id.clone(), skey));
                     }
+                }
+            }
+            LedgerWalEntry::UpdateTenantStatus { tenant_id, status } => {
+                if let Some(ten) = state.platform_tenants.get_mut(&tenant_id) {
+                    ten.status = status;
                 }
             }
             other @ (LedgerWalEntry::UpsertPlatformSignup { .. }
             | LedgerWalEntry::UpsertPlatformToken { .. }
             | LedgerWalEntry::RevokePlatformToken { .. }
             | LedgerWalEntry::AppendPlatformAudit { .. }) => {
-                crate::infrastructure::ledger_auth::apply_auth_wal_entry(state, other);
+                crate::infrastructure::ledger_isolation::apply_auth_wal_entry(state, other);
             }
         }
     }
@@ -412,7 +440,7 @@ impl D1Ledger {
         };
         if guard.is_none() {
             let (tx, mut rx) =
-                tokio::sync::mpsc::unbounded_channel::<Vec<(String, Vec<serde_json::Value>)>>();
+                tokio::sync::mpsc::channel::<Vec<(String, Vec<serde_json::Value>)>>(2048);
             let d1_client = Arc::clone(d1);
             handle.spawn(async move {
                 while let Some(batch) = rx.recv().await {
@@ -424,7 +452,7 @@ impl D1Ledger {
             *guard = Some(tx);
         }
         if let Some(ref tx) = *guard {
-            let _ = tx.send(stmts);
+            let _ = tx.try_send(stmts);
         }
     }
 
@@ -613,95 +641,6 @@ impl D1Ledger {
             .collect()
     }
 
-    /// Creates a new ExecutionRun or returns the existing one if `(tenant_id, idempotency_key)` was already submitted.
-    /// Returns `(ExecutionRun, is_newly_created)`.
-    pub fn create_or_get_idempotent_run(
-        &self,
-        tenant_id: &str,
-        idempotency_key: Option<String>,
-        model: String,
-        provider: Option<ProviderKind>,
-        required_capabilities: Vec<Capability>,
-    ) -> (ExecutionRun, bool) {
-        self.create_or_get_idempotent_run_with_pool(
-            tenant_id,
-            idempotency_key,
-            model,
-            provider,
-            required_capabilities,
-            None,
-        )
-    }
-
-    pub(crate) fn build_new_execution_run(
-        tenant_id: &str,
-        idempotency_key: Option<String>,
-        model: String,
-        provider: Option<ProviderKind>,
-        required_capabilities: Vec<Capability>,
-        requested_pool_id: Option<String>,
-    ) -> ExecutionRun {
-        ExecutionRun {
-            run_id: format!("run_{}", Uuid::new_v4().simple()),
-            tenant_id: tenant_id.to_string(),
-            idempotency_key,
-            pool_id: None,
-            requested_pool_id,
-            shard_id: None,
-            lease_id: None,
-            provider,
-            requested_provider: provider,
-            model,
-            required_capabilities,
-            status: RunStatus::Created,
-            attempt_id: None,
-            result_manifest_key: None,
-            usage: None,
-            error_message: None,
-            created_at: Utc::now(),
-            completed_at: None,
-        }
-    }
-
-    pub fn create_or_get_idempotent_run_with_pool(
-        &self,
-        tenant_id: &str,
-        idempotency_key: Option<String>,
-        model: String,
-        provider: Option<ProviderKind>,
-        required_capabilities: Vec<Capability>,
-        requested_pool_id: Option<String>,
-    ) -> (ExecutionRun, bool) {
-        let mut guard = self.state.write();
-        if let Some(ref key) = idempotency_key {
-            if let Some(existing_run_id) = guard
-                .idempotency_index
-                .get(&(tenant_id.to_string(), key.clone()))
-                .cloned()
-            {
-                if let Some(existing_run) = guard.runs.get(&existing_run_id).cloned() {
-                    return (existing_run, false);
-                }
-            }
-        }
-        let run = Self::build_new_execution_run(
-            tenant_id,
-            idempotency_key.clone(),
-            model,
-            provider,
-            required_capabilities,
-            requested_pool_id,
-        );
-        if let Some(key) = idempotency_key {
-            guard
-                .idempotency_index
-                .insert((tenant_id.to_string(), key), run.run_id.clone());
-        }
-        guard.runs.insert(run.run_id.clone(), run.clone());
-        self.append_wal_locked(&LedgerWalEntry::CreateRun { run: run.clone() }, &mut guard);
-        (run, true)
-    }
-
     pub fn transition_run_status(
         &self,
         tenant_id: &str,
@@ -744,6 +683,7 @@ impl D1Ledger {
         self.append_wal_locked(
             &LedgerWalEntry::TransitionRunStatus {
                 run_id: updated.run_id.clone(),
+                tenant_id: updated.tenant_id.clone(),
                 status: updated.status,
                 error_message: updated.error_message.clone(),
                 completed_at: updated.completed_at,

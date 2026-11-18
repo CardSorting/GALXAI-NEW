@@ -66,7 +66,7 @@ where
         std::sync::OnceLock::new();
     let rt_res = BRIDGE_RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(8)
             .thread_name("r2-cf-sync-bridge")
             .on_thread_start(|| {
                 IN_CF_BRIDGE.with(|flag| flag.set(true));

@@ -12,11 +12,11 @@ use serde::Deserialize;
 
 use crate::api::map_error;
 use crate::domain::cms::{
-    AddTicketMessageRequest, AdjustInventoryRequest, ChangePasswordRequest, CmsAppRecord,
-    CreateCustomerRequest, CreateOrderRequest, CreateProductRequest, CreateReturnRequest,
-    CreateSupplierRequest, CreateTaskRequest, CreateTicketRequest, FulfillOrderRequest,
-    IssueRefundRequest, LoginPortalRequest, ProcessReturnRequest, RegisterPortalUserRequest,
-    ResolveTaskRequest, TransitionOrderRequest, UpdateTicketRequest, UpdateUserRoleRequest,
+    AddTicketMessageRequest, AdjustInventoryRequest, ChangePasswordRequest, CreateCustomerRequest,
+    CreateOrderRequest, CreateProductRequest, CreateReturnRequest, CreateSupplierRequest,
+    CreateTaskRequest, CreateTicketRequest, FulfillOrderRequest, IssueRefundRequest,
+    LoginPortalRequest, ProcessReturnRequest, RegisterPortalUserRequest, ResolveTaskRequest,
+    TransitionOrderRequest, UpdateTicketRequest, UpdateUserRoleRequest,
 };
 use crate::domain::interfaces::ICmsOpsBridge;
 use crate::domain::FabricError;
@@ -132,64 +132,11 @@ pub fn cms_ops_router() -> Router<HeavensFabric> {
         .merge(crate::ui::cms_ops_c18_api::cms_ops_c18_router())
 }
 
-pub(crate) fn extract_portal_token(headers: &HeaderMap) -> Result<String, FabricError> {
-    if let Some(val) = headers
-        .get("x-portal-token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Ok(val.to_string());
-    }
-    let auth = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .ok_or(FabricError::Unauthorized)?;
-    let token = auth
-        .strip_prefix("Bearer ")
-        .or_else(|| auth.strip_prefix("bearer "))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or(FabricError::Unauthorized)?;
-    Ok(token.to_string())
-}
-
-/// Resolves a site by published slug or (if authenticated as owning GALXAI tenant) draft `app_id`.
-/// Uses canonical `app.app_id` as the storage partition so pre-publish and post-publish state stays unified.
-pub(crate) fn resolve_site_record(
-    fabric: &HeavensFabric,
-    headers: &HeaderMap,
-    site_ref: &str,
-) -> Result<(String, CmsAppRecord), FabricError> {
-    let viewer_tenant = extract_principal_with_permission(headers, fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
-    match fabric
-        .cms_bridge
-        .get_published_by_slug(site_ref, viewer_tenant.as_deref())
-    {
-        Ok(app) => Ok((app.app_id.clone(), app)),
-        Err(orig_err) => {
-            if let Some(ref tid) = viewer_tenant {
-                if let Ok(app) = fabric.cms_bridge.get_app(tid, site_ref) {
-                    return Ok((app.app_id.clone(), app));
-                }
-            }
-            Err(orig_err)
-        }
-    }
-}
-
-pub(crate) fn resolve_site_and_token(
-    fabric: &HeavensFabric,
-    headers: &HeaderMap,
-    site_ref: &str,
-) -> Result<(String, CmsAppRecord, String), Box<Response>> {
-    let (site_key, app) =
-        resolve_site_record(fabric, headers, site_ref).map_err(|e| Box::new(map_error(e)))?;
-    let token = extract_portal_token(headers).map_err(|e| Box::new(map_error(e)))?;
-    Ok((site_key, app, token))
-}
+/// Resolves a site by published slug or (if authenticated as owning GALXAI tenant) draft `app_id`,
+/// and extracts CMS portal bearer tokens.
+pub(crate) use crate::ui::cms_site_resolver::{
+    extract_portal_token, resolve_site_and_token, resolve_site_record,
+};
 
 pub(crate) async fn ops_json<T, F>(ok_status: StatusCode, f: F) -> Response
 where
@@ -370,6 +317,13 @@ async fn owner_sso_handler(
         Ok(a) => a,
         Err(e) => return map_error(e),
     };
+    if let Err(e) = crate::ui::cms_site_resolver::verify_cms_boundary_executable(
+        &fabric,
+        &app,
+        "cms.ops.owner_sso",
+    ) {
+        return map_error(e);
+    }
     let site_key = app.app_id.clone();
     let ops = fabric.cms_ops.clone();
     ops_json(StatusCode::OK, move || {

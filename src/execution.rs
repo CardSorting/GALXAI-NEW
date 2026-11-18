@@ -1,6 +1,7 @@
 // [LAYER: CORE]
 // @sovereign-ignore SPI-203
 use chrono::Utc;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use crate::core::stream_queue::{CmsChatSignal, DispatchQueue, QueueMessage, StreamHubDO};
@@ -9,8 +10,10 @@ use crate::core::joyride::{
     ExecutionIdentityV1, JoyRideEngine, SingleFlightCoordinator, TokenCompressionService,
 };
 use crate::domain::{
-    ExecutionRun, FabricError, ICmsBridge, ICmsOpsBridge, InfrastructureEfficiencyMetrics,
-    NormalizedResult, RunEvent, RunStatus, RunSubmissionRequest, RunSubmissionResponse,
+    ExecutionRun, FabricError, FailureClassification, ICmsBridge, ICmsOpsBridge,
+    IIsolationRegistry, InfrastructureEfficiencyMetrics, IsolationBoundaryKind, NormalizedResult,
+    PlatformAuthPrincipal, RecoveryStatus, RunEvent, RunStatus, RunSubmissionRequest,
+    RunSubmissionResponse, APP_ID_FEDERATED_INFERENCE,
 };
 use crate::federation::{FederationRouter, ShardRegistry};
 use crate::ledger::D1Ledger;
@@ -19,7 +22,7 @@ use crate::providers::ProviderAdapterRegistry;
 use crate::storage::R2ObjectStore;
 
 /// Complete HEAV3NS Federated Inference Fabric Engine combining Control, Execution, Durability,
-/// In-Process JoyRide Execution Reuse, and Single-Flight Coordination Planes.
+/// Three-Boundary Isolation Governance, In-Process JoyRide Cache, and Single-Flight Coordination.
 #[derive(Clone)]
 pub struct HeavensFabric {
     pub ledger: D1Ledger,
@@ -31,9 +34,11 @@ pub struct HeavensFabric {
     pub providers: ProviderAdapterRegistry,
     pub joyride: Arc<JoyRideEngine>,
     pub efficiency_metrics: SharedState<InfrastructureEfficiencyMetrics>,
+    pub tenant_efficiency_metrics: SharedState<HashMap<String, InfrastructureEfficiencyMetrics>>,
     pub single_flight: Arc<SingleFlightCoordinator>,
     pub cms_bridge: Arc<dyn ICmsBridge>,
     pub cms_ops: Arc<dyn ICmsOpsBridge>,
+    pub isolation: Arc<dyn IIsolationRegistry>,
     pub cms_chat_tx: tokio::sync::broadcast::Sender<CmsChatSignal>,
 }
 
@@ -52,6 +57,7 @@ impl HeavensFabric {
         single_flight: Arc<SingleFlightCoordinator>,
         cms_bridge: Arc<dyn ICmsBridge>,
         cms_ops: Arc<dyn ICmsOpsBridge>,
+        isolation: Arc<dyn IIsolationRegistry>,
     ) -> Self {
         let (cms_chat_tx, _) = tokio::sync::broadcast::channel(256);
         Self {
@@ -64,15 +70,23 @@ impl HeavensFabric {
             providers,
             joyride,
             efficiency_metrics,
+            tenant_efficiency_metrics: SharedState::default(),
             single_flight,
             cms_bridge,
             cms_ops,
+            isolation,
             cms_chat_tx,
         }
     }
 
-    pub fn broadcast_cms_chat(&self, app_id: &str, message: crate::domain::types::CmsChatMessage) {
+    pub fn broadcast_cms_chat(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        message: crate::domain::types::CmsChatMessage,
+    ) {
         let _ = self.cms_chat_tx.send(CmsChatSignal::Message {
+            tenant_id: tenant_id.to_string(),
             app_id: app_id.to_string(),
             message,
         });
@@ -86,16 +100,43 @@ impl HeavensFabric {
         self.cms_chat_tx.subscribe()
     }
 
+    /// Principal-authenticated submission enforcing token application/installation pinning.
+    pub fn submit_run_with_principal(
+        &self,
+        principal: &PlatformAuthPrincipal,
+        idempotency_key: Option<String>,
+        req: RunSubmissionRequest,
+    ) -> Result<RunSubmissionResponse, FabricError> {
+        self.submit_run_inner(
+            &principal.tenant_id,
+            principal.application_id.as_deref(),
+            principal.tenant_application_id.as_deref(),
+            idempotency_key,
+            req,
+        )
+    }
+
     /// End-to-end submission flow:
-    /// 1. Authenticate / verify tenant
-    /// 2. Create or retrieve idempotent run
-    /// 3. Persist input to R2
+    /// 1. Resolve Tenant, Application, and Tenant-Application boundaries + quotas
+    /// 2. Create or retrieve scoped idempotent run
+    /// 3. Persist input to R2 (or serve from boundary-isolated JoyRide cache)
     /// 4. Validate & route via FederationRouter + PoolCoordinatorDO to acquire lease on eligible shard
     /// 5. Commit reservation + transactional outbox entry in D1
-    /// 6. Flush outbox to DispatchQueue (carrying only run reference)
+    /// 6. Flush outbox to tenant-fair DispatchQueue carrying boundary & epoch metadata
     pub fn submit_run(
         &self,
         tenant_id: &str,
+        idempotency_key: Option<String>,
+        req: RunSubmissionRequest,
+    ) -> Result<RunSubmissionResponse, FabricError> {
+        self.submit_run_inner(tenant_id, None, None, idempotency_key, req)
+    }
+
+    fn submit_run_inner(
+        &self,
+        tenant_id: &str,
+        token_app_id: Option<&str>,
+        token_inst_id: Option<&str>,
         idempotency_key: Option<String>,
         req: RunSubmissionRequest,
     ) -> Result<RunSubmissionResponse, FabricError> {
@@ -115,26 +156,75 @@ impl HeavensFabric {
             ));
         }
 
+        let tenant_status = self.ledger.get_tenant_status(tenant_id);
+        let tier = self.ledger.get_tenant_tier(tenant_id).tier;
+        let resolved = self.isolation.resolve_execution_boundary(
+            tenant_id,
+            tenant_status,
+            tier,
+            req.application_id.as_deref(),
+            req.tenant_application_id.as_deref(),
+            token_app_id,
+            token_inst_id,
+            self.queue.queued_depth_for_tenant(tenant_id),
+            self.r2.tenant_storage_bytes(tenant_id),
+        )?;
+
+        let mut req = req;
+        req.application_id = Some(resolved.application_id.clone());
+        req.tenant_application_id = resolved.tenant_application_id.clone();
+
+        if !resolved.allowed_pool_ids.is_empty() {
+            if let Some(ref pid) = req.pool_id {
+                if !resolved
+                    .allowed_pool_ids
+                    .iter()
+                    .any(|allowed| allowed == pid)
+                {
+                    self.record_failure_attribution(
+                        tenant_id,
+                        Some(&resolved.application_id),
+                        resolved.tenant_application_id.as_deref(),
+                        None,
+                        IsolationBoundaryKind::TenantApplication,
+                        FailureClassification::AuthorizationDenied,
+                        RecoveryStatus::Healthy,
+                        "execution.admit",
+                        "denied",
+                        &format!("pool '{pid}' is outside installation allowed_pool_ids"),
+                    );
+                    return Err(FabricError::Forbidden(format!(
+                        "pool '{pid}' is not permitted for installation boundary"
+                    )));
+                }
+            } else {
+                req.pool_id = Some(resolved.allowed_pool_ids[0].clone());
+            }
+        }
+
         // Canonical token and payload compression pass
         let (optimized_input, compression_metrics) =
             TokenCompressionService::optimize_chat_messages(&req.input);
 
         if compression_metrics.bytes_saved > 0 || compression_metrics.tokens_saved > 0 {
-            let mut m = self.efficiency_metrics.write();
-            m.bytes_reduced_compression += compression_metrics.bytes_saved as u64;
-            m.tokens_estimated_saved += compression_metrics.tokens_saved as u64;
+            self.record_tenant_efficiency(tenant_id, |m| {
+                m.bytes_reduced_compression += compression_metrics.bytes_saved as u64;
+                m.tokens_estimated_saved += compression_metrics.tokens_saved as u64;
+            });
         }
 
-        let mut req = req;
         req.input = optimized_input;
 
-        let (run, is_new) = self.ledger.try_create_or_get_idempotent_run_with_pool(
+        let (run, is_new) = self.ledger.try_create_or_get_idempotent_run_scoped(
             tenant_id,
             idempotency_key,
             req.model.clone(),
             req.provider,
             req.required_capabilities.clone(),
             req.pool_id.clone(),
+            Some(resolved.application_id.clone()),
+            resolved.tenant_application_id.clone(),
+            resolved.installation_epoch,
         )?;
 
         if !is_new {
@@ -156,10 +246,14 @@ impl HeavensFabric {
             return Err(err);
         }
 
-        // Check in-process JoyRide Execution Cache for reusable work results.
-        // If a valid matching result is found in memory, satisfy the operation immediately,
-        // avoiding repeated pool routing, worker queueing, external provider invocation, and external costs.
-        let identity = ExecutionIdentityV1::from_submission(tenant_id, &req);
+        // Check in-process JoyRide Execution Cache for reusable work results scoped by boundary.
+        let identity = ExecutionIdentityV1::from_submission_scoped(
+            tenant_id,
+            &req,
+            Some(&resolved.application_id),
+            resolved.tenant_application_id.as_deref(),
+            resolved.installation_epoch,
+        );
         let work_key = identity.compute_cache_key();
 
         if let Some(cached_val) = self.joyride.get_for_tenant(tenant_id, &work_key.key, None) {
@@ -183,11 +277,25 @@ impl HeavensFabric {
                             .invalidate_idempotent_run(tenant_id, &run.run_id);
                         return Err(err);
                     }
+                    let boundary_lease = self.isolation.verify_and_acquire_execution_lease(
+                        tenant_id,
+                        tenant_status,
+                        tier,
+                        &resolved.application_id,
+                        resolved.tenant_application_id.as_deref(),
+                        resolved.installation_epoch,
+                    )?;
+                    let _guard = crate::core::isolation_guard::ExecutionBoundaryLeaseGuard::new(
+                        self,
+                        boundary_lease.clone(),
+                    );
                     // Store input payload in R2 for auditability before storing manifest
                     self.r2.store_input(tenant_id, &run.run_id, &req.input)?;
 
                     let mut run_res = cached_res.clone();
                     run_res.run_id = run.run_id.clone();
+                    run_res.application_id = run.application_id.clone();
+                    run_res.tenant_application_id = run.tenant_application_id.clone();
                     run_res.completed_at = Utc::now();
 
                     let mut segment_keys = Vec::new();
@@ -289,6 +397,8 @@ impl HeavensFabric {
                         Some(0),
                     )?;
 
+                    _guard.finish(true, 0, None, None);
+
                     self.stream_hub
                         .publish(tenant_id, &run.run_id, completed_ev);
                     self.stream_hub.close_run(tenant_id, &run.run_id);
@@ -304,15 +414,14 @@ impl HeavensFabric {
                         completion_tokens,
                     );
 
-                    {
-                        let mut m = self.efficiency_metrics.write();
+                    self.record_tenant_efficiency(tenant_id, |m| {
                         m.operations_avoided += 1;
                         m.bytes_served_from_memory += output_bytes as u64;
                         m.bytes_avoided_through_reuse += output_bytes as u64;
                         m.tokens_saved += total_tokens;
                         m.estimated_cost_cents_avoided += saved_cents;
                         m.measured_latency_avoided_ms += 250;
-                    }
+                    });
 
                     return Ok(Self::build_submission_response(&settled_run));
                 }
@@ -467,6 +576,9 @@ impl HeavensFabric {
                     self.queue.enqueue(QueueMessage {
                         tenant_id: tenant_id.to_string(),
                         run_id: run.run_id.clone(),
+                        application_id: Some(resolved.application_id.clone()),
+                        tenant_application_id: resolved.tenant_application_id.clone(),
+                        installation_epoch: resolved.installation_epoch,
                     });
                     r
                 }
@@ -508,6 +620,12 @@ impl HeavensFabric {
                     self.queue.enqueue(QueueMessage {
                         tenant_id: entry.tenant_id.clone(),
                         run_id: entry.run_id.clone(),
+                        application_id: entry
+                            .application_id
+                            .clone()
+                            .or_else(|| Some(APP_ID_FEDERATED_INFERENCE.to_string())),
+                        tenant_application_id: entry.tenant_application_id.clone(),
+                        installation_epoch: entry.installation_epoch,
                     });
                 }
                 count += 1;

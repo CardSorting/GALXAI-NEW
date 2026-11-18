@@ -23,43 +23,17 @@ impl D1Ledger {
         required_capabilities: Vec<Capability>,
         requested_pool_id: Option<String>,
     ) -> Result<(ExecutionRun, bool), FabricError> {
-        let mut guard = self.state.write();
-        if let Some(ref key) = idempotency_key {
-            if let Some(existing_run_id) = guard
-                .idempotency_index
-                .get(&(tenant_id.to_string(), key.clone()))
-                .cloned()
-            {
-                if let Some(existing_run) = guard.runs.get(&existing_run_id).cloned() {
-                    if existing_run.model != model
-                        || (requested_pool_id.is_some()
-                            && existing_run.requested_pool_id != requested_pool_id)
-                    {
-                        return Err(FabricError::Conflict(format!(
-                            "idempotency_key '{key}' was already bound to model '{}' / pool {:?}",
-                            existing_run.model, existing_run.requested_pool_id
-                        )));
-                    }
-                    return Ok((existing_run, false));
-                }
-            }
-        }
-        let run = Self::build_new_execution_run(
+        self.try_create_or_get_idempotent_run_scoped(
             tenant_id,
-            idempotency_key.clone(),
+            idempotency_key,
             model,
             provider,
             required_capabilities,
             requested_pool_id,
-        );
-        if let Some(key) = idempotency_key {
-            guard
-                .idempotency_index
-                .insert((tenant_id.to_string(), key), run.run_id.clone());
-        }
-        guard.runs.insert(run.run_id.clone(), run.clone());
-        self.append_wal_locked(&LedgerWalEntry::CreateRun { run: run.clone() }, &mut guard);
-        Ok((run, true))
+            None,
+            None,
+            None,
+        )
     }
 
     /// Transactional commit of reservation AND outbox dispatch intent so a reserved run
@@ -102,6 +76,9 @@ impl D1Ledger {
             entry_id: format!("outbox_{}", Uuid::new_v4().simple()),
             run_id: run_id.to_string(),
             tenant_id: tenant_id.to_string(),
+            application_id: updated_run.application_id.clone(),
+            tenant_application_id: updated_run.tenant_application_id.clone(),
+            installation_epoch: updated_run.installation_epoch,
             created_at: Utc::now(),
             dispatched: false,
         };
@@ -179,7 +156,7 @@ pub(crate) async fn hydrate_platform_auth_from_d1(
 
     if let Ok(rows) = d1
         .query(
-            "SELECT t.tenant_id, t.name, t.slug, t.plan_tier, t.status, t.created_at, COALESCE((SELECT m.account_id FROM tenant_memberships m WHERE m.tenant_id = t.tenant_id AND m.role_id = 'tenant_owner' AND m.status = 'active' LIMIT 1), '') AS owner_account_id FROM tenants t WHERE t.status = 'active'",
+            "SELECT t.*, COALESCE((SELECT m.account_id FROM tenant_memberships m WHERE m.tenant_id = t.tenant_id AND m.role_id = 'tenant_owner' AND m.status = 'active' LIMIT 1), '') AS owner_account_id FROM tenants t",
             vec![],
         )
         .await
@@ -202,8 +179,10 @@ pub(crate) async fn hydrate_platform_auth_from_d1(
                     slug: slug.to_string(),
                     plan_tier: tier,
                     status: row
-                        .get("status")
+                        .get("lifecycle_status")
                         .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| row.get("status").and_then(|v| v.as_str()))
                         .unwrap_or("active")
                         .to_string(),
                     owner_account_id: row
@@ -227,10 +206,7 @@ pub(crate) async fn hydrate_platform_auth_from_d1(
     }
 
     if let Ok(rows) = d1
-        .query(
-            "SELECT token_hash, token_id, tenant_id, account_id, role_id, label, scopes_override_json, expires_at, revoked_at, created_at FROM api_tokens WHERE revoked_at IS NULL",
-            vec![],
-        )
+        .query("SELECT * FROM api_tokens WHERE revoked_at IS NULL", vec![])
         .await
     {
         let mut guard = ledger.state.write();
@@ -260,6 +236,14 @@ pub(crate) async fn hydrate_platform_auth_from_d1(
                         .unwrap_or("default")
                         .to_string(),
                     scopes_override,
+                    application_id: row
+                        .get("application_id")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string),
+                    tenant_application_id: row
+                        .get("tenant_application_id")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string),
                     expires_at: row
                         .get("expires_at")
                         .and_then(|v| v.as_str())

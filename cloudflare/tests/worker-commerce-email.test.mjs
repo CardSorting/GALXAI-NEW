@@ -104,6 +104,7 @@ function createMockEdgeEnv(containerHandler) {
             owner_view_json,
             public_view_json,
             order_items_json,
+            tenant_id,
           ] = stmt._args;
           const prev = orderCache.get(order_id);
           orderCache.set(order_id, {
@@ -116,6 +117,7 @@ function createMockEdgeEnv(containerHandler) {
             tracking_token_hash: tracking_token_hash ?? prev?.tracking_token_hash ?? null,
             customer_email_hash: customer_email_hash ?? prev?.customer_email_hash ?? null,
             recipient_email: recipient_email ?? prev?.recipient_email ?? null,
+            tenant_id: tenant_id ?? prev?.tenant_id ?? null,
             owner_view_json:
               !tracking_token_hash && prev?.tracking_token_hash
                 ? prev.owner_view_json

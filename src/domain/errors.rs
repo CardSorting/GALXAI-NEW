@@ -21,6 +21,21 @@ pub enum FabricError {
     Internal(String),
     #[error("cross-tenant access denied: expected {expected}, got {actual}")]
     CrossTenantAccess { expected: String, actual: String },
+    #[error(
+        "cross-application access denied for tenant {tenant_id}: expected {expected_app}, got {actual_app}"
+    )]
+    CrossApplicationAccess {
+        tenant_id: String,
+        expected_app: String,
+        actual_app: String,
+    },
+    #[error("{boundary} '{entity_id}' unavailable in state '{state}': {detail}")]
+    BoundaryUnavailable {
+        boundary: String,
+        entity_id: String,
+        state: String,
+        detail: String,
+    },
     #[error("encryption error: {0}")]
     EncryptionError(String),
     #[error("shard not found: {0}")]

@@ -15,6 +15,10 @@ pub struct PlatformAuthPrincipal {
     pub permissions: Vec<String>,
     pub plan_tier: InferenceTierKind,
     pub token_id: Option<String>,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

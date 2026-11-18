@@ -22,6 +22,9 @@ use crate::api::map_error;
 use crate::domain::cms::{ChatSenderRole, PostChatMessageInput};
 use crate::execution::{CmsChatSignal, HeavensFabric};
 use crate::ui::auth_api::extract_principal_with_permission;
+use crate::ui::cms_site_resolver::{
+    optional_viewer_tenant, verify_cms_boundary_liveness, verify_published_slug_from_headers,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct VisitorPostChatRequest {
@@ -199,15 +202,21 @@ fn extract_visitor_token(headers: &HeaderMap, query_token: Option<&str>) -> Opti
         })
 }
 
+fn no_store_json(status: StatusCode, body: serde_json::Value) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
 async fn visitor_post_chat_handler(
     State(fabric): State<HeavensFabric>,
     headers: HeaderMap,
     Path(slug): Path<String>,
     Json(req): Json<VisitorPostChatRequest>,
 ) -> Response {
-    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
+    let (owner_tenant, resolved_site_tid) =
+        match verify_published_slug_from_headers(&fabric, &headers, &slug, "cms.chat.post") {
+            Ok(v) => v,
+            Err(e) => return map_error(e),
+        };
     let existing_token = extract_visitor_token(&headers, req.visitor_token.as_deref());
     let minted_token = if existing_token.is_none() && req.thread_id.is_none() {
         Some(format!("vis_{}", Uuid::new_v4().simple()))
@@ -232,26 +241,34 @@ async fn visitor_post_chat_handler(
         owner_tenant_id: owner_tenant.as_deref(),
     }) {
         Ok(outcome) => {
-            fabric.broadcast_cms_chat(&outcome.thread.app_id, outcome.message.clone());
+            let broadcast_tid = outcome
+                .thread
+                .tenant_id
+                .as_deref()
+                .or(resolved_site_tid.as_deref())
+                .unwrap_or_default();
+            fabric.broadcast_cms_chat(
+                broadcast_tid,
+                &outcome.thread.app_id,
+                outcome.message.clone(),
+            );
             if let Some(ref auto_msg) = outcome.auto_reply {
-                fabric.broadcast_cms_chat(&outcome.thread.app_id, auto_msg.clone());
+                fabric.broadcast_cms_chat(broadcast_tid, &outcome.thread.app_id, auto_msg.clone());
             }
             let status = if req.thread_id.is_none() {
                 StatusCode::CREATED
             } else {
                 StatusCode::OK
             };
-            (
+            no_store_json(
                 status,
-                [(header::CACHE_CONTROL, "no-store")],
-                Json(json!({
+                json!({
                     "thread": outcome.thread,
                     "message": outcome.message,
                     "auto_reply": outcome.auto_reply,
                     "visitor_token": effective_token,
-                })),
+                }),
             )
-                .into_response()
         }
         Err(e) => map_error(e),
     }
@@ -263,9 +280,11 @@ async fn get_chat_thread_handler(
     Path((slug, thread_id)): Path<(String, String)>,
     Query(query): Query<ChatThreadQuery>,
 ) -> Response {
-    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
+    let (owner_tenant, _) =
+        match verify_published_slug_from_headers(&fabric, &headers, &slug, "cms.chat.thread") {
+            Ok(v) => v,
+            Err(e) => return map_error(e),
+        };
     let visitor_token = extract_visitor_token(&headers, query.visitor_token.as_deref());
     match fabric.cms_bridge.get_chat_thread(
         &slug,
@@ -273,12 +292,10 @@ async fn get_chat_thread_handler(
         visitor_token.as_deref(),
         owner_tenant.as_deref(),
     ) {
-        Ok((thread, messages)) => (
+        Ok((thread, messages)) => no_store_json(
             StatusCode::OK,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "thread": thread, "messages": messages })),
-        )
-            .into_response(),
+            json!({ "thread": thread, "messages": messages }),
+        ),
         Err(e) => map_error(e),
     }
 }
@@ -297,17 +314,26 @@ async fn visitor_chat_sse_handler(
         )
             .into_response();
     }
-    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
+    let (owner_tenant, resolved_site_tid) = match verify_published_slug_from_headers(
+        &fabric,
+        &headers,
+        &slug,
+        "cms.chat.sse_visitor",
+    ) {
+        Ok(v) => v,
+        Err(e) => return map_error(e),
+    };
     let visitor_token = extract_visitor_token(&headers, query.visitor_token.as_deref());
-    let target_app_id = match fabric.cms_bridge.get_chat_thread(
+    let (target_app_id, target_tenant_id) = match fabric.cms_bridge.get_chat_thread(
         &slug,
         &thread_id,
         visitor_token.as_deref(),
         owner_tenant.as_deref(),
     ) {
-        Ok((thread, _)) => thread.app_id,
+        Ok((thread, _)) => (
+            thread.app_id,
+            thread.tenant_id.or(resolved_site_tid).unwrap_or_default(),
+        ),
         Err(e) => return map_error(e),
     };
 
@@ -316,8 +342,10 @@ async fn visitor_chat_sse_handler(
         loop {
             match rx.recv().await {
                 Ok(sig) => {
-                    let is_relevant = match &sig {
-                        CmsChatSignal::Presence { app_id, .. } => *app_id == target_app_id,
+                    let same_boundary = (target_tenant_id.is_empty() || sig.tenant_id() == target_tenant_id)
+                        && sig.app_id() == target_app_id;
+                    let is_relevant = same_boundary && match &sig {
+                        CmsChatSignal::Presence { .. } => true,
                         CmsChatSignal::Message { message, .. } => {
                             !message.is_internal && message.thread_id == thread_id
                         }
@@ -426,7 +454,8 @@ async fn owner_reply_chat_handler(
         owner_tenant_id: Some(&tenant_id),
     }) {
         Ok(outcome) => {
-            fabric.broadcast_cms_chat(&app_id, outcome.message.clone());
+            let chat_tid = outcome.thread.tenant_id.as_deref().unwrap_or(&tenant_id);
+            fabric.broadcast_cms_chat(chat_tid, &app_id, outcome.message.clone());
             (
                 StatusCode::OK,
                 [(header::CACHE_CONTROL, "no-store")],
@@ -447,7 +476,11 @@ async fn owner_chat_sse_handler(
         Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
-    if let Err(e) = fabric.cms_bridge.get_app(&tenant_id, &app_id) {
+    let app = match fabric.cms_bridge.get_app(&tenant_id, &app_id) {
+        Ok(a) => a,
+        Err(e) => return map_error(e),
+    };
+    if let Err(e) = verify_cms_boundary_liveness(&fabric, &app, "cms.chat.sse_owner") {
         return map_error(e);
     }
     let mut rx = fabric.subscribe_cms_chat();
@@ -456,7 +489,7 @@ async fn owner_chat_sse_handler(
             match rx.recv().await {
                 Ok(sig) => {
                     // O(1) tenant isolation without loading threads or R2 objects per signal.
-                    if sig.app_id() == app_id {
+                    if sig.tenant_id() == tenant_id && sig.app_id() == app_id {
                         yield Ok::<Event, Infallible>(signal_to_sse_event(&sig));
                     }
                 }
@@ -485,9 +518,7 @@ async fn visitor_typing_handler(
     else {
         return StatusCode::NO_CONTENT.into_response();
     };
-    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
+    let owner_tenant = optional_viewer_tenant(&headers, &fabric);
     let visitor_token = extract_visitor_token(&headers, req.visitor_token.as_deref());
     let thread = match fabric.cms_bridge.get_chat_thread(
         &slug,
@@ -499,6 +530,7 @@ async fn visitor_typing_handler(
         Err(e) => return map_error(e),
     };
     fabric.broadcast_cms_chat_signal(CmsChatSignal::Typing {
+        tenant_id: thread.tenant_id.unwrap_or_default(),
         app_id: thread.app_id,
         thread_id: tid.to_string(),
         sender_role: ChatSenderRole::Visitor,
@@ -513,9 +545,7 @@ async fn visitor_seen_handler(
     Path((slug, thread_id)): Path<(String, String)>,
     Json(req): Json<SeenSignalRequest>,
 ) -> Response {
-    let owner_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
+    let owner_tenant = optional_viewer_tenant(&headers, &fabric);
     let visitor_token = extract_visitor_token(&headers, req.visitor_token.as_deref());
     match fabric.cms_bridge.mark_chat_thread_seen(
         &slug,
@@ -526,6 +556,7 @@ async fn visitor_seen_handler(
     ) {
         Ok(thread) => {
             fabric.broadcast_cms_chat_signal(CmsChatSignal::Seen {
+                tenant_id: thread.tenant_id.clone().unwrap_or_default(),
                 app_id: thread.app_id.clone(),
                 thread_id,
                 viewer_role: ChatSenderRole::Visitor,
@@ -561,6 +592,7 @@ async fn owner_typing_handler(
         return map_error(e);
     }
     fabric.broadcast_cms_chat_signal(CmsChatSignal::Typing {
+        tenant_id,
         app_id,
         thread_id,
         sender_role: ChatSenderRole::Owner,
@@ -595,6 +627,7 @@ async fn owner_seen_handler(
     ) {
         Ok(thread) => {
             fabric.broadcast_cms_chat_signal(CmsChatSignal::Seen {
+                tenant_id: thread.tenant_id.clone().unwrap_or(tenant_id),
                 app_id,
                 thread_id,
                 viewer_role: ChatSenderRole::Owner,
@@ -621,6 +654,7 @@ async fn owner_status_handler(
     {
         Ok(thread) => {
             fabric.broadcast_cms_chat_signal(CmsChatSignal::Status {
+                tenant_id: thread.tenant_id.clone().unwrap_or(tenant_id),
                 app_id,
                 thread_id,
                 status: thread.status.clone(),
@@ -682,9 +716,11 @@ async fn visitor_csat_handler(
     Path((slug, thread_id)): Path<(String, String)>,
     Json(req): Json<CsatRatingRequest>,
 ) -> Response {
-    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
+    let (viewer_tenant, _) =
+        match verify_published_slug_from_headers(&fabric, &headers, &slug, "cms.chat.presence") {
+            Ok(v) => v,
+            Err(e) => return map_error(e),
+        };
     let visitor_token = extract_visitor_token(&headers, req.visitor_token.as_deref());
     match fabric.cms_bridge.rate_chat_thread(
         &slug,
@@ -696,6 +732,7 @@ async fn visitor_csat_handler(
     ) {
         Ok(thread) => {
             fabric.broadcast_cms_chat_signal(CmsChatSignal::Csat {
+                tenant_id: thread.tenant_id.clone().unwrap_or_default(),
                 app_id: thread.app_id.clone(),
                 thread_id,
                 rating: req.rating,
@@ -723,15 +760,11 @@ async fn owner_presence_handler(
     {
         Ok(()) => {
             fabric.broadcast_cms_chat_signal(CmsChatSignal::Presence {
+                tenant_id,
                 app_id,
                 online: req.online,
             });
-            (
-                StatusCode::OK,
-                [(header::CACHE_CONTROL, "no-store")],
-                Json(json!({ "online": req.online })),
-            )
-                .into_response()
+            no_store_json(StatusCode::OK, json!({ "online": req.online }))
         }
         Err(e) => map_error(e),
     }
@@ -742,19 +775,16 @@ async fn visitor_presence_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
+    let (viewer_tenant, _) =
+        match verify_published_slug_from_headers(&fabric, &headers, &slug, "cms.chat.presence") {
+            Ok(v) => v,
+            Err(e) => return map_error(e),
+        };
     match fabric
         .cms_bridge
         .get_owner_chat_presence(&slug, viewer_tenant.as_deref())
     {
-        Ok(online) => (
-            StatusCode::OK,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "online": online })),
-        )
-            .into_response(),
+        Ok(online) => no_store_json(StatusCode::OK, json!({ "online": online })),
         Err(e) => map_error(e),
     }
 }

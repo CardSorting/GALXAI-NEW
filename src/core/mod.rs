@@ -3,6 +3,7 @@
 
 pub mod async_runner;
 pub mod auth;
+pub mod isolation_guard;
 pub mod joyride;
 pub mod reconciliation;
 pub mod simulation;

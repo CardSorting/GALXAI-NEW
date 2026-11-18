@@ -7,7 +7,8 @@ use crate::core::joyride::{
 };
 use crate::core::stream_queue::QueueMessage;
 use crate::domain::{
-    ExecutionRun, FabricError, NormalizedResult, RunEvent, RunStatus, RunSubmissionRequest,
+    ExecutionRun, FabricError, FailureClassification, IsolationBoundaryKind, NormalizedResult,
+    RecoveryStatus, RunEvent, RunStatus, RunSubmissionRequest,
 };
 use crate::execution::HeavensFabric;
 use crate::storage::R2ObjectStore;
@@ -42,6 +43,9 @@ impl HeavensFabric {
                             self.queue.enqueue(QueueMessage {
                                 tenant_id: tenant_id.clone(),
                                 run_id: run_id.clone(),
+                                application_id: dispatched_run.application_id.clone(),
+                                tenant_application_id: dispatched_run.tenant_application_id.clone(),
+                                installation_epoch: dispatched_run.installation_epoch,
                             });
                         }
                         recovered.push(dispatched_run);
@@ -250,8 +254,20 @@ impl HeavensFabric {
                         required_capabilities: run.required_capabilities.clone(),
                         input: input_messages,
                         stream: true,
+                        application_id: run.application_id.clone(),
+                        tenant_application_id: run.tenant_application_id.clone(),
                     };
-                    let identity = ExecutionIdentityV1::from_submission(tenant_id, &req_for_id);
+                    let identity = ExecutionIdentityV1::from_submission_scoped(
+                        tenant_id,
+                        &req_for_id,
+                        run.application_id.as_deref(),
+                        run.tenant_application_id.as_deref(),
+                        run.installation_epoch,
+                    );
+                    let boundary_scope = Self::boundary_scope_key(
+                        run.application_id.as_deref(),
+                        run.tenant_application_id.as_deref(),
+                    );
                     let work_key = identity.compute_cache_key();
                     if let Ok(val) = serde_json::to_value(&res) {
                         let meta = JoyRideSetMetadata {
@@ -262,7 +278,7 @@ impl HeavensFabric {
                             estimated_bytes: None,
                             fingerprint: work_key.fingerprint.clone(),
                             workspace_fingerprint: String::new(),
-                            approval_boundary_id: String::new(),
+                            approval_boundary_id: boundary_scope,
                             durability: JoyRideDurability::MemoryOnly,
                             invalidation_reasons: vec![JoyRideInvalidationReason::TtlExpired],
                             cleanup_handler: None,
@@ -282,10 +298,19 @@ impl HeavensFabric {
                 }
             }
 
-            {
-                let mut m = self.efficiency_metrics.write();
-                m.storage_operations_avoided += 1;
-            }
+            self.record_tenant_efficiency(tenant_id, |m| m.storage_operations_avoided += 1);
+            self.record_failure_attribution(
+                tenant_id,
+                run.application_id.as_deref(),
+                run.tenant_application_id.as_deref(),
+                Some(run_id),
+                IsolationBoundaryKind::TenantApplication,
+                FailureClassification::UpstreamTimeoutAmbiguous,
+                RecoveryStatus::Recovered,
+                "run.reconcile",
+                "succeeded",
+                "reconciled unknown run with persisted result",
+            );
             let completed_ev = RunEvent {
                 id: self.stream_hub.next_sequence(tenant_id, run_id),
                 event: "run.completed".to_string(),

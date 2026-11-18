@@ -13,6 +13,10 @@ use std::collections::{BTreeSet, HashMap};
 pub struct NormalizedResult {
     pub run_id: String,
     pub tenant_id: String,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
     pub provider: ProviderKind,
     pub model: String,
     pub shard_id: String,
@@ -26,6 +30,10 @@ pub struct NormalizedResult {
 pub struct ResultManifest {
     pub run_id: String,
     pub tenant_id: String,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
     pub provider: ProviderKind,
     pub model: String,
     pub input_key: String,

@@ -87,7 +87,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let order = match Self::create_order_on_state(&mut state, token, req) {
             Ok(ord) => ord,
             Err(e @ FabricError::Forbidden(_)) => {
@@ -611,7 +611,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,

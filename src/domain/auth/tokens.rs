@@ -11,6 +11,10 @@ pub struct ScopedTokenSummary {
     pub role_id: String,
     pub label: String,
     pub permissions: Vec<String>,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
     pub expires_at: Option<String>,
     pub revoked_at: Option<String>,
     pub created_at: String,
@@ -25,6 +29,10 @@ pub struct RevokeTokenRequest {
 pub struct PlatformAuditRecord {
     pub event_id: String,
     pub tenant_id: String,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
     pub actor_account_id: Option<String>,
     pub actor_role_id: String,
     pub action: String,

@@ -31,6 +31,7 @@ export async function pruneStaleEdgeCarts(env: Env): Promise<void> {
 
 interface CachedOrderRow {
   order_id: string;
+  tenant_id?: string | null;
   site_slug: string;
   app_id: string;
   customer_id: string;
@@ -46,6 +47,7 @@ interface CachedOrderRow {
 }
 
 interface CachedPortalSession {
+  site_slug?: string;
   user_id?: string;
   customer_id?: string | null;
   account_kind?: string;
@@ -113,13 +115,19 @@ async function resolveCartIdentityKey(
 
 async function resolveCachedPortalSession(
   env: Env,
+  siteSlug: string,
   portalTok: string | null
 ): Promise<CachedPortalSession | null> {
   if (!portalTok) return null;
   try {
     const hash = await edgeSha256Hex(portalTok);
     const raw = await env.TOKEN_CACHE.get(`portal_sess:${hash}`);
-    return raw ? (tryParseJsonObject(raw) as CachedPortalSession | null) : null;
+    if (!raw) return null;
+    const sess = tryParseJsonObject(raw) as CachedPortalSession | null;
+    if (!sess || !sess.site_slug || sess.site_slug !== siteSlug) {
+      return null;
+    }
+    return sess;
   } catch {
     return null;
   }
@@ -188,7 +196,10 @@ async function verifyCachedOrderAccess(
   principal: AuthPrincipal | null
 ): Promise<"owner" | "public" | "miss" | "denied"> {
   if (principal?.permissions.includes("accounts:read")) {
-    return "owner";
+    if (!row.tenant_id) {
+      return "miss";
+    }
+    return row.tenant_id === principal.tenantId ? "owner" : "denied";
   }
   if (portalSess) {
     if (portalSess.account_kind === "staff") return "owner";
@@ -241,10 +252,15 @@ async function populateOrderCacheFromView(
   view: Record<string, unknown>,
   rawEmailHint: string | null,
   guestTok: string | null,
-  portalSess: CachedPortalSession | null
+  portalSess: CachedPortalSession | null,
+  principal: AuthPrincipal | null = null
 ): Promise<void> {
   const orderId = typeof view.order_id === "string" ? view.order_id : "";
   if (!orderId) return;
+  const resolvedTenantId =
+    typeof view.tenant_id === "string" && view.tenant_id.trim()
+      ? view.tenant_id.trim()
+      : principal?.tenantId ?? null;
   const tok = typeof view.tracking_token === "string" ? view.tracking_token.trim() : "";
   const tokHash = tok ? await edgeSha256Hex(tok) : null;
   const cleanEmail = rawEmailHint?.trim().toLowerCase() ?? "";
@@ -275,13 +291,14 @@ async function populateOrderCacheFromView(
       `INSERT INTO cms_order_tracking_cache
        (order_id, site_slug, app_id, customer_id, customer_user_id, guest_uid,
         tracking_token_hash, customer_email_hash, recipient_email, owner_view_json,
-        public_view_json, order_items_json, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        public_view_json, order_items_json, tenant_id, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
        ON CONFLICT(order_id) DO UPDATE SET
          tracking_token_hash = COALESCE(excluded.tracking_token_hash, cms_order_tracking_cache.tracking_token_hash),
          customer_email_hash = COALESCE(excluded.customer_email_hash, cms_order_tracking_cache.customer_email_hash),
          recipient_email = COALESCE(excluded.recipient_email, cms_order_tracking_cache.recipient_email),
          guest_uid = COALESCE(excluded.guest_uid, cms_order_tracking_cache.guest_uid),
+         tenant_id = COALESCE(excluded.tenant_id, cms_order_tracking_cache.tenant_id),
          owner_view_json = CASE
            WHEN excluded.tracking_token_hash IS NOT NULL THEN excluded.owner_view_json
            ELSE cms_order_tracking_cache.owner_view_json
@@ -302,7 +319,8 @@ async function populateOrderCacheFromView(
         null,
         ownerJson,
         publicJson,
-        itemsJson
+        itemsJson,
+        resolvedTenantId
       )
       .run();
   } catch {
@@ -333,7 +351,7 @@ export async function handleEdgeCommerceRoute(
   if (trackMatch && request.method === "GET") {
     const orderId = safeDecodeSegment(trackMatch[1]);
     if (!orderId) return null;
-    const portalSess = await resolveCachedPortalSession(env, portalTok);
+    const portalSess = await resolveCachedPortalSession(env, siteSlug, portalTok);
     try {
       const row = await env.DB.prepare(
         `SELECT * FROM cms_order_tracking_cache
@@ -383,7 +401,8 @@ export async function handleEdgeCommerceRoute(
           viewObj,
           url.searchParams.get("email"),
           guestTok,
-          portalSess
+          portalSess,
+          principal
         );
       }
       return withTextBodyAndCacheHeader(resp, raw, "MISS");
@@ -411,7 +430,7 @@ export async function handleEdgeCommerceRoute(
     const emailParam =
       url.searchParams.get("email") ??
       (typeof bodyObj?.email === "string" ? bodyObj.email : null);
-    const portalSess = await resolveCachedPortalSession(env, portalTok);
+    const portalSess = await resolveCachedPortalSession(env, siteSlug, portalTok);
     try {
       const row = await env.DB.prepare(
         `SELECT * FROM cms_order_tracking_cache
@@ -576,6 +595,7 @@ export async function handleEdgeCommerceRoute(
         await env.TOKEN_CACHE.put(
           `portal_sess:${tokHash}`,
           JSON.stringify({
+            site_slug: siteSlug,
             user_id: usr.user_id,
             customer_id: usr.customer_id ?? null,
             account_kind: usr.account_kind,

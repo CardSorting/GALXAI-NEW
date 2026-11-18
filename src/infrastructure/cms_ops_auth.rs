@@ -158,7 +158,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(format!("ops lock poisoned: {p}")))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let email = normalize_email(&req.email)?;
         if !is_tenant_owner && actor_token.is_none() && email.ends_with("@galxai.local") {
             return Err(FabricError::Forbidden(
@@ -305,7 +305,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(format!("ops lock poisoned: {p}")))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let email = normalize_email(&req.email)?;
         let now = Utc::now();
 
@@ -421,7 +421,8 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(format!("ops lock poisoned: {p}")))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
+        Self::assert_or_bind_state_tenant(&mut state, tenant_id)?;
         let owner_email = format!("owner+{clean_tid}@galxai.local");
         let clean_name =
             validate_display_name(display_name).unwrap_or_else(|_| "Site Owner".to_string());
@@ -488,7 +489,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let hash = sha256_hex(trimmed.as_bytes());
         let mut actor: Option<PortalUser> = None;
         for sess in &mut state.sessions {
@@ -550,7 +551,7 @@ impl CmsOpsStore {
                 let _guard = site_lock
                     .lock()
                     .map_err(|p| FabricError::Internal(p.to_string()))?;
-                let mut w_state = self.load_for_write(slug, "");
+                let mut w_state = self.load_for_write(slug, "")?;
                 let _actor = self.authorize_and_audit(
                     slug,
                     &mut w_state,
@@ -577,7 +578,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(format!("ops lock poisoned: {p}")))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = Self::resolve_session_user(&state, token)?;
         let Some(idx) = state.users.iter().position(|u| u.user_id == target_user_id) else {
             return Err(FabricError::NotFound(format!(
@@ -673,7 +674,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(format!("ops lock poisoned: {p}")))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let (sess, actor) = Self::resolve_session(&state, token)?;
         let current_hash = sess.token_hash.clone();
         let stored_hash = state
@@ -727,7 +728,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(format!("ops lock poisoned: {p}")))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let (sess, actor) = Self::resolve_session(&state, token)?;
         let current_hash = sess.token_hash.clone();
         let Some(target) = state

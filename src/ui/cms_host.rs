@@ -102,6 +102,13 @@ pub(crate) async fn handle_site_discovery(
         .get_published_by_slug(slug, viewer_tenant.as_deref())
     {
         Ok(app) => {
+            if let Err(e) = crate::ui::cms_site_resolver::verify_cms_boundary_liveness(
+                fabric,
+                &app,
+                "cms.site.discovery",
+            ) {
+                return map_error(e);
+            }
             let prefix = format!("/v1/cms/sites/{slug}");
             render_discovery_asset(kind, &app, Some(&prefix))
         }
@@ -168,6 +175,13 @@ pub async fn serve_published_host_handler(
         Ok(app) => app,
         Err(e) => return map_error(e),
     };
+    if let Err(e) = crate::ui::cms_site_resolver::verify_cms_boundary_liveness(
+        &fabric,
+        &app,
+        "cms.site.host_serve",
+    ) {
+        return map_error(e);
+    }
 
     let req_path = uri.path();
     let accept_lang = headers

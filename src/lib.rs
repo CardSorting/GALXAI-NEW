@@ -48,6 +48,7 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
     let single_flight = Arc::new(SingleFlightCoordinator::new());
     let cms_bridge = Arc::new(infrastructure::Heav3nsPressBridge::new(r2.clone()));
     let cms_ops = Arc::new(infrastructure::CmsOpsStore::new(r2.clone()));
+    let isolation = Arc::new(infrastructure::IsolationStore::new());
 
     HeavensFabric::new(
         ledger,
@@ -62,6 +63,7 @@ pub fn build_default_fabric(master_secret: &str) -> HeavensFabric {
         single_flight,
         cms_bridge,
         cms_ops,
+        isolation,
     )
 }
 
@@ -118,6 +120,10 @@ pub fn build_production_fabric_with_redis(
     let joyride = Arc::new(JoyRideEngine::default());
     let efficiency_metrics = SharedState::new(InfrastructureEfficiencyMetrics::default());
     let single_flight = Arc::new(SingleFlightCoordinator::new());
+    let isolation = Arc::new(match data_dir {
+        Some(dir) => infrastructure::IsolationStore::open(dir.join("isolation"))?,
+        None => infrastructure::IsolationStore::new(),
+    });
 
     let fabric = HeavensFabric::new(
         ledger,
@@ -132,6 +138,7 @@ pub fn build_production_fabric_with_redis(
         single_flight,
         cms_bridge,
         cms_ops,
+        isolation,
     );
     let _ = fabric.recover_on_startup();
     Ok(fabric)
@@ -340,6 +347,10 @@ pub fn build_production_fabric_with_cloudflare(
         ops_store = ops_store.with_email_client(eml);
     }
     let cms_ops = Arc::new(ops_store);
+    let isolation = Arc::new(match data_dir {
+        Some(dir) => infrastructure::IsolationStore::open(dir.join("isolation"))?,
+        None => infrastructure::IsolationStore::new(),
+    });
 
     let fabric = HeavensFabric::new(
         ledger,
@@ -354,6 +365,7 @@ pub fn build_production_fabric_with_cloudflare(
         single_flight,
         cms_bridge,
         cms_ops,
+        isolation,
     );
     let _ = fabric.recover_on_startup();
     Ok(fabric)

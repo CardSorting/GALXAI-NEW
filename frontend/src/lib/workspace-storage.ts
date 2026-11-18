@@ -14,6 +14,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: "light",
 };
 
+export function appsStorageKey(tenantId: string): string {
+  const clean = tenantId.trim() || DEFAULT_SETTINGS.tenantId;
+  return `${APPS_KEY}:${clean}`;
+}
+
+export function activeAppStorageKey(tenantId: string): string {
+  const clean = tenantId.trim() || DEFAULT_SETTINGS.tenantId;
+  return `${ACTIVE_APP_KEY}:${clean}`;
+}
+
 export function loadInitialSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -24,9 +34,15 @@ export function loadInitialSettings(): AppSettings {
   return DEFAULT_SETTINGS;
 }
 
-export function loadInitialApps(): BuilderApp[] {
+export function loadInitialApps(
+  tenantId: string = loadInitialSettings().tenantId,
+): BuilderApp[] {
   try {
-    const raw = localStorage.getItem(APPS_KEY);
+    const scopedKey = appsStorageKey(tenantId);
+    let raw = localStorage.getItem(scopedKey);
+    if (!raw && tenantId.trim() === DEFAULT_SETTINGS.tenantId) {
+      raw = localStorage.getItem(APPS_KEY);
+    }
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
@@ -56,11 +72,18 @@ export function loadInitialApps(): BuilderApp[] {
   return [];
 }
 
-export function loadInitialActiveAppId(): string | null {
+export function loadInitialActiveAppId(
+  tenantId: string = loadInitialSettings().tenantId,
+): string | null {
   try {
-    return localStorage.getItem(ACTIVE_APP_KEY);
+    const scopedKey = activeAppStorageKey(tenantId);
+    const val = localStorage.getItem(scopedKey);
+    if (val !== null) return val;
+    if (tenantId.trim() === DEFAULT_SETTINGS.tenantId) {
+      return localStorage.getItem(ACTIVE_APP_KEY);
+    }
+    return null;
   } catch {
     return null;
   }
 }
-

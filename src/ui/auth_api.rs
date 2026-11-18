@@ -200,6 +200,13 @@ pub(crate) async fn rbac_middleware(
         return next.run(req).await;
     }
 
+    if path.starts_with("/v1/isolation/")
+        && verify_internal_secret(req.headers())
+        && !req.headers().contains_key("x-galxai-tenant-id")
+    {
+        return next.run(req).await;
+    }
+
     let principal = match extract_principal(req.headers(), &fabric) {
         Ok(p) => p,
         Err(e) => return map_error(e),

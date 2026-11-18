@@ -27,6 +27,10 @@ heav3ns-press = { path = "HEAV3NS-PRESS" }
 [dev-dependencies]
 http-body-util = "0.1"
 
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
 [profile.dev.package.argon2]
 opt-level = 3
 

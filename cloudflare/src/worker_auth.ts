@@ -102,6 +102,36 @@ export async function authenticatePrincipal(
     if (cached === "__invalid__") return null;
     const parsed = safeJsonParse(cached) as Partial<AuthPrincipal>;
     if (parsed.tenantId && parsed.roleId && Array.isArray(parsed.permissions)) {
+      let tenantActive = true;
+      try {
+        const tRow = await env.DB.prepare(
+          `SELECT status, lifecycle_status FROM tenants WHERE tenant_id = ?1 LIMIT 1`
+        )
+          .bind(parsed.tenantId)
+          .first<{ status?: string | null; lifecycle_status?: string | null }>();
+        if (tRow) {
+          const eff = (tRow.lifecycle_status ?? tRow.status ?? "active").toLowerCase();
+          tenantActive = eff === "active" || eff === "restricted";
+        }
+      } catch {
+        try {
+          const tRow = await env.DB.prepare(
+            `SELECT status FROM tenants WHERE tenant_id = ?1 LIMIT 1`
+          )
+            .bind(parsed.tenantId)
+            .first<{ status?: string | null }>();
+          if (tRow?.status) {
+            const eff = tRow.status.toLowerCase();
+            tenantActive = eff === "active" || eff === "restricted";
+          }
+        } catch {
+          // Ignore when mock D1 omits tenants schema
+        }
+      }
+      if (!tenantActive) {
+        await env.TOKEN_CACHE.delete(`principal:${tokenHash}`);
+        return null;
+      }
       return {
         tenantId: parsed.tenantId,
         accountId: parsed.accountId ?? null,
@@ -274,6 +304,9 @@ export function requiredPermissionForRoute(method: string, pathname: string): st
     return "accounts:read";
   }
   if (pathname === "/v1/cms/apps" || pathname.startsWith("/v1/cms/apps/")) {
+    return method === "GET" || method === "HEAD" ? "accounts:read" : "accounts:write";
+  }
+  if (pathname.startsWith("/v1/isolation/")) {
     return method === "GET" || method === "HEAD" ? "accounts:read" : "accounts:write";
   }
   return method === "GET" || method === "HEAD" ? "runs:read" : "accounts:write";

@@ -11,7 +11,7 @@ This workflow defines the targeted full-stack end-to-end verification and evalua
 2. **Primary Tenant Owner (`tenant_owner`)**: Self-registers via `POST /v1/auth/signup` (`pro` plan), logs in via `POST /v1/auth/login`, manages shards, workload pools, Studio CMS apps, live SSE runs, scoped API tokens, Owner Inbox, and Enterprise Admin SSO (`/admin/:appId`).
 3. **Scoped RBAC Service Personas**:
    - `auditor_readonly`: Read-only access to infrastructure and `/v1/auth/audit`; write probes (`POST /v1/shards`, `POST /v1/cas`) must return `403 Forbidden` and emit `"outcome": "denied"` audit records.
-   - `inference_developer`, `platform_operator`, `security_admin`, and `service_worker`: Verified in [`tests/platform_auth_journey.rs`](../tests/platform_auth_journey.rs) against least-privilege route guards and escalation blocks (e.g., `security_admin` cannot mint `tenant_owner`).
+   - `inference_developer`, `platform_operator`, `security_admin`, and `service_worker`: Verified in [`tests/platform_mods/platform_auth_journey.rs`](../tests/platform_mods/platform_auth_journey.rs) against least-privilege route guards and escalation blocks (e.g., `security_admin` cannot mint `tenant_owner`).
 4. **Foreign Tenant (`Tenant B`)**: Independently signed-up tenant verifying complete isolation across shards, CAS blobs, CMS apps, and Inbox threads before and after cold restart.
 5. **Public Visitor & Storefront Customer (`cusr_`)**: Exercises guest catalog browsing, guest cart persistence (`x-cart-token`), public `"Customer Sign Up"` (`merge_guest_cart`), promo discount checkout, live Messenger chat (`vis_`), CSAT rating, and internal-note redaction.
 

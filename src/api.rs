@@ -8,7 +8,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::{get, post, put},
+    routing::{get, post},
     Json, Router,
 };
 use serde_json::json;
@@ -19,8 +19,9 @@ use crate::core::joyride::{
     JoyRideCacheKind, JoyRideCacheScope, JoyRideInvalidateTarget, TokenCompressionService,
 };
 use crate::domain::{
-    AccountTierQuota, ChatMessage, FabricError, InferenceTierKind, PoolRegistrationRequest,
-    RunSubmissionRequest, ShardRegistrationRequest, WorkloadPool,
+    ChatMessage, FabricError, FailureClassification, IsolationBoundaryKind,
+    PoolRegistrationRequest, RecoveryStatus, RunSubmissionRequest, ShardRegistrationRequest,
+    TenantId, WorkloadPool,
 };
 use crate::execution::HeavensFabric;
 use crate::plumbing::crypto::constant_time_eq;
@@ -44,9 +45,6 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .route("/v1/runs/:run_id/result", get(get_run_result_handler))
         .route("/v1/runs/:run_id/manifest", get(get_run_manifest_handler))
         .route("/v1/usage", get(get_tenant_usage_handler))
-        .route("/v1/quotas", get(get_tenant_quotas_handler))
-        .route("/v1/quotas/tier", put(set_tenant_tier_handler))
-        .route("/v1/shards/:shard_id/quota", put(set_shard_quota_handler))
         .route("/v1/cache/stats", get(get_cache_stats_handler))
         .route("/v1/cache/invalidate", post(invalidate_cache_handler))
         .route("/v1/cache/explain/:key", get(explain_cache_key_handler))
@@ -55,6 +53,8 @@ pub fn build_router(fabric: HeavensFabric) -> Router {
         .merge(crate::ui::cas_router())
         .merge(crate::ui::cms_router())
         .merge(crate::ui::cms_ops_router())
+        .merge(crate::ui::quota_router())
+        .merge(crate::ui::isolation_router())
         .fallback(crate::ui::serve_published_host_handler)
         .layer(middleware::from_fn_with_state(
             fabric.clone(),
@@ -88,7 +88,16 @@ pub(crate) fn extract_tenant(
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.contains(['\r', '\n', ':']))
         {
-            return Ok(edge_tenant.to_string());
+            let tid = TenantId::parse(edge_tenant)?;
+            let status = fabric.ledger.get_tenant_status(tid.as_str());
+            if !status.is_executable() {
+                return Err(FabricError::Forbidden(format!(
+                    "tenant '{}' is {}",
+                    tid.as_str(),
+                    status.as_str()
+                )));
+            }
+            return Ok(tid.as_str().to_string());
         }
     }
     let auth = headers
@@ -123,6 +132,12 @@ pub(crate) fn map_error(err: FabricError) -> Response {
         FabricError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
         FabricError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
         FabricError::CrossTenantAccess { .. } => (StatusCode::FORBIDDEN, "cross_tenant_forbidden"),
+        FabricError::CrossApplicationAccess { .. } => {
+            (StatusCode::FORBIDDEN, "cross_application_forbidden")
+        }
+        FabricError::BoundaryUnavailable { .. } => {
+            (StatusCode::SERVICE_UNAVAILABLE, "boundary_unavailable")
+        }
         FabricError::NotFound(_)
         | FabricError::ShardNotFound(_)
         | FabricError::PoolNotFound(_)
@@ -166,6 +181,30 @@ pub(crate) fn map_error(err: FabricError) -> Response {
         })),
     )
         .into_response()
+}
+
+pub(crate) fn map_error_for_tenant(
+    fabric: &HeavensFabric,
+    tenant_id: &str,
+    action: &str,
+    err: FabricError,
+) -> Response {
+    if let FabricError::CrossTenantAccess { .. } = &err {
+        fabric.isolation.record_attribution_event(
+            tenant_id,
+            None,
+            None,
+            None,
+            None,
+            IsolationBoundaryKind::Tenant,
+            FailureClassification::IsolationViolation,
+            RecoveryStatus::Healthy,
+            action,
+            "denied",
+            "cross-tenant resource access denied",
+        );
+    }
+    map_error(err)
 }
 
 async fn register_shard_handler(
@@ -256,12 +295,18 @@ async fn maybe_sync_ledger(fabric: &HeavensFabric) {
 
 async fn list_runs_handler(State(fabric): State<HeavensFabric>, headers: HeaderMap) -> Response {
     maybe_sync_ledger(&fabric).await;
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let principal = match crate::ui::auth_api::extract_principal(&headers, &fabric) {
+        Ok(p) => p,
         Err(e) => return map_error(e),
     };
 
-    let runs = fabric.ledger.list_runs_for_tenant(&tenant_id);
+    let mut runs = fabric.ledger.list_runs_for_tenant(&principal.tenant_id);
+    if let Some(ref pinned_app) = principal.application_id {
+        runs.retain(|r| r.application_id.as_deref() == Some(pinned_app.as_str()));
+    }
+    if let Some(ref pinned_inst) = principal.tenant_application_id {
+        runs.retain(|r| r.tenant_application_id.as_deref() == Some(pinned_inst.as_str()));
+    }
     (StatusCode::OK, Json(runs)).into_response()
 }
 
@@ -270,8 +315,8 @@ async fn submit_run_handler(
     headers: HeaderMap,
     Json(req): Json<RunSubmissionRequest>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let principal = match crate::ui::auth_api::extract_principal(&headers, &fabric) {
+        Ok(p) => p,
         Err(e) => return map_error(e),
     };
 
@@ -280,9 +325,9 @@ async fn submit_run_handler(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    match fabric.submit_run(&tenant_id, idempotency_key, req) {
+    match fabric.submit_run_with_principal(&principal, idempotency_key, req) {
         Ok(resp) => (StatusCode::ACCEPTED, Json(resp)).into_response(),
-        Err(e) => map_error(e),
+        Err(e) => map_error_for_tenant(&fabric, &principal.tenant_id, "run.submit", e),
     }
 }
 
@@ -296,14 +341,20 @@ async fn get_run_status_handler(
         Err(e) => return map_error(e),
     };
     maybe_sync_ledger(&fabric).await;
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let principal = match crate::ui::auth_api::extract_principal(&headers, &fabric) {
+        Ok(p) => p,
         Err(e) => return map_error(e),
     };
 
-    match fabric.ledger.get_run_for_tenant(&tenant_id, &run_id) {
-        Ok(run) => (StatusCode::OK, Json(run)).into_response(),
-        Err(e) => map_error(e),
+    match fabric
+        .ledger
+        .get_run_for_tenant(&principal.tenant_id, &run_id)
+    {
+        Ok(run) => match fabric.enforce_token_scope_for_run(&principal, &run) {
+            Ok(()) => (StatusCode::OK, Json(run)).into_response(),
+            Err(e) => map_error(e),
+        },
+        Err(e) => map_error_for_tenant(&fabric, &principal.tenant_id, "run.status", e),
     }
 }
 
@@ -378,15 +429,19 @@ async fn get_run_events_handler(
         Err(e) => return map_error(e),
     };
     maybe_sync_ledger(&fabric).await;
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let principal = match crate::ui::auth_api::extract_principal(&headers, &fabric) {
+        Ok(p) => p,
         Err(e) => return map_error(e),
     };
+    let tenant_id = principal.tenant_id.clone();
 
     let run = match fabric.ledger.get_run_for_tenant(&tenant_id, &run_id) {
         Ok(r) => r,
-        Err(e) => return map_error(e),
+        Err(e) => return map_error_for_tenant(&fabric, &tenant_id, "run.events", e),
     };
+    if let Err(e) = fabric.enforce_token_scope_for_run(&principal, &run) {
+        return map_error(e);
+    }
 
     let last_event_id = headers
         .get("last-event-id")
@@ -520,14 +575,27 @@ async fn get_run_result_handler(
         Err(e) => return map_error(e),
     };
     maybe_sync_ledger(&fabric).await;
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let principal = match crate::ui::auth_api::extract_principal(&headers, &fabric) {
+        Ok(p) => p,
         Err(e) => return map_error(e),
     };
+    let run = match fabric
+        .ledger
+        .get_run_for_tenant(&principal.tenant_id, &run_id)
+    {
+        Ok(r) => r,
+        Err(e) => return map_error_for_tenant(&fabric, &principal.tenant_id, "run.result", e),
+    };
+    if let Err(e) = fabric.enforce_token_scope_for_run(&principal, &run) {
+        return map_error(e);
+    }
 
-    match fabric.retrieve_result_async(&tenant_id, &run_id).await {
+    match fabric
+        .retrieve_result_async(&principal.tenant_id, &run_id)
+        .await
+    {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
-        Err(e) => map_error(e),
+        Err(e) => map_error_for_tenant(&fabric, &principal.tenant_id, "run.result", e),
     }
 }
 
@@ -540,17 +608,28 @@ async fn get_run_manifest_handler(
         Ok(id) => id,
         Err(e) => return map_error(e),
     };
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let principal = match crate::ui::auth_api::extract_principal(&headers, &fabric) {
+        Ok(p) => p,
         Err(e) => return map_error(e),
     };
 
     maybe_sync_ledger(&fabric).await;
-    if let Err(e) = fabric.ledger.get_run_for_tenant(&tenant_id, &run_id) {
+    let run = match fabric
+        .ledger
+        .get_run_for_tenant(&principal.tenant_id, &run_id)
+    {
+        Ok(r) => r,
+        Err(e) => return map_error_for_tenant(&fabric, &principal.tenant_id, "run.manifest", e),
+    };
+    if let Err(e) = fabric.enforce_token_scope_for_run(&principal, &run) {
         return map_error(e);
     }
 
-    match fabric.r2.load_manifest_async(&tenant_id, &run_id).await {
+    match fabric
+        .r2
+        .load_manifest_async(&principal.tenant_id, &run_id)
+        .await
+    {
         Ok(manifest) => (StatusCode::OK, Json(manifest)).into_response(),
         Err(e) => map_error(e),
     }
@@ -569,110 +648,6 @@ async fn get_tenant_usage_handler(
     (StatusCode::OK, Json(usage)).into_response()
 }
 
-#[derive(serde::Deserialize)]
-struct SetTenantTierRequest {
-    tier: InferenceTierKind,
-    #[serde(default)]
-    account_id: Option<String>,
-    #[serde(default)]
-    max_shards_override: Option<usize>,
-    #[serde(default)]
-    daily_run_limit_override: Option<u64>,
-    #[serde(default)]
-    daily_token_limit_override: Option<u64>,
-}
-
-#[derive(serde::Deserialize)]
-struct SetShardQuotaRequest {
-    #[serde(default)]
-    daily_run_limit: Option<u64>,
-    #[serde(default)]
-    daily_token_limit: Option<u64>,
-}
-
-async fn get_tenant_quotas_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
-        Err(e) => return map_error(e),
-    };
-
-    let summary = fabric.ledger.get_quota_summary(&tenant_id);
-    (StatusCode::OK, Json(summary)).into_response()
-}
-
-async fn set_tenant_tier_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Json(req): Json<SetTenantTierRequest>,
-) -> Response {
-    let principal = match crate::ui::auth_api::extract_principal(&headers, &fabric) {
-        Ok(p) => p,
-        Err(e) => return map_error(e),
-    };
-    if let Some(ref requested_acct) = req.account_id {
-        let req_acct = requested_acct.trim();
-        if principal.account_id.as_deref() != Some(req_acct) {
-            return map_error(FabricError::Forbidden(
-                "account_id override does not match authenticated principal".to_string(),
-            ));
-        }
-    }
-    if req
-        .max_shards_override
-        .is_some_and(|v| v == 0 || v > 10_000)
-        || req
-            .daily_run_limit_override
-            .is_some_and(|v| v == 0 || v > 10_000_000)
-        || req
-            .daily_token_limit_override
-            .is_some_and(|v| v == 0 || v > 1_000_000_000_000)
-    {
-        return map_error(FabricError::BadRequest(
-            "quota override values must be positive integers within safe limits".to_string(),
-        ));
-    }
-
-    let assignment = AccountTierQuota {
-        tenant_id: principal.tenant_id,
-        account_id: principal.account_id,
-        tier: req.tier,
-        custom_max_shards: req.max_shards_override,
-        custom_daily_run_limit: req.daily_run_limit_override,
-        custom_daily_token_limit: req.daily_token_limit_override,
-    };
-    let saved = fabric.ledger.set_tenant_tier(assignment);
-    (StatusCode::OK, Json(saved)).into_response()
-}
-
-async fn set_shard_quota_handler(
-    State(fabric): State<HeavensFabric>,
-    headers: HeaderMap,
-    Path(shard_id): Path<String>,
-    Json(req): Json<SetShardQuotaRequest>,
-) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
-        Err(e) => return map_error(e),
-    };
-    let shard_id = match validate_resource_id(&shard_id, "shard_id") {
-        Ok(id) => id,
-        Err(e) => return map_error(e),
-    };
-
-    match fabric.ledger.set_shard_quota(
-        &tenant_id,
-        &shard_id,
-        req.daily_run_limit,
-        req.daily_token_limit,
-    ) {
-        Ok(quota) => (StatusCode::OK, Json(quota)).into_response(),
-        Err(e) => map_error(e),
-    }
-}
-
 async fn get_cache_stats_handler(
     State(fabric): State<HeavensFabric>,
     headers: HeaderMap,
@@ -683,7 +658,7 @@ async fn get_cache_stats_handler(
     };
 
     let stats = fabric.joyride_stats_for_tenant(&tenant_id);
-    let efficiency = fabric.efficiency_metrics();
+    let efficiency = fabric.efficiency_metrics_for_tenant(&tenant_id);
     (
         StatusCode::OK,
         Json(json!({
@@ -705,24 +680,33 @@ async fn invalidate_cache_handler(
     headers: HeaderMap,
     Json(req): Json<Option<InvalidateRequest>>,
 ) -> Response {
-    let tenant_id = match extract_tenant(&headers, &fabric) {
-        Ok(t) => t,
+    let principal = match crate::ui::auth_api::extract_principal(&headers, &fabric) {
+        Ok(p) => p,
         Err(e) => return map_error(e),
     };
 
-    let target = JoyRideInvalidateTarget {
-        scope: req
-            .as_ref()
-            .and_then(|r| r.scope_id.as_ref())
-            .map(JoyRideCacheScope::task),
-        cache_kind: req.as_ref().and_then(|r| r.cache_kind),
-        owner_task_id: Some(tenant_id),
-        workspace_fingerprint: None,
-        approval_boundary_id: None,
-        reason: None,
+    let count = if principal.application_id.is_some() || principal.tenant_application_id.is_some() {
+        let scope = HeavensFabric::boundary_scope_key(
+            principal.application_id.as_deref(),
+            principal.tenant_application_id.as_deref(),
+        );
+        fabric
+            .joyride
+            .invalidate_boundary(&principal.tenant_id, &scope)
+    } else {
+        let target = JoyRideInvalidateTarget {
+            scope: req
+                .as_ref()
+                .and_then(|r| r.scope_id.as_ref())
+                .map(JoyRideCacheScope::task),
+            cache_kind: req.as_ref().and_then(|r| r.cache_kind),
+            owner_task_id: Some(principal.tenant_id),
+            workspace_fingerprint: None,
+            approval_boundary_id: None,
+            reason: None,
+        };
+        fabric.joyride.invalidate(target)
     };
-
-    let count = fabric.joyride.invalidate(target);
     (
         StatusCode::OK,
         Json(json!({
@@ -753,17 +737,16 @@ async fn compress_payload_handler(
     headers: HeaderMap,
     Json(messages): Json<Vec<ChatMessage>>,
 ) -> Response {
-    let _tenant_id = match extract_tenant(&headers, &fabric) {
+    let tenant_id = match extract_tenant(&headers, &fabric) {
         Ok(t) => t,
         Err(e) => return map_error(e),
     };
 
     let (optimized, metrics) = TokenCompressionService::optimize_chat_messages(&messages);
-    {
-        let mut em = fabric.efficiency_metrics.write();
+    fabric.record_tenant_efficiency(&tenant_id, |em| {
         em.bytes_reduced_compression += metrics.bytes_saved as u64;
         em.tokens_estimated_saved += metrics.tokens_saved as u64;
-    }
+    });
     (
         StatusCode::OK,
         Json(json!({

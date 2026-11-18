@@ -95,30 +95,49 @@ impl R2ObjectStore {
         false
     }
 
-    /// Collects all lowercase CAS hashes referenced by any tenant run manifest, input, or result
-    /// in RAM or on disk so in-flight runs cannot have their blobs evicted before manifest write.
+    /// Collects all lowercase CAS hashes referenced by any tenant run manifest, input, result,
+    /// or published CMS bundle in RAM or on disk so in-flight runs and live sites cannot have their blobs evicted.
     fn collect_referenced_cas_hashes(
         objects: &std::collections::HashMap<String, Vec<u8>>,
         tenant_id: &str,
         root_dir: Option<&std::path::Path>,
     ) -> HashSet<String> {
-        let prefix = format!("tenants/{tenant_id}/runs/");
+        #[derive(serde::Deserialize)]
+        struct CmsAppPublishedRef {
+            #[serde(default)]
+            published: Option<CmsPublishedHash>,
+        }
+        #[derive(serde::Deserialize)]
+        struct CmsPublishedHash {
+            bundle_cas_hash: String,
+        }
+
+        let runs_prefix = format!("tenants/{tenant_id}/runs/");
+        let cms_apps_prefix = format!("tenants/{tenant_id}/cms/apps/");
         let mut referenced = HashSet::new();
         for (k, v) in objects.iter() {
-            if !k.starts_with(&prefix) {
-                continue;
-            }
-            if k.ends_with("/manifest.json") {
-                if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(v) {
-                    referenced.insert(manifest.input_checksum_sha256.to_ascii_lowercase());
-                    referenced.insert(manifest.result_checksum_sha256.to_ascii_lowercase());
+            if k.starts_with(&runs_prefix) {
+                if k.ends_with("/manifest.json") {
+                    if let Ok(manifest) = serde_json::from_slice::<ResultManifest>(v) {
+                        referenced.insert(manifest.input_checksum_sha256.to_ascii_lowercase());
+                        referenced.insert(manifest.result_checksum_sha256.to_ascii_lowercase());
+                    }
+                } else if k.ends_with("/input.json") || k.ends_with("/result.json") {
+                    referenced.insert(sha256_hex(v));
                 }
-            } else if k.ends_with("/input.json") || k.ends_with("/result.json") {
-                referenced.insert(sha256_hex(v));
+            } else if k.starts_with(&cms_apps_prefix) && k.ends_with(".json") {
+                if let Ok(app) = serde_json::from_slice::<CmsAppPublishedRef>(v) {
+                    if let Some(pub_rec) = app.published {
+                        let hash = pub_rec.bundle_cas_hash.trim().to_ascii_lowercase();
+                        if !hash.is_empty() {
+                            referenced.insert(hash);
+                        }
+                    }
+                }
             }
         }
         if let Some(root) = root_dir {
-            if let Some(runs_dir) = Self::safe_object_path(root, &prefix) {
+            if let Some(runs_dir) = Self::safe_object_path(root, &runs_prefix) {
                 if let Ok(entries) = std::fs::read_dir(runs_dir) {
                     for entry in entries.flatten() {
                         let run_dir = entry.path();
@@ -139,8 +158,57 @@ impl R2ObjectStore {
                     }
                 }
             }
+            if let Some(cms_dir) = Self::safe_object_path(root, &cms_apps_prefix) {
+                if let Ok(entries) = std::fs::read_dir(cms_dir) {
+                    for entry in entries.flatten() {
+                        let app_path = entry.path();
+                        if app_path.extension().and_then(|e| e.to_str()) == Some("json") {
+                            if let Ok(bytes) = std::fs::read(&app_path) {
+                                if let Ok(app) =
+                                    serde_json::from_slice::<CmsAppPublishedRef>(&bytes)
+                                {
+                                    if let Some(pub_rec) = app.published {
+                                        let hash =
+                                            pub_rec.bundle_cas_hash.trim().to_ascii_lowercase();
+                                        if !hash.is_empty() {
+                                            referenced.insert(hash);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         referenced
+    }
+
+    /// Computes total stored bytes under `tenants/{tenant_id}/` across memory and local disk.
+    pub fn tenant_storage_bytes(&self, tenant_id: &str) -> u64 {
+        let prefix = format!("tenants/{tenant_id}/");
+        let mut seen_keys = HashSet::new();
+        let mut total = 0u64;
+        {
+            let guard = self.objects.read();
+            for (k, v) in guard.iter() {
+                if k.starts_with(&prefix) && !k.contains(".tmp.") {
+                    seen_keys.insert(k.clone());
+                    total = total.saturating_add(v.len() as u64);
+                }
+            }
+        }
+        if let Some(root) = self.root_dir.as_deref() {
+            for key in self.list_keys_with_prefix(&prefix) {
+                if !seen_keys.contains(&key) {
+                    if let Some((_, len)) = self.disk_version_token(&key) {
+                        total = total.saturating_add(len);
+                    }
+                }
+            }
+            let _ = root;
+        }
+        total
     }
 
     /// Checks if a CAS blob is actively referenced by any run manifest belonging to the tenant.

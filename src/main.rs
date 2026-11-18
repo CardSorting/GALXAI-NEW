@@ -3,7 +3,9 @@
 mod simulation_cli;
 
 use chrono::Utc;
+use futures_util::FutureExt;
 use std::collections::{BTreeSet, HashMap};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -380,11 +382,17 @@ async fn run_production_server(args: &[String]) -> Result<(), Box<dyn std::error
                 loop {
                     let pull_distributed = f.queue.is_distributed() && poll_distributed_queue;
                     if !f.queue.is_distributed() || pull_distributed {
-                        match f.process_next_queue_item_async().await {
-                            Ok(Some(_)) => continue,
-                            Ok(None) => {}
-                            Err(e) => {
+                        match AssertUnwindSafe(f.process_next_queue_item_async())
+                            .catch_unwind()
+                            .await
+                        {
+                            Ok(Ok(Some(_))) => continue,
+                            Ok(Ok(None)) => {}
+                            Ok(Err(e)) => {
                                 eprintln!("worker-{worker_idx} run execution error: {e}");
+                            }
+                            Err(_) => {
+                                eprintln!("worker-{worker_idx} panicked during run execution; recovering loop");
                             }
                         }
                     }
@@ -670,6 +678,8 @@ async fn run_default_demo() -> Result<(), Box<dyn std::error::Error>> {
                 content: "Explain distributed execution.".to_string(),
             }],
             stream: true,
+            application_id: None,
+            tenant_application_id: None,
         },
     )?;
 

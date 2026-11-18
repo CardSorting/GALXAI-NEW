@@ -289,7 +289,38 @@ export async function handleWorkerInboundEmail(
     }
   }
 
-  const effectiveSlug = siteSlug || "default";
+  if (!siteSlug) {
+    if (providerMsgId) {
+      try {
+        const dup = await env.DB.prepare(
+          `SELECT message_id FROM cms_email_messages
+           WHERE site_slug = '__unrouted__' AND direction = 'inbound' AND cf_message_id = ?1 LIMIT 1`
+        )
+          .bind(providerMsgId)
+          .first<{ message_id: string }>();
+        if (dup) {
+          return;
+        }
+      } catch {
+        // Ignore if index/query unavailable
+      }
+    }
+    await logEmailMessageD1(env, {
+      messageId: `eml_${crypto.randomUUID().replace(/-/g, "")}`,
+      siteSlug: "__unrouted__",
+      orderId: matchedOrderId,
+      direction: "inbound",
+      templateKind: "inbound_support",
+      senderEmail: fromEmail,
+      recipientEmail: toEmail,
+      subject,
+      status: "quarantined_unrouted",
+      cfMessageId: providerMsgId,
+    });
+    return;
+  }
+
+  const effectiveSlug = siteSlug;
   if (providerMsgId) {
     try {
       const dup = await env.DB.prepare(

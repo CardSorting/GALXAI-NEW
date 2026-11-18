@@ -146,6 +146,30 @@ async fn post_cas_blob_handler(
     }
 
     let len = body.len();
+    let tier = fabric.ledger.get_tenant_tier(&tenant_id).tier;
+    let max_bytes = crate::domain::types::TenantResourceLimits::for_tier(tier).max_storage_bytes;
+    let used_bytes = fabric.r2.tenant_storage_bytes(&tenant_id);
+    if used_bytes.saturating_add(len as u64) > max_bytes {
+        fabric.isolation.record_attribution_event(
+            &tenant_id,
+            None,
+            None,
+            None,
+            None,
+            crate::domain::types::IsolationBoundaryKind::Tenant,
+            crate::domain::types::FailureClassification::TenantQuotaExceeded,
+            crate::domain::types::RecoveryStatus::Healthy,
+            "cas.put",
+            "rejected",
+            &format!("tenant storage quota exceeded ({used_bytes} + {len} > {max_bytes})"),
+        );
+        return map_error(FabricError::QuotaExceeded {
+            scope: "tenant_storage".to_string(),
+            detail: format!(
+                "tenant '{tenant_id}' storage usage {used_bytes} + {len} bytes exceeds tier limit {max_bytes}"
+            ),
+        });
+    }
     let raw = body.to_vec();
     let fabric_c = fabric.clone();
     let tid_c = tenant_id.clone();

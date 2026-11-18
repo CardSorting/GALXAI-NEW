@@ -35,6 +35,8 @@ pub struct CmsChatMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CmsChatThread {
     pub thread_id: String,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
     pub app_id: String,
     pub slug: String,
     pub visitor_name: String,

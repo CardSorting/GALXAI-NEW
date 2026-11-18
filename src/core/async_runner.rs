@@ -5,13 +5,14 @@
 use chrono::Utc;
 use std::sync::{Arc, Mutex};
 
+use crate::core::isolation_guard::ExecutionBoundaryLeaseGuard;
 use crate::core::joyride::{
     ExecutionIdentityV1, FlightJoinResult, JoyRideCacheKind, JoyRideCacheScope, JoyRideDurability,
     JoyRideInvalidationReason, JoyRideSafetyClassification, JoyRideSetMetadata,
 };
 use crate::domain::{
     ExecutionRun, FabricError, NormalizedResult, ProviderKind, RunEvent, RunStatus,
-    RunSubmissionRequest,
+    RunSubmissionRequest, APP_ID_FEDERATED_INFERENCE,
 };
 use crate::execution::{HeavensFabric, QueueMessage};
 use crate::providers::{ProviderExecutionOutcome, ProviderRequest, ProviderStreamChunk};
@@ -31,7 +32,16 @@ impl HeavensFabric {
             if seen.insert((tenant_id.clone(), run_id.clone()))
                 && !self.queue.contains_run(&tenant_id, &run_id)
             {
-                self.queue.enqueue(QueueMessage { tenant_id, run_id });
+                let run_meta = self.ledger.get_run_for_tenant(&tenant_id, &run_id).ok();
+                self.queue.enqueue(QueueMessage {
+                    tenant_id,
+                    run_id,
+                    application_id: run_meta.as_ref().and_then(|r| r.application_id.clone()),
+                    tenant_application_id: run_meta
+                        .as_ref()
+                        .and_then(|r| r.tenant_application_id.clone()),
+                    installation_epoch: run_meta.as_ref().and_then(|r| r.installation_epoch),
+                });
                 requeued += 1;
             }
         }
@@ -46,6 +56,9 @@ impl HeavensFabric {
                 self.queue.enqueue(QueueMessage {
                     tenant_id: entry.tenant_id,
                     run_id: entry.run_id,
+                    application_id: entry.application_id,
+                    tenant_application_id: entry.tenant_application_id,
+                    installation_epoch: entry.installation_epoch,
                 });
                 requeued += 1;
             }
@@ -57,7 +70,12 @@ impl HeavensFabric {
     pub async fn process_next_queue_item_async(&self) -> Result<Option<ExecutionRun>, FabricError> {
         if let Some((msg, lease_id)) = self.queue.dequeue_with_lease_async().await {
             match self
-                .execute_queued_run_async(&msg.tenant_id, &msg.run_id)
+                .execute_queued_run_with_epoch_async(
+                    &msg.tenant_id,
+                    &msg.run_id,
+                    None,
+                    msg.installation_epoch,
+                )
                 .await
             {
                 Ok(run) => {
@@ -72,6 +90,11 @@ impl HeavensFabric {
                             | FabricError::UnsupportedCapability { .. }
                             | FabricError::QuotaExceeded { .. }
                             | FabricError::CrossTenantAccess { .. }
+                            | FabricError::CrossApplicationAccess { .. }
+                            | FabricError::BoundaryUnavailable { .. }
+                            | FabricError::Forbidden(_)
+                            | FabricError::Conflict(_)
+                            | FabricError::NotFound(_)
                             | FabricError::ArtifactNotFound { .. }
                             | FabricError::EncryptionError(_)
                             | FabricError::Unauthorized
@@ -107,6 +130,17 @@ impl HeavensFabric {
         run_id: &str,
         preclaimed_attempt_id: Option<&str>,
     ) -> Result<ExecutionRun, FabricError> {
+        self.execute_queued_run_with_epoch_async(tenant_id, run_id, preclaimed_attempt_id, None)
+            .await
+    }
+
+    async fn execute_queued_run_with_epoch_async(
+        &self,
+        tenant_id: &str,
+        run_id: &str,
+        preclaimed_attempt_id: Option<&str>,
+        queued_epoch: Option<u64>,
+    ) -> Result<ExecutionRun, FabricError> {
         if self.queue.is_distributed() {
             self.ledger.sync_from_disk();
         }
@@ -115,6 +149,27 @@ impl HeavensFabric {
                 .hydrate_run_context_from_cloudflare(tenant_id, run_id)
                 .await?;
         }
+        let pre_run = self.ledger.get_run_for_tenant(tenant_id, run_id)?;
+        let run_app_id = pre_run
+            .application_id
+            .as_deref()
+            .unwrap_or(APP_ID_FEDERATED_INFERENCE);
+        let expected_epoch = queued_epoch.or(pre_run.installation_epoch);
+        let boundary_lease = match self.isolation.verify_and_acquire_execution_lease(
+            tenant_id,
+            self.ledger.get_tenant_status(tenant_id),
+            self.ledger.get_tenant_tier(tenant_id).tier,
+            run_app_id,
+            pre_run.tenant_application_id.as_deref(),
+            expected_epoch,
+        ) {
+            Ok(lease) => ExecutionBoundaryLeaseGuard::new(self, lease),
+            Err(err) => {
+                self.settle_pre_claim_boundary_rejection(tenant_id, run_id, &err);
+                return Err(err);
+            }
+        };
+
         let (run, _attempt_id) =
             self.ledger
                 .adopt_or_claim_execution(tenant_id, run_id, preclaimed_attempt_id)?;
@@ -206,14 +261,26 @@ impl HeavensFabric {
             required_capabilities: run.required_capabilities.clone(),
             input: input.clone(),
             stream: true,
+            application_id: run.application_id.clone(),
+            tenant_application_id: run.tenant_application_id.clone(),
         };
-        let identity = ExecutionIdentityV1::from_submission(tenant_id, &req_for_id);
+        let identity = ExecutionIdentityV1::from_submission_scoped(
+            tenant_id,
+            &req_for_id,
+            run.application_id.as_deref(),
+            run.tenant_application_id.as_deref(),
+            run.installation_epoch,
+        );
         let work_key = identity.compute_cache_key();
+        let boundary_scope = Self::boundary_scope_key(
+            run.application_id.as_deref(),
+            run.tenant_application_id.as_deref(),
+        );
 
         if let Some(cached_val) = self.joyride.get_for_tenant(tenant_id, &work_key.key, None) {
             if let Ok(cached_res) = serde_json::from_value::<NormalizedResult>(cached_val) {
                 if ExecutionIdentityV1::is_result_safe_for_reuse(&cached_res) {
-                    return self.finish_reused_run(
+                    let res = self.finish_reused_run(
                         tenant_id,
                         run_id,
                         &pool_id,
@@ -223,7 +290,9 @@ impl HeavensFabric {
                         segment_keys,
                         cached_res,
                         false,
-                    );
+                    )?;
+                    boundary_lease.finish(true, 0, None, None);
+                    return Ok(res);
                 }
             }
         }
@@ -238,8 +307,9 @@ impl HeavensFabric {
 
         let flight_join = self
             .single_flight
-            .enter_or_wait_async(
+            .enter_or_wait_async_scoped(
                 tenant_id,
+                &boundary_scope,
                 &work_key.key,
                 run_id,
                 std::time::Duration::from_secs(30),
@@ -249,7 +319,7 @@ impl HeavensFabric {
         let streamed_segments: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let (outcome, leader_guard): (ProviderExecutionOutcome, Option<_>) = match flight_join {
             FlightJoinResult::WaitSuccess(coalesced_res) => {
-                return self.finish_reused_run(
+                let res = self.finish_reused_run(
                     tenant_id,
                     run_id,
                     &pool_id,
@@ -259,7 +329,9 @@ impl HeavensFabric {
                     segment_keys,
                     coalesced_res,
                     true,
-                );
+                )?;
+                boundary_lease.finish(true, 0, None, None);
+                return Ok(res);
             }
             FlightJoinResult::Leader(mut guard) => {
                 let cb = self.make_delta_callback(tenant_id, run_id, &streamed_segments);
@@ -281,14 +353,18 @@ impl HeavensFabric {
                         let mapped = self.handle_provider_call_error(
                             tenant_id, run_id, &pool_id, &shard_id, &lease_id, raw_err,
                         );
+                        lease_guard.disarm();
                         self.broadcast_terminal_event(tenant_id, run_id, term_ev);
-                        self.single_flight.fail_leader(
+                        self.single_flight.fail_leader_scoped(
                             tenant_id,
+                            &boundary_scope,
                             &work_key.key,
                             run_id,
                             mapped.clone(),
                         );
                         guard.mark_completed();
+                        let class = Self::classify_provider_error(&mapped);
+                        boundary_lease.finish(false, 0, Some(class), Some(&mapped.to_string()));
                         return Err(mapped);
                     }
                 }
@@ -297,6 +373,7 @@ impl HeavensFabric {
                 // Leader failed: do NOT attribute leader's rate-limit error to this waiter's own shard.
                 let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
                 let _ = coord.release_lease(tenant_id, &lease_id);
+                lease_guard.disarm();
                 let is_timeout = matches!(err, FabricError::ProviderError { timeout: true, .. });
                 let target_status = if is_timeout {
                     RunStatus::Unknown
@@ -316,10 +393,12 @@ impl HeavensFabric {
                     Some(err.to_string()),
                 );
                 self.broadcast_terminal_event(tenant_id, run_id, term_ev);
+                let class = Self::classify_provider_error(&err);
+                boundary_lease.finish(false, 0, Some(class), Some(&err.to_string()));
                 return Err(err);
             }
             FlightJoinResult::BypassOrFailed(None) => {
-                self.efficiency_metrics.write().single_flight_bypassed += 1;
+                self.record_tenant_efficiency(tenant_id, |m| m.single_flight_bypassed += 1);
                 let cb = self.make_delta_callback(tenant_id, run_id, &streamed_segments);
                 match self
                     .providers
@@ -339,7 +418,10 @@ impl HeavensFabric {
                         let mapped = self.handle_provider_call_error(
                             tenant_id, run_id, &pool_id, &shard_id, &lease_id, raw_err,
                         );
+                        lease_guard.disarm();
                         self.broadcast_terminal_event(tenant_id, run_id, term_ev);
+                        let class = Self::classify_provider_error(&mapped);
+                        boundary_lease.finish(false, 0, Some(class), Some(&mapped.to_string()));
                         return Err(mapped);
                     }
                 }
@@ -396,6 +478,8 @@ impl HeavensFabric {
         let normalized_result = NormalizedResult {
             run_id: run_id.to_string(),
             tenant_id: tenant_id.to_string(),
+            application_id: run.application_id.clone(),
+            tenant_application_id: run.tenant_application_id.clone(),
             provider,
             model: run.model.clone(),
             shard_id: shard_id.clone(),
@@ -424,16 +508,23 @@ impl HeavensFabric {
         let coord = self.router.get_or_create_coordinator(tenant_id, &pool_id);
         coord.release_lease(tenant_id, &lease_id)?;
         lease_guard.disarm();
+        boundary_lease.finish(
+            true,
+            normalized_result.usage.total_tokens as u64,
+            None,
+            None,
+        );
 
         self.stream_hub.publish(tenant_id, run_id, completed_ev);
         self.stream_hub.close_run(tenant_id, run_id);
 
-        {
-            let mut m = self.efficiency_metrics.write();
+        let out_bytes = normalized_result.output_text.len() as u64;
+        let tok_count = normalized_result.usage.total_tokens as u64;
+        self.record_tenant_efficiency(tenant_id, |m| {
             m.operations_executed += 1;
-            m.bytes_transferred_external += normalized_result.output_text.len() as u64;
-            m.tokens_consumed += normalized_result.usage.total_tokens as u64;
-        }
+            m.bytes_transferred_external += out_bytes;
+            m.tokens_consumed += tok_count;
+        });
 
         if ExecutionIdentityV1::is_result_safe_for_reuse(&normalized_result) {
             if let Ok(val) = serde_json::to_value(&normalized_result) {
@@ -445,7 +536,7 @@ impl HeavensFabric {
                     estimated_bytes: None,
                     fingerprint: work_key.fingerprint.clone(),
                     workspace_fingerprint: String::new(),
-                    approval_boundary_id: String::new(),
+                    approval_boundary_id: boundary_scope.clone(),
                     durability: JoyRideDurability::MemoryOnly,
                     invalidation_reasons: vec![JoyRideInvalidationReason::TtlExpired],
                     cleanup_handler: None,
@@ -462,8 +553,9 @@ impl HeavensFabric {
                 };
                 let _ = self.joyride.set(&work_key.key, val, meta);
             }
-            self.single_flight.complete_leader(
+            self.single_flight.complete_leader_scoped(
                 tenant_id,
+                &boundary_scope,
                 &work_key.key,
                 run_id,
                 &normalized_result,
@@ -471,8 +563,12 @@ impl HeavensFabric {
         } else {
             // Execution unsafe for reuse (e.g. side-effecting tool calls or empty output):
             // fail-closed single-flight bypass so waiters execute independently with their own leases.
-            self.single_flight
-                .bypass_leader(tenant_id, &work_key.key, run_id);
+            self.single_flight.bypass_leader_scoped(
+                tenant_id,
+                &boundary_scope,
+                &work_key.key,
+                run_id,
+            );
         }
 
         if let Some(mut guard) = leader_guard {
@@ -625,8 +721,7 @@ impl HeavensFabric {
         let saved_cents =
             Self::calculate_estimated_cost_cents(model, prompt_tokens, completion_tokens);
 
-        {
-            let mut m = self.efficiency_metrics.write();
+        self.record_tenant_efficiency(tenant_id, |m| {
             m.operations_avoided += 1;
             if single_flight_coalesced {
                 m.single_flight_coalesced += 1;
@@ -636,7 +731,7 @@ impl HeavensFabric {
             m.tokens_saved += total_tokens;
             m.estimated_cost_cents_avoided += saved_cents;
             m.measured_latency_avoided_ms += 250;
-        }
+        });
 
         Ok(settled_run)
     }

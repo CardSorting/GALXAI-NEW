@@ -47,6 +47,6 @@ Total harness runtime measured **9,903 ms** across **10/10 stages (81 assertions
 
 ## 3. Related Test Suites
 
-- [`tests/platform_auth_journey.rs`](../../tests/platform_auth_journey.rs): Integration tests for self-service signup/login validation, all 6 RBAC roles, privilege-escalation blocks, revocation/logout, cross-tenant isolation, and cold-restart persistence.
+- [`tests/platform_mods/platform_auth_journey.rs`](../../tests/platform_mods/platform_auth_journey.rs): Integration tests for self-service signup/login validation, all 6 RBAC roles, privilege-escalation blocks, revocation/logout, cross-tenant isolation, and cold-restart persistence.
 - [`frontend/tests/platform-auth-and-urls.test.ts`](../../frontend/tests/platform-auth-and-urls.test.ts): Node unit tests for `site-urls.ts` and `platform-auth-client.ts` HTTP/error contracts.
 - [`bin/local-test.mjs`](../../bin/local-test.mjs): Local API + Worker E2E suite including `runPlatformAuthSuite` and post-restart account login checks.

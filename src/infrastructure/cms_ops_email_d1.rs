@@ -140,8 +140,8 @@ impl CmsOpsStore {
             "INSERT INTO cms_order_tracking_cache \
              (order_id, site_slug, app_id, customer_id, customer_user_id, guest_uid, \
               tracking_token_hash, customer_email_hash, recipient_email, owner_view_json, \
-              public_view_json, order_items_json, updated_at, state_version) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
+              public_view_json, order_items_json, updated_at, state_version, tenant_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
              ON CONFLICT(order_id) DO UPDATE SET \
               site_slug = excluded.site_slug, \
               app_id = excluded.app_id, \
@@ -154,7 +154,8 @@ impl CmsOpsStore {
               public_view_json = excluded.public_view_json, \
               order_items_json = excluded.order_items_json, \
               updated_at = excluded.updated_at, \
-              state_version = excluded.state_version \
+              state_version = excluded.state_version, \
+              tenant_id = COALESCE(excluded.tenant_id, cms_order_tracking_cache.tenant_id) \
              WHERE excluded.state_version >= cms_order_tracking_cache.state_version",
             vec![
                 serde_json::json!(order.order_id),
@@ -171,6 +172,7 @@ impl CmsOpsStore {
                 serde_json::json!(items_json),
                 serde_json::json!(order.updated_at.to_rfc3339()),
                 serde_json::json!(state.state_version as i64),
+                serde_json::json!(state.tenant_id),
             ],
         );
     }

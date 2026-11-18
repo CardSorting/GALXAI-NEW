@@ -37,6 +37,10 @@ pub struct PlatformApiTokenRecord {
     pub role_id: String,
     pub label: String,
     pub scopes_override: Option<Vec<String>>,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
     pub expires_at: Option<String>,
     pub revoked_at: Option<String>,
     pub created_at: String,

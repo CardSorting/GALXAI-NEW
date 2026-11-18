@@ -84,6 +84,8 @@ fn test_01_one_provider_one_key_success() {
                     content: "Hello HEAV3NS".to_string(),
                 }],
                 stream: true,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -155,6 +157,8 @@ fn test_02_multiple_keys_shard_selection() {
                     content: "First".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -173,6 +177,8 @@ fn test_02_multiple_keys_shard_selection() {
                     content: "Second".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -283,6 +289,8 @@ fn test_03_multiple_providers_and_pools_selection() {
                     content: "Reason about federation".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -309,6 +317,8 @@ fn test_03_multiple_providers_and_pools_selection() {
                     content: "Write Rust code".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -379,6 +389,8 @@ fn test_04_unsupported_model_or_expired_evidence_rejected() {
                     content: "Test".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap_err();
@@ -399,6 +411,8 @@ fn test_04_unsupported_model_or_expired_evidence_rejected() {
                     content: "Test".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap_err();
@@ -476,6 +490,8 @@ fn test_05_provider_rate_limit_triggers_shard_cooldown() {
                     content: "Trigger 429".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -514,6 +530,8 @@ fn test_05_provider_rate_limit_triggers_shard_cooldown() {
                     content: "Fallback to healthy shard".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -566,6 +584,8 @@ fn test_06_duplicate_submission_returns_original_run_and_prevents_double_executi
             content: "Idempotent prompt".to_string(),
         }],
         stream: true,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     let sub1 = fabric
@@ -637,6 +657,8 @@ fn test_07_concurrent_submissions_reservations_respected() {
             content: msg.to_string(),
         }],
         stream: false,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     let _sub1 = fabric.submit_run("tenant_A", None, make_req("1")).unwrap();
@@ -701,6 +723,8 @@ fn test_08_09_browser_disconnect_and_reconnect_replays_events() {
                     content: "Stream while browser disconnected".to_string(),
                 }],
                 stream: true,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -781,6 +805,8 @@ fn test_10_11_provider_timeout_marks_unknown_and_reconciles_safely() {
                     content: "Expensive reasoning prompt".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -827,6 +853,8 @@ fn test_10_11_provider_timeout_marks_unknown_and_reconciles_safely() {
                     total_tokens: 30,
                 },
                 completed_at: Utc::now(),
+                application_id: None,
+                tenant_application_id: None,
             }),
         )
         .unwrap();
@@ -917,6 +945,8 @@ fn test_12_strict_tenant_isolation_boundary() {
                     content: "Confidential Tenant A data".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -1182,6 +1212,8 @@ fn test_15_edge_cases_validation_revocation_rotation_and_outbox_recovery() {
                     content: "hi".to_string()
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             }
         ),
         Err(FabricError::BadRequest(_))
@@ -1198,6 +1230,8 @@ fn test_15_edge_cases_validation_revocation_rotation_and_outbox_recovery() {
                 required_capabilities: vec![],
                 input: vec![],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             }
         ),
         Err(FabricError::BadRequest(_))
@@ -1242,6 +1276,8 @@ fn test_15_edge_cases_validation_revocation_rotation_and_outbox_recovery() {
                     content: "Should fail capacity".to_string()
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             }
         ),
         Err(FabricError::NoAvailableCapacity { .. })
@@ -1353,6 +1389,8 @@ fn test_16_runner_restart_recovery_and_live_stream_hub_delivery() {
                     content: "Stream live tokens".to_string(),
                 }],
                 stream: true,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -1387,6 +1425,8 @@ fn test_16_runner_restart_recovery_and_live_stream_hub_delivery() {
                     content: "Unclaimed run before restart".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -1409,6 +1449,8 @@ fn test_16_runner_restart_recovery_and_live_stream_hub_delivery() {
                     content: "In-flight run interrupted by crash".to_string(),
                 }],
                 stream: true,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -1433,6 +1475,8 @@ fn test_16_runner_restart_recovery_and_live_stream_hub_delivery() {
                     content: "Run with result already in R2 before crash".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -1455,6 +1499,8 @@ fn test_16_runner_restart_recovery_and_live_stream_hub_delivery() {
             total_tokens: 20,
         },
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
     let result_key = galxai::storage::R2ObjectStore::result_key("tenant_A", &sub_r2_saved.run_id);
     fabric
@@ -2216,6 +2262,8 @@ fn test_20_execution_reuse_avoids_provider_call_and_attributes_savings() {
             content: "What is the capital of France?".to_string(),
         }],
         stream: true,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     // First submission: Cache MISS. Must route, queue, and execute through provider.
@@ -2411,6 +2459,8 @@ fn test_22_canonical_versioned_identity_and_semantic_collision_resistance() {
             content: "Calculate 42".to_string(),
         }],
         stream: true,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     let id1 = ExecutionIdentityV1::from_submission("tenant_A", &req_base);
@@ -2525,6 +2575,8 @@ fn test_24_single_flight_coalesces_concurrent_identical_requests() {
             content: "Concurrent inference test query".to_string(),
         }],
         stream: true,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     // Submit Run 1 and Run 2 into queue before processing
@@ -2765,6 +2817,8 @@ fn test_28_side_effecting_tool_calls_bypass_reuse() {
         tool_calls: vec![],
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
     // Pure computation is safe to reuse
     assert!(ExecutionIdentityV1::is_result_safe_for_reuse(&pure_result));
@@ -2832,6 +2886,8 @@ fn test_29_cache_benchmarks_and_resilience_under_adversarial_pressure() {
             content: "Benchmark query for cache hit latency".to_string(),
         }],
         stream: false,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     // Cold miss submission + worker execution
@@ -2895,6 +2951,8 @@ fn test_30_concurrent_single_flight_coordination_and_zero_duplicate_leader() {
         tool_calls: vec![],
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
 
     let mut handles = Vec::new();
@@ -3031,6 +3089,8 @@ fn test_31_single_flight_timeout_failure_marks_unknown_without_blind_retry() {
             content: "Timeout query".to_string(),
         }],
         stream: false,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     let sub1 = fabric.submit_run("tenant_A", None, req).unwrap();
@@ -3574,6 +3634,8 @@ fn test_36_reused_and_coalesced_runs_complete_event_stream_integrity() {
             content: "Deterministic question for event integrity".to_string(),
         }],
         stream: true,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     // 1. First run executes normally
@@ -3737,6 +3799,8 @@ fn test_38_automatic_pre_execution_token_compression_and_efficiency_attribution(
                     content: bloated_content.to_string(),
                 }],
                 stream: true,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -3785,6 +3849,8 @@ fn test_38_automatic_pre_execution_token_compression_and_efficiency_attribution(
                     content: slightly_different_whitespace.to_string(),
                 }],
                 stream: true,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -3858,6 +3924,8 @@ fn test_39_concurrent_single_flight_tool_call_bypass_under_pool_limits() {
             content: "Execute database mutation tool".to_string(),
         }],
         stream: true,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     // 1. Submit Run 1 and Run 2 into queue (occupies both pool reservation slots)
@@ -4112,6 +4180,8 @@ fn test_42_reconciled_unknown_run_admitted_to_joyride_cache_and_empty_prompt_rej
             content: "   \n\t  \n  ".to_string(),
         }],
         stream: false,
+        application_id: None,
+        tenant_application_id: None,
     };
     let empty_err = fabric
         .submit_run("tenant_A", None, empty_prompt_req)
@@ -4136,6 +4206,8 @@ fn test_42_reconciled_unknown_run_admitted_to_joyride_cache_and_empty_prompt_rej
             content: "Compute deterministic theorem proof".to_string(),
         }],
         stream: false,
+        application_id: None,
+        tenant_application_id: None,
     };
 
     let sub1 = fabric
@@ -4168,6 +4240,8 @@ fn test_42_reconciled_unknown_run_admitted_to_joyride_cache_and_empty_prompt_rej
             total_tokens: 45,
         },
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
 
     let reconciled = fabric
@@ -4286,6 +4360,8 @@ fn test_43_single_flight_obsolete_leader_replacement_and_late_completion_race() 
         tool_calls: vec![],
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
     guard1.complete(&dummy_res_1);
 
@@ -4307,6 +4383,8 @@ fn test_43_single_flight_obsolete_leader_replacement_and_late_completion_race() 
         tool_calls: vec![],
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
     guard2.complete(&dummy_res_2);
 
@@ -4426,6 +4504,8 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
                     content: "Adversarial run target".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -4448,6 +4528,8 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
         tool_calls: vec![],
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
     let err1 = fabric
         .reconcile_unknown_run("tenant_A", &sub.run_id, Some(cross_tenant_res))
@@ -4474,6 +4556,8 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
         tool_calls: vec![],
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
     let err2 = fabric
         .reconcile_unknown_run("tenant_A", &sub.run_id, Some(mismatched_run_id_res))
@@ -4499,6 +4583,8 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
         tool_calls: vec![],
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
     let err3 = fabric
         .reconcile_unknown_run("tenant_A", &sub.run_id, Some(mismatched_model_res))
@@ -4528,6 +4614,8 @@ fn test_45_reconciled_unknown_run_adversarial_integrity_and_tenant_isolation() {
             total_tokens: 30,
         },
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
     let reconciled = fabric
         .reconcile_unknown_run("tenant_A", &sub.run_id, Some(valid_res))
@@ -5065,6 +5153,8 @@ async fn test_49_cross_tenant_security_and_indistinguishable_probing() {
                     content: "Secret Tenant A payload".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -5167,6 +5257,8 @@ fn test_50_empirical_infrastructure_economics_and_efficiency_benchmark() {
                 required_capabilities: vec![Capability::Reasoning],
                 input: prompt.clone(),
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -5192,6 +5284,8 @@ fn test_50_empirical_infrastructure_economics_and_efficiency_benchmark() {
                     required_capabilities: vec![Capability::Reasoning],
                     input: prompt.clone(),
                     stream: false,
+                    application_id: None,
+                    tenant_application_id: None,
                 },
             )
             .unwrap();
@@ -5436,6 +5530,8 @@ async fn test_53_cas_referential_integrity_http_endpoints_and_garbage_collection
                     content: "CAS referential integrity test payload".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -5565,6 +5661,8 @@ fn test_54_reconciliation_idempotent_settlement_and_terminal_protection() {
                     content: "Idempotent reconciliation proof".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -5589,6 +5687,8 @@ fn test_54_reconciliation_idempotent_settlement_and_terminal_protection() {
         tool_calls: vec![],
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
 
     // 1. First reconciliation settles run to Succeeded
@@ -5619,6 +5719,8 @@ fn test_54_reconciliation_idempotent_settlement_and_terminal_protection() {
                     content: "Fail reconciliation proof".to_string(),
                 }],
                 stream: false,
+                application_id: None,
+                tenant_application_id: None,
             },
         )
         .unwrap();
@@ -5650,6 +5752,8 @@ fn test_54_reconciliation_idempotent_settlement_and_terminal_protection() {
         tool_calls: vec![],
         usage: UsageRecord::default(),
         completed_at: Utc::now(),
+        application_id: None,
+        tenant_application_id: None,
     };
     let late_err = fabric
         .reconcile_unknown_run("tenant_A", &sub_fail.run_id, Some(late_res))
@@ -7378,3 +7482,29 @@ fn test_87_commission13_conserves_capacity_and_separates_realized_value() {
         .all(|point| point.offered_target_rps > 0.0));
     assert!(!report.provider_execution_trace.is_empty());
 }
+
+#[path = "common/acceptance_harness.rs"]
+pub mod acceptance_harness;
+#[path = "acceptance_mods/acceptance_p10.rs"]
+mod acceptance_p10;
+#[path = "acceptance_mods/acceptance_p11.rs"]
+mod acceptance_p11;
+#[path = "acceptance_mods/acceptance_p12.rs"]
+mod acceptance_p12;
+
+#[path = "acceptance_mods/acceptance_p2.rs"]
+mod acceptance_p2;
+#[path = "acceptance_mods/acceptance_p3.rs"]
+mod acceptance_p3;
+#[path = "acceptance_mods/acceptance_p4.rs"]
+mod acceptance_p4;
+#[path = "acceptance_mods/acceptance_p5.rs"]
+mod acceptance_p5;
+#[path = "acceptance_mods/acceptance_p6.rs"]
+mod acceptance_p6;
+#[path = "acceptance_mods/acceptance_p7.rs"]
+mod acceptance_p7;
+#[path = "acceptance_mods/acceptance_p8.rs"]
+mod acceptance_p8;
+#[path = "acceptance_mods/acceptance_p9.rs"]
+mod acceptance_p9;

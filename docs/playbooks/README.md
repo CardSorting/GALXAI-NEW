@@ -17,6 +17,7 @@ This directory contains actionable **Operational Playbooks (SOPs)** for operatin
 | [**PB-003**](PB-003-handling-provider-rate-limits-and-pool-exhaustion.md) | Handling Provider Rate Limits (`429`) & Pool Exhaustion (`503`) | Spike in `429 Too Many Requests` or `503 no_available_capacity` | `report_shard_rate_limit`, `sweep_expired_leases`, `POST /v1/shards` |
 | [**PB-004**](PB-004-flushing-transactional-outbox-and-queue-recovery.md) | Flushing the Transactional Outbox & Dispatch Queue Recovery | Runs remaining in `RESERVED` or `pending_outbox_entries() > 0` | `pending_outbox_entries`, `flush_pending_outbox`, `process_next_queue_item` |
 | [**PB-005**](PB-005-joy-zoning-audit-and-joyride-cache-operations.md) | Joy-Zoning v10 Architectural Audit & JoyRide Cache Operations | CI layer violation, `poison_recovery_count > 0`, or cache memory pressure | `validate_joy_zoning`, `SharedState::poison_recovery_count`, `JoyRideBudgetConfig` |
+| [**PB-006**](PB-006-tenant-application-quarantine-and-recovery.md) | Tenant-Application Quarantine, Circuit Breaker & Boundary Recovery | `503 boundary_unavailable`, auto-quarantine, application fault, or dependency circuit trip | `GET /v1/isolation/installations/:id/health`, `POST .../lifecycle`, `POST /internal/isolation/dependencies/:dep/circuit` |
 
 ---
 

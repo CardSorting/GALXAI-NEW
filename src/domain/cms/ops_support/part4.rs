@@ -41,6 +41,8 @@ pub struct OpsSiteState {
     pub slug: String,
     pub app_id: String,
     #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
     pub public_slug: Option<String>,
     #[serde(default)]
     pub site_title: Option<String>,

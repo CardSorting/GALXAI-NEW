@@ -7,79 +7,20 @@ use uuid::Uuid;
 
 use crate::domain::types::{
     normalize_and_validate_email, permissions_for_platform_role, slugify_tenant_name,
-    AccountTierQuota, CreateScopedTokenRequest, FabricError, InferenceTierKind,
+    AccountTierQuota, ApplicationId, CreateScopedTokenRequest, FabricError, InferenceTierKind,
     IssuedScopedTokenResponse, PlatformAccountRecord, PlatformApiTokenRecord, PlatformAuditRecord,
     PlatformAuthPrincipal, PlatformAuthSessionResponse, PlatformLoginRequest,
-    PlatformSignupRequest, PlatformTenantRecord, ScopedTokenSummary, ALL_PLATFORM_PERMISSIONS,
+    PlatformSignupRequest, PlatformTenantRecord, ScopedTokenSummary, TenantApplicationId,
+    TenantLifecycleStatus, ALL_PLATFORM_PERMISSIONS,
 };
-use crate::ledger::{D1Ledger, LedgerState, LedgerWalEntry};
+use crate::ledger::{D1Ledger, LedgerWalEntry};
 use crate::plumbing::crypto::{
     constant_time_dummy_verify, constant_time_eq, hash_password_salted, random_session_token,
     sha256_hex, verify_password_salted,
 };
 
-const MAX_AUDIT_RECORDS_PER_TENANT: usize = 500;
 const AUTH_LOCKOUT_THRESHOLD: u32 = 5;
 const AUTH_LOCKOUT_SECS: i64 = 900;
-
-pub(crate) fn apply_auth_wal_entry(state: &mut LedgerState, entry: LedgerWalEntry) {
-    match entry {
-        LedgerWalEntry::UpsertPlatformSignup {
-            account,
-            tenant,
-            token,
-            assignment,
-        } => {
-            state
-                .platform_accounts
-                .insert(account.account_id.clone(), account);
-            state
-                .platform_tenants
-                .insert(tenant.tenant_id.clone(), tenant);
-            state
-                .platform_api_tokens
-                .insert(token.token_hash.clone(), token);
-            state
-                .tier_assignments
-                .insert(assignment.tenant_id.clone(), assignment);
-        }
-        LedgerWalEntry::UpsertPlatformToken { token } => {
-            state
-                .platform_api_tokens
-                .insert(token.token_hash.clone(), token);
-        }
-        LedgerWalEntry::RevokePlatformToken {
-            token_hash,
-            revoked_at,
-        } => {
-            if let Some(rec) = state.platform_api_tokens.get_mut(&token_hash) {
-                rec.revoked_at = Some(revoked_at);
-            }
-            state.tenant_tokens.remove(&format!("sha256:{token_hash}"));
-        }
-        LedgerWalEntry::AppendPlatformAudit { record } => {
-            let tid = record.tenant_id.clone();
-            state.platform_audit_log.push(record);
-            let tenant_count = state
-                .platform_audit_log
-                .iter()
-                .filter(|r| r.tenant_id == tid)
-                .count();
-            if tenant_count > MAX_AUDIT_RECORDS_PER_TENANT {
-                let mut to_remove = tenant_count - MAX_AUDIT_RECORDS_PER_TENANT;
-                state.platform_audit_log.retain(|r| {
-                    if r.tenant_id == tid && to_remove > 0 {
-                        to_remove -= 1;
-                        false
-                    } else {
-                        true
-                    }
-                });
-            }
-        }
-        _ => {}
-    }
-}
 
 fn effective_permissions_for_record(rec: &PlatformApiTokenRecord) -> Vec<String> {
     let base = permissions_for_platform_role(&rec.role_id).unwrap_or_default();
@@ -176,6 +117,8 @@ impl D1Ledger {
             role_id: "tenant_owner".to_string(),
             label: "primary-owner".to_string(),
             scopes_override: None,
+            application_id: None,
+            tenant_application_id: None,
             expires_at: None,
             revoked_at: None,
             created_at: now.clone(),
@@ -192,6 +135,8 @@ impl D1Ledger {
         let audit = PlatformAuditRecord {
             event_id: format!("aud_{}", Uuid::new_v4().simple()),
             tenant_id: tenant_id.clone(),
+            application_id: None,
+            tenant_application_id: None,
             actor_account_id: Some(account_id.clone()),
             actor_role_id: "tenant_owner".to_string(),
             action: "auth.signup".to_string(),
@@ -304,11 +249,27 @@ impl D1Ledger {
         let tenant = guard
             .platform_tenants
             .get(&target_tid)
-            .filter(|t| t.status == "active" && t.owner_account_id == acct.account_id)
+            .filter(|t| {
+                t.owner_account_id == acct.account_id
+                    && TenantLifecycleStatus::parse(&t.status)
+                        .unwrap_or_default()
+                        .is_executable()
+            })
             .cloned()
-            .ok_or(FabricError::Forbidden(
-                "account does not have an active workspace membership for this tenant".to_string(),
-            ))?;
+            .ok_or_else(|| {
+                if guard
+                    .platform_tenants
+                    .get(&target_tid)
+                    .is_some_and(|t| t.owner_account_id == acct.account_id)
+                {
+                    FabricError::Forbidden("tenant is suspended or restricted".to_string())
+                } else {
+                    FabricError::Forbidden(
+                        "account does not have an active workspace membership for this tenant"
+                            .to_string(),
+                    )
+                }
+            })?;
         let plan_tier = guard
             .tier_assignments
             .get(&tenant.tenant_id)
@@ -323,6 +284,8 @@ impl D1Ledger {
             role_id: "tenant_owner".to_string(),
             label: "interactive-session".to_string(),
             scopes_override: None,
+            application_id: None,
+            tenant_application_id: None,
             expires_at: Some(expires_at.clone()),
             revoked_at: None,
             created_at: now.clone(),
@@ -331,6 +294,8 @@ impl D1Ledger {
         let audit = PlatformAuditRecord {
             event_id: format!("aud_{}", Uuid::new_v4().simple()),
             tenant_id: tenant.tenant_id.clone(),
+            application_id: None,
+            tenant_application_id: None,
             actor_account_id: Some(acct.account_id.clone()),
             actor_role_id: "tenant_owner".to_string(),
             action: "auth.login".to_string(),
@@ -383,8 +348,13 @@ impl D1Ledger {
                 return Err(FabricError::Unauthorized);
             }
             if let Some(tenant) = guard.platform_tenants.get(&rec.tenant_id) {
-                if tenant.status != "active" {
-                    return Err(FabricError::Unauthorized);
+                if !TenantLifecycleStatus::parse(&tenant.status)
+                    .unwrap_or_default()
+                    .is_executable()
+                {
+                    return Err(FabricError::Forbidden(
+                        "tenant is suspended or restricted".to_string(),
+                    ));
                 }
             }
             let (email, display_name) = if let Some(ref aid) = rec.account_id {
@@ -419,6 +389,8 @@ impl D1Ledger {
                 permissions: effective_permissions_for_record(rec),
                 plan_tier,
                 token_id: Some(rec.token_id.clone()),
+                application_id: rec.application_id.clone(),
+                tenant_application_id: rec.tenant_application_id.clone(),
             });
         }
 
@@ -435,6 +407,17 @@ impl D1Ledger {
             .map(|(_, tid)| tid.clone())
             .ok_or(FabricError::Unauthorized)?;
 
+        if let Some(tenant) = guard.platform_tenants.get(&legacy_tid) {
+            if !TenantLifecycleStatus::parse(&tenant.status)
+                .unwrap_or_default()
+                .is_executable()
+            {
+                return Err(FabricError::Forbidden(
+                    "tenant is suspended or restricted".to_string(),
+                ));
+            }
+        }
+
         let plan_tier = guard
             .tier_assignments
             .get(&legacy_tid)
@@ -449,6 +432,8 @@ impl D1Ledger {
             permissions: permissions_for_platform_role("tenant_owner").unwrap_or_default(),
             plan_tier,
             token_id: None,
+            application_id: None,
+            tenant_application_id: None,
         })
     }
 
@@ -468,6 +453,8 @@ impl D1Ledger {
         let audit = PlatformAuditRecord {
             event_id: format!("aud_{}", Uuid::new_v4().simple()),
             tenant_id: rec.tenant_id,
+            application_id: rec.application_id,
+            tenant_application_id: rec.tenant_application_id,
             actor_account_id: rec.account_id,
             actor_role_id: rec.role_id,
             action: "auth.logout".to_string(),
@@ -536,6 +523,43 @@ impl D1Ledger {
             ));
         }
 
+        let requested_app = match req
+            .application_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(ApplicationId::parse(raw)?.as_str().to_string()),
+            None => None,
+        };
+        let requested_inst = match req
+            .tenant_application_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(TenantApplicationId::parse(raw)?.as_str().to_string()),
+            None => None,
+        };
+        if let Some(ref pinned_app) = principal.application_id {
+            if requested_app.as_deref().is_some_and(|a| a != pinned_app) {
+                return Err(FabricError::Forbidden(
+                    "cannot issue a token for a different application boundary than caller token"
+                        .to_string(),
+                ));
+            }
+        }
+        if let Some(ref pinned_inst) = principal.tenant_application_id {
+            if requested_inst.as_deref().is_some_and(|i| i != pinned_inst) {
+                return Err(FabricError::Forbidden(
+                    "cannot issue a token for a different installation boundary than caller token"
+                        .to_string(),
+                ));
+            }
+        }
+        let bound_app = requested_app.or_else(|| principal.application_id.clone());
+        let bound_inst = requested_inst.or_else(|| principal.tenant_application_id.clone());
+
         let now_dt = Utc::now();
         let now = now_dt.to_rfc3339();
         let expires_at = req
@@ -553,6 +577,8 @@ impl D1Ledger {
             role_id: role_id.clone(),
             label: label.clone(),
             scopes_override: req.scopes_override,
+            application_id: bound_app.clone(),
+            tenant_application_id: bound_inst.clone(),
             expires_at: expires_at.clone(),
             revoked_at: None,
             created_at: now.clone(),
@@ -560,6 +586,8 @@ impl D1Ledger {
         let audit = PlatformAuditRecord {
             event_id: format!("aud_{}", Uuid::new_v4().simple()),
             tenant_id: principal.tenant_id.clone(),
+            application_id: bound_app.clone(),
+            tenant_application_id: bound_inst.clone(),
             actor_account_id: principal.account_id.clone(),
             actor_role_id: principal.role_id.clone(),
             action: "tokens:write".to_string(),
@@ -585,6 +613,8 @@ impl D1Ledger {
             role_id,
             label,
             permissions: effective_perms,
+            application_id: bound_app,
+            tenant_application_id: bound_inst,
             bearer_token,
             expires_at,
             created_at: now,
@@ -604,6 +634,8 @@ impl D1Ledger {
                 role_id: t.role_id.clone(),
                 label: t.label.clone(),
                 permissions: effective_permissions_for_record(t),
+                application_id: t.application_id.clone(),
+                tenant_application_id: t.tenant_application_id.clone(),
                 expires_at: t.expires_at.clone(),
                 revoked_at: t.revoked_at.clone(),
                 created_at: t.created_at.clone(),
@@ -643,6 +675,8 @@ impl D1Ledger {
         let audit = PlatformAuditRecord {
             event_id: format!("aud_{}", Uuid::new_v4().simple()),
             tenant_id: principal.tenant_id.clone(),
+            application_id: principal.application_id.clone(),
+            tenant_application_id: principal.tenant_application_id.clone(),
             actor_account_id: principal.account_id.clone(),
             actor_role_id: principal.role_id.clone(),
             action: "tokens:write".to_string(),
@@ -670,6 +704,8 @@ impl D1Ledger {
         let record = PlatformAuditRecord {
             event_id: format!("aud_{}", Uuid::new_v4().simple()),
             tenant_id: principal.tenant_id.clone(),
+            application_id: principal.application_id.clone(),
+            tenant_application_id: principal.tenant_application_id.clone(),
             actor_account_id: principal.account_id.clone(),
             actor_role_id: principal.role_id.clone(),
             action: action.to_string(),

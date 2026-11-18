@@ -14,15 +14,21 @@ use crate::plumbing::sync::SharedState;
 pub struct QueueMessage {
     pub tenant_id: String,
     pub run_id: String,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
+    #[serde(default)]
+    pub installation_epoch: Option<u64>,
 }
 
 type RunChannelKey = (String, String);
 type ChannelMap = HashMap<RunChannelKey, broadcast::Sender<RunEvent>>;
 type SequenceMap = HashMap<RunChannelKey, u64>;
 type RedisPublishSender =
-    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<u8>)>>>>;
+    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, Vec<u8>)>>>>;
 type CfPublishSender =
-    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, String, RunEvent)>>>>;
+    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<(String, String, RunEvent)>>>>;
 
 fn encode_url_seg(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -123,7 +129,7 @@ impl StreamHubDO {
                 };
                 if guard.is_none() {
                     let (tx, mut rx) =
-                        tokio::sync::mpsc::unbounded_channel::<(String, String, RunEvent)>();
+                        tokio::sync::mpsc::channel::<(String, String, RunEvent)>(2048);
                     let base = base_url.clone();
                     let client = reqwest::Client::builder()
                         .timeout(std::time::Duration::from_secs(10))
@@ -157,7 +163,7 @@ impl StreamHubDO {
                     *guard = Some(tx);
                 }
                 if let Some(ref tx) = *guard {
-                    let _ = tx.send((tenant_id.to_string(), run_id.to_string(), event.clone()));
+                    let _ = tx.try_send((tenant_id.to_string(), run_id.to_string(), event.clone()));
                 }
             }
         }
@@ -170,8 +176,7 @@ impl StreamHubDO {
                         Err(poisoned) => poisoned.into_inner(),
                     };
                     if guard.is_none() {
-                        let (tx, mut rx) =
-                            tokio::sync::mpsc::unbounded_channel::<(String, Vec<u8>)>();
+                        let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Vec<u8>)>(2048);
                         let redis_client = Arc::clone(redis);
                         handle.spawn(async move {
                             while let Some((ch, bytes)) = rx.recv().await {
@@ -181,7 +186,7 @@ impl StreamHubDO {
                         *guard = Some(tx);
                     }
                     if let Some(ref tx) = *guard {
-                        let _ = tx.send((channel, payload));
+                        let _ = tx.try_send((channel, payload));
                     }
                 }
             }
@@ -217,7 +222,7 @@ impl StreamHubDO {
             });
             while let Some((channel, payload)) = rx.recv().await {
                 if let Some(rest) = channel.strip_prefix("galxai:stream:") {
-                    if let Some((tenant_id, run_id)) = rest.rsplit_once(':') {
+                    if let Some((tenant_id, run_id)) = rest.split_once(':') {
                         if let Ok(event) = serde_json::from_slice::<RunEvent>(&payload) {
                             hub.publish_local(tenant_id, run_id, event);
                         }
@@ -248,10 +253,53 @@ impl StreamHubDO {
     }
 }
 
-/// Cloudflare Queue abstraction carrying only the run reference (`tenant_id`, `run_id`).
+#[derive(Default)]
+struct FairQueueInner {
+    tenant_ring: VecDeque<String>,
+    per_tenant: HashMap<String, VecDeque<QueueMessage>>,
+}
+
+impl FairQueueInner {
+    fn push(&mut self, msg: QueueMessage) {
+        let tid = msg.tenant_id.clone();
+        let entry = self.per_tenant.entry(tid.clone()).or_default();
+        let was_empty = entry.is_empty();
+        entry.push_back(msg);
+        if was_empty && !self.tenant_ring.iter().any(|t| t == &tid) {
+            self.tenant_ring.push_back(tid);
+        }
+    }
+
+    fn pop_fair(&mut self) -> Option<QueueMessage> {
+        let mut remaining_rotations = self.tenant_ring.len();
+        while remaining_rotations > 0 {
+            remaining_rotations -= 1;
+            let Some(tid) = self.tenant_ring.pop_front() else {
+                break;
+            };
+            let msg = self.per_tenant.get_mut(&tid).and_then(VecDeque::pop_front);
+            let still_has = self.per_tenant.get(&tid).is_some_and(|q| !q.is_empty());
+            if still_has {
+                self.tenant_ring.push_back(tid);
+            } else {
+                self.per_tenant.remove(&tid);
+            }
+            if let Some(found) = msg {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn total_len(&self) -> usize {
+        self.per_tenant.values().map(VecDeque::len).sum()
+    }
+}
+
+/// Cloudflare Queue abstraction with tenant-fair round-robin local dispatch scheduling.
 #[derive(Clone, Default)]
 pub struct DispatchQueue {
-    items: SharedState<VecDeque<QueueMessage>>,
+    items: SharedState<FairQueueInner>,
     notify: Arc<tokio::sync::Notify>,
     redis: Option<Arc<RedisBus>>,
     cloudflare: Option<Arc<CloudflareQueueClient>>,
@@ -295,8 +343,56 @@ impl DispatchQueue {
     pub fn contains_run(&self, tenant_id: &str, run_id: &str) -> bool {
         self.items
             .read()
-            .iter()
-            .any(|m| m.tenant_id == tenant_id && m.run_id == run_id)
+            .per_tenant
+            .get(tenant_id)
+            .is_some_and(|q| q.iter().any(|m| m.run_id == run_id))
+    }
+
+    pub fn queued_depth_for_tenant(&self, tenant_id: &str) -> usize {
+        self.items
+            .read()
+            .per_tenant
+            .get(tenant_id)
+            .map_or(0, VecDeque::len)
+    }
+
+    pub fn queued_depth_for_installation(&self, tenant_id: &str, inst_id: &str) -> usize {
+        self.items.read().per_tenant.get(tenant_id).map_or(0, |q| {
+            q.iter()
+                .filter(|m| m.tenant_application_id.as_deref() == Some(inst_id))
+                .count()
+        })
+    }
+
+    pub fn cancel_queued_for_boundary(
+        &self,
+        tenant_id: &str,
+        application_id: Option<&str>,
+        tenant_application_id: Option<&str>,
+    ) -> Vec<QueueMessage> {
+        let mut guard = self.items.write();
+        let Some(q) = guard.per_tenant.get_mut(tenant_id) else {
+            return Vec::new();
+        };
+        let mut removed = Vec::new();
+        let mut kept = VecDeque::with_capacity(q.len());
+        while let Some(msg) = q.pop_front() {
+            let matches_app =
+                application_id.is_none_or(|a| msg.application_id.as_deref() == Some(a));
+            let matches_inst = tenant_application_id
+                .is_none_or(|i| msg.tenant_application_id.as_deref() == Some(i));
+            if matches_app && matches_inst {
+                removed.push(msg);
+            } else {
+                kept.push_back(msg);
+            }
+        }
+        *q = kept;
+        if q.is_empty() {
+            guard.per_tenant.remove(tenant_id);
+            guard.tenant_ring.retain(|t| t != tenant_id);
+        }
+        removed
     }
 
     pub fn enqueue(&self, msg: QueueMessage) {
@@ -326,7 +422,7 @@ impl DispatchQueue {
                 }
             }
         }
-        self.items.write().push_back(msg);
+        self.items.write().push(msg);
         self.notify.notify_one();
     }
 
@@ -347,12 +443,12 @@ impl DispatchQueue {
                 }
             }
         }
-        self.items.write().push_back(msg);
+        self.items.write().push(msg);
         self.notify.notify_one();
     }
 
     pub fn dequeue(&self) -> Option<QueueMessage> {
-        self.items.write().pop_front()
+        self.items.write().pop_fair()
     }
 
     pub async fn dequeue_async(&self) -> Option<QueueMessage> {
@@ -368,7 +464,7 @@ impl DispatchQueue {
                     }
                 }
             }
-            return None;
+            return self.dequeue().map(|m| (m, None));
         }
         if let Some(ref redis) = self.redis {
             if let Ok(Some(bytes)) = redis.lpop("galxai:dispatch_queue").await {
@@ -376,7 +472,7 @@ impl DispatchQueue {
                     return Some((msg, None));
                 }
             }
-            return None;
+            return self.dequeue().map(|m| (m, None));
         }
         self.dequeue().map(|m| (m, None))
     }
@@ -392,11 +488,11 @@ impl DispatchQueue {
     }
 
     pub fn len(&self) -> usize {
-        self.items.read().len()
+        self.items.read().total_len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.read().is_empty()
+        self.items.read().per_tenant.is_empty()
     }
 }
 
@@ -404,38 +500,61 @@ impl DispatchQueue {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CmsChatSignal {
     Message {
+        #[serde(default)]
+        tenant_id: String,
         app_id: String,
         message: crate::domain::types::CmsChatMessage,
     },
     Typing {
+        #[serde(default)]
+        tenant_id: String,
         app_id: String,
         thread_id: String,
         sender_role: crate::domain::types::ChatSenderRole,
         is_typing: bool,
     },
     Seen {
+        #[serde(default)]
+        tenant_id: String,
         app_id: String,
         thread_id: String,
         viewer_role: crate::domain::types::ChatSenderRole,
     },
     Status {
+        #[serde(default)]
+        tenant_id: String,
         app_id: String,
         thread_id: String,
         status: String,
     },
     Csat {
+        #[serde(default)]
+        tenant_id: String,
         app_id: String,
         thread_id: String,
         rating: u8,
         comment: Option<String>,
     },
     Presence {
+        #[serde(default)]
+        tenant_id: String,
         app_id: String,
         online: bool,
     },
 }
 
 impl CmsChatSignal {
+    pub fn tenant_id(&self) -> &str {
+        match self {
+            Self::Message { tenant_id, .. }
+            | Self::Typing { tenant_id, .. }
+            | Self::Seen { tenant_id, .. }
+            | Self::Status { tenant_id, .. }
+            | Self::Csat { tenant_id, .. }
+            | Self::Presence { tenant_id, .. } => tenant_id,
+        }
+    }
+
     pub fn app_id(&self) -> &str {
         match self {
             Self::Message { app_id, .. }

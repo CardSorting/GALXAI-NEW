@@ -18,25 +18,17 @@ const MAX_TRACKED_VISITOR_HASHES: usize = 10_000;
 const MAX_DAILY_BUCKETS: usize = 30;
 const MAX_REFERRER_KEYS: usize = 100;
 const MAX_PAGE_VIEW_KEYS: usize = 500;
+const MAX_LINK_CLICK_KEYS: usize = 500;
 
 #[derive(Clone)]
 pub(crate) struct CmsAnalyticsStore {
     r2: R2ObjectStore,
     coordinator: Option<CoherenceCoordinator>,
     cache: SharedState<HashMap<String, CmsSiteAnalytics>>,
-    write_lock: Arc<Mutex<()>>,
+    site_locks: SharedState<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl CmsAnalyticsStore {
-    pub(crate) fn new(r2: R2ObjectStore) -> Self {
-        Self {
-            r2,
-            coordinator: None,
-            cache: SharedState::default(),
-            write_lock: Arc::new(Mutex::new(())),
-        }
-    }
-
     pub(crate) fn with_coordinator(
         r2: R2ObjectStore,
         coordinator: Option<CoherenceCoordinator>,
@@ -45,8 +37,16 @@ impl CmsAnalyticsStore {
             r2,
             coordinator,
             cache: SharedState::default(),
-            write_lock: Arc::new(Mutex::new(())),
+            site_locks: SharedState::default(),
         }
+    }
+
+    fn site_lock(&self, slug: &str) -> Arc<Mutex<()>> {
+        self.site_locks
+            .write()
+            .entry(slug.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     fn r2_key(slug: &str) -> String {
@@ -57,16 +57,46 @@ impl CmsAnalyticsStore {
         format!("galxai:cms_analytics:{slug}")
     }
 
-    pub(crate) fn load(&self, app_id: &str, slug: &str) -> CmsSiteAnalytics {
+    fn validate_loaded(
+        expected_tenant_id: Option<&str>,
+        app_id: &str,
+        slug: &str,
+        parsed: CmsSiteAnalytics,
+    ) -> Result<CmsSiteAnalytics, FabricError> {
+        if let (Some(exp), Some(actual)) = (expected_tenant_id, parsed.tenant_id.as_deref()) {
+            if exp != actual {
+                return Err(FabricError::CrossTenantAccess {
+                    expected: exp.to_string(),
+                    actual: actual.to_string(),
+                });
+            }
+        }
+        if parsed.app_id == app_id {
+            return Ok(parsed);
+        }
+        Ok(CmsSiteAnalytics::empty(app_id, slug))
+    }
+
+    pub(crate) fn load_for_tenant(
+        &self,
+        expected_tenant_id: Option<&str>,
+        app_id: &str,
+        slug: &str,
+    ) -> Result<CmsSiteAnalytics, FabricError> {
         if let Some(ref coord) = self.coordinator {
-            if let Ok(Some(bytes)) = coord.get_bytes_sync(&Self::coord_key(slug)) {
-                if let Ok(parsed) = serde_json::from_slice::<CmsSiteAnalytics>(&bytes) {
-                    if parsed.app_id == app_id {
-                        self.cache.write().insert(slug.to_string(), parsed.clone());
-                        return parsed;
-                    }
-                    return CmsSiteAnalytics::empty(app_id, slug);
+            if let Some(bytes) = coord.get_bytes_sync(&Self::coord_key(slug))? {
+                let parsed = serde_json::from_slice::<CmsSiteAnalytics>(&bytes).map_err(|e| {
+                    FabricError::Internal(format!(
+                        "corrupt CMS analytics coordinator state for '{slug}': {e}"
+                    ))
+                })?;
+                let validated = Self::validate_loaded(expected_tenant_id, app_id, slug, parsed)?;
+                if validated.total_visits > 0 || validated.app_id == app_id {
+                    self.cache
+                        .write()
+                        .insert(slug.to_string(), validated.clone());
                 }
+                return Ok(validated);
             }
         }
         let key = Self::r2_key(slug);
@@ -77,20 +107,31 @@ impl CmsAnalyticsStore {
                 .get(slug)
                 .is_none_or(|cached| cached.app_id != app_id)
         {
-            if let Ok(bytes) = self.r2.get_bytes_fresh(&key) {
-                if let Ok(parsed) = serde_json::from_slice::<CmsSiteAnalytics>(&bytes) {
-                    if parsed.app_id == app_id {
-                        self.cache.write().insert(slug.to_string(), parsed.clone());
-                        return parsed;
-                    }
-                    return CmsSiteAnalytics::empty(app_id, slug);
+            match self.r2.get_bytes_fresh(&key) {
+                Ok(bytes) => {
+                    let parsed =
+                        serde_json::from_slice::<CmsSiteAnalytics>(&bytes).map_err(|e| {
+                            FabricError::Internal(format!(
+                                "corrupt CMS analytics R2 state for '{slug}': {e}"
+                            ))
+                        })?;
+                    let validated =
+                        Self::validate_loaded(expected_tenant_id, app_id, slug, parsed)?;
+                    self.cache
+                        .write()
+                        .insert(slug.to_string(), validated.clone());
+                    return Ok(validated);
                 }
+                Err(FabricError::ArtifactNotFound(_)) => {}
+                Err(e) => return Err(e),
             }
         }
         if let Some(existing) = self.cache.read().get(slug).filter(|c| c.app_id == app_id) {
-            return existing.clone();
+            return Self::validate_loaded(expected_tenant_id, app_id, slug, existing.clone());
         }
-        CmsSiteAnalytics::empty(app_id, slug)
+        let mut empty = CmsSiteAnalytics::empty(app_id, slug);
+        empty.tenant_id = expected_tenant_id.map(ToString::to_string);
+        Ok(empty)
     }
 
     fn persist(&self, record: &CmsSiteAnalytics) -> Result<(), FabricError> {
@@ -143,8 +184,10 @@ impl CmsAnalyticsStore {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_visit(
         &self,
+        tenant_id: &str,
         app_id: &str,
         slug: &str,
         page_slug: &str,
@@ -152,8 +195,8 @@ impl CmsAnalyticsStore {
         referrer: Option<&str>,
         channel: Option<&str>,
     ) -> Result<(), FabricError> {
-        let _guard = self
-            .write_lock
+        let mtx = self.site_lock(slug);
+        let _guard = mtx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _peer = CoherenceCoordinator::acquire_distributed_lock(
@@ -164,7 +207,8 @@ impl CmsAnalyticsStore {
             &format!("cms/analytics/{slug}.lock"),
             5_000,
         )?;
-        let mut record = self.load(app_id, slug);
+        let mut record = self.load_for_tenant(Some(tenant_id), app_id, slug)?;
+        record.tenant_id = Some(tenant_id.to_string());
         record.app_id = app_id.to_string();
         record.total_visits += 1;
         let page_key: String = page_slug
@@ -211,14 +255,15 @@ impl CmsAnalyticsStore {
 
     pub(crate) fn record_click(
         &self,
+        tenant_id: &str,
         app_id: &str,
         slug: &str,
         link_id: &str,
         visitor_fingerprint: &str,
         channel: Option<&str>,
     ) -> Result<(), FabricError> {
-        let _guard = self
-            .write_lock
+        let mtx = self.site_lock(slug);
+        let _guard = mtx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _peer = CoherenceCoordinator::acquire_distributed_lock(
@@ -229,10 +274,17 @@ impl CmsAnalyticsStore {
             &format!("cms/analytics/{slug}.lock"),
             5_000,
         )?;
-        let mut record = self.load(app_id, slug);
+        let mut record = self.load_for_tenant(Some(tenant_id), app_id, slug)?;
+        record.tenant_id = Some(tenant_id.to_string());
         record.app_id = app_id.to_string();
         record.total_link_clicks += 1;
-        *record.link_clicks.entry(link_id.to_string()).or_insert(0) += 1;
+        if record.link_clicks.contains_key(link_id)
+            || record.link_clicks.len() < MAX_LINK_CLICK_KEYS
+        {
+            *record.link_clicks.entry(link_id.to_string()).or_insert(0) += 1;
+        } else {
+            *record.link_clicks.entry("other".to_string()).or_insert(0) += 1;
+        }
         let chan_key = normalize_share_channel(channel).to_string();
         *record.channel_counts.entry(chan_key).or_insert(0) += 1;
 
@@ -243,22 +295,32 @@ impl CmsAnalyticsStore {
         self.persist(&record)
     }
 
-    pub(crate) fn delete_site(&self, app_id: &str, slug: &str) {
-        let _guard = self
-            .write_lock
+    pub(crate) fn delete_site_verified(
+        &self,
+        tenant_id: &str,
+        app_id: &str,
+        published_slug: Option<&str>,
+    ) {
+        let Some(slug) = published_slug.filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let mtx = self.site_lock(slug);
+        let _guard = mtx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.cache.write().remove(slug);
-        self.cache.write().remove(app_id);
-        let _ = self.r2.delete_bytes(&Self::r2_key(slug));
-        if app_id != slug {
-            let _ = self.r2.delete_bytes(&Self::r2_key(app_id));
+        if let Ok(existing) = self.load_for_tenant(Some(tenant_id), app_id, slug) {
+            if existing.app_id != app_id {
+                return;
+            }
+        } else {
+            return;
         }
+        self.cache.write().remove(slug);
+        let _ = self.r2.delete_bytes(&Self::r2_key(slug));
         if let Some(ref coord) = self.coordinator {
             let coord_slug = Self::coord_key(slug);
-            let coord_app = Self::coord_key(app_id);
             let _ = coord.del_and_publish_sync(
-                &[coord_slug.as_str(), coord_app.as_str()],
+                &[coord_slug.as_str()],
                 "galxai:cms_analytics:invalidate",
                 slug.as_bytes(),
             );

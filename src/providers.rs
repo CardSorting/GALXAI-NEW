@@ -94,7 +94,35 @@ pub struct ProviderAdapterRegistry {
 
 impl ProviderAdapterRegistry {
     pub fn new() -> Self {
+        Self::sweep_stale_agent_temp_dirs();
         Self::default()
+    }
+
+    fn sweep_stale_agent_temp_dirs() {
+        let cutoff = std::time::Duration::from_secs(3_600);
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+            return;
+        };
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("galxai_agent_"))
+            {
+                let stale = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|m| now.duration_since(m).ok())
+                    .is_some_and(|age| age > cutoff);
+                if stale {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+            }
+        }
     }
 
     pub fn with_heav3ns_runtime(allow_loopback_http: bool) -> Self {

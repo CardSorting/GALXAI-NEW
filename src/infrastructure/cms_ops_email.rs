@@ -129,7 +129,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
         let existing_non_empty = state.carts.iter().any(|c| {
             c.status == crate::domain::types::CartStatus::Active
@@ -240,7 +240,9 @@ impl CmsOpsStore {
         let Ok(_dist) = self.lock_distributed_peers(slug) else {
             return;
         };
-        let mut state = self.load_for_write(slug, app_id);
+        let Ok(mut state) = self.load_for_write(slug, app_id) else {
+            return;
+        };
         let Some(order) = state
             .orders
             .iter()
@@ -321,7 +323,9 @@ impl CmsOpsStore {
         let Ok(_dist) = self.lock_distributed_peers(site_key) else {
             return;
         };
-        let mut state = self.load_for_write(site_key, app_id);
+        let Ok(mut state) = self.load_for_write(site_key, app_id) else {
+            return;
+        };
         let mut changed = false;
         if !clean_slug.is_empty() && state.public_slug.as_deref() != Some(clean_slug) {
             state.public_slug = Some(clean_slug.to_string());
@@ -390,7 +394,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let actor = Self::resolve_session_user(&state, token)?;
         if actor.account_kind == AccountKind::Staff {
             authorize_staff(&actor, CmsPermission::OrdersRead)?;
@@ -506,7 +510,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let dedup_mid = req
             .provider_message_id
             .as_deref()

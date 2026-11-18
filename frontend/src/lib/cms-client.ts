@@ -19,7 +19,7 @@ export interface CmsTransportAdapter {
     init: RequestInit | undefined,
     fallback: () => T | Promise<T>,
   ) => Promise<T>;
-  simulator: LocalFabricSimulator;
+  simulator: () => LocalFabricSimulator;
 }
 
 export class CmsClientOps {
@@ -32,7 +32,7 @@ export class CmsClientOps {
   async listCmsApps(): Promise<CmsAppRecord[]> {
     const tenantId = this.transport.settings().tenantId;
     return this.transport.fetchCmsOrFallback("/v1/cms/apps", undefined, () =>
-      Array.from(this.transport.simulator.cmsApps.values()).filter(
+      Array.from(this.transport.simulator().cmsApps.values()).filter(
         (a) => a.tenant_id === tenantId,
       ),
     );
@@ -67,7 +67,7 @@ export class CmsClientOps {
           created_at: now,
           updated_at: now,
         };
-        this.transport.simulator.cmsApps.set(`${record.tenant_id}:${record.app_id}`, record);
+        this.transport.simulator().cmsApps.set(`${record.tenant_id}:${record.app_id}`, record);
         return record;
       },
     );
@@ -90,7 +90,7 @@ export class CmsClientOps {
       { method: "POST", body: JSON.stringify(wirePayload) },
       () => {
         const key = `${tenantId}:${appId}`;
-        const existing = this.transport.simulator.cmsApps.get(key);
+        const existing = this.transport.simulator().cmsApps.get(key);
         if (!existing) throw new Error(`CMS app '${appId}' not found`);
         const coreFiles = existing.files.filter(
           (f) => f.path === "press.runtime.json" || f.layer === "press-core",
@@ -107,7 +107,7 @@ export class CmsClientOps {
           micro_revision: existing.micro_revision + 1,
           updated_at: new Date().toISOString(),
         };
-        this.transport.simulator.cmsApps.set(key, next);
+        this.transport.simulator().cmsApps.set(key, next);
         return next;
       },
     );
@@ -133,7 +133,7 @@ export class CmsClientOps {
           custom_domain: req.custom_domain ?? null,
         }),
       },
-      async () => this.transport.simulator.simulatePublishCmsApp(tenantId, appId, req),
+      async () => this.transport.simulator().simulatePublishCmsApp(tenantId, appId, req),
     );
   }
 
@@ -144,14 +144,14 @@ export class CmsClientOps {
       { method: "DELETE" },
       () => {
         const key = `${tenantId}:${appId}`;
-        const existing = this.transport.simulator.cmsApps.get(key);
+        const existing = this.transport.simulator().cmsApps.get(key);
         if (!existing) throw new Error(`CMS app '${appId}' not found`);
         const next: CmsAppRecord = {
           ...existing,
           published: null,
           updated_at: new Date().toISOString(),
         };
-        this.transport.simulator.cmsApps.set(key, next);
+        this.transport.simulator().cmsApps.set(key, next);
         return next;
       },
     );
@@ -385,7 +385,7 @@ export class CmsClientOps {
       `/v1/cms/apps/${encodeURIComponent(appId)}`,
       { method: "DELETE" },
       () => {
-        this.transport.simulator.cmsApps.delete(`${tenantId}:${appId}`);
+        this.transport.simulator().cmsApps.delete(`${tenantId}:${appId}`);
       },
     );
   }

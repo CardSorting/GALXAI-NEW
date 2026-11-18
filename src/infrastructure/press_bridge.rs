@@ -42,6 +42,8 @@ pub struct Heav3nsPressBridge {
     chat: CmsChatStore,
     pub(crate) apps: SharedState<HashMap<AppKey, CmsAppRecord>>,
     pub(crate) app_versions: AppVersionMap,
+    pub(crate) app_owners: SharedState<HashMap<String, String>>,
+    pub(crate) app_locks: SharedState<HashMap<AppKey, Arc<Mutex<()>>>>,
     pub(crate) slugs: SharedState<HashMap<String, SlugOwner>>,
     pub(crate) custom_domains: SharedState<HashMap<String, SlugOwner>>,
     publish_lock: Arc<Mutex<()>>,
@@ -49,19 +51,7 @@ pub struct Heav3nsPressBridge {
 
 impl Heav3nsPressBridge {
     pub fn new(r2: R2ObjectStore) -> Self {
-        let analytics = CmsAnalyticsStore::new(r2.clone());
-        let chat = CmsChatStore::new(r2.clone());
-        Self {
-            r2,
-            coordinator: None,
-            analytics,
-            chat,
-            apps: SharedState::default(),
-            app_versions: SharedState::default(),
-            slugs: SharedState::default(),
-            custom_domains: SharedState::default(),
-            publish_lock: Arc::new(Mutex::new(())),
-        }
+        Self::build(r2, None)
     }
 
     /// Creates a `Heav3nsPressBridge` backed by Cloudflare Durable Object (`CmsCoordinationDO`
@@ -70,34 +60,26 @@ impl Heav3nsPressBridge {
         r2: R2ObjectStore,
         do_client: Arc<CloudflareCoordinationClient>,
     ) -> Self {
-        let coord = CoherenceCoordinator::CloudflareDo(do_client);
-        let analytics = CmsAnalyticsStore::with_coordinator(r2.clone(), Some(coord.clone()));
-        let chat = CmsChatStore::with_coordinator(r2.clone(), Some(coord.clone()));
-        Self {
-            r2,
-            coordinator: Some(coord),
-            analytics,
-            chat,
-            apps: SharedState::default(),
-            app_versions: SharedState::default(),
-            slugs: SharedState::default(),
-            custom_domains: SharedState::default(),
-            publish_lock: Arc::new(Mutex::new(())),
-        }
+        Self::build(r2, Some(CoherenceCoordinator::CloudflareDo(do_client)))
     }
 
     /// Creates a distributed `Heav3nsPressBridge` backed by self-hosted Redis (`--redis-url`).
     pub fn with_redis(r2: R2ObjectStore, redis: Arc<RedisBus>) -> Self {
-        let coord = CoherenceCoordinator::Redis(redis);
-        let analytics = CmsAnalyticsStore::with_coordinator(r2.clone(), Some(coord.clone()));
-        let chat = CmsChatStore::with_coordinator(r2.clone(), Some(coord.clone()));
+        Self::build(r2, Some(CoherenceCoordinator::Redis(redis)))
+    }
+
+    fn build(r2: R2ObjectStore, coordinator: Option<CoherenceCoordinator>) -> Self {
+        let analytics = CmsAnalyticsStore::with_coordinator(r2.clone(), coordinator.clone());
+        let chat = CmsChatStore::with_coordinator(r2.clone(), coordinator.clone());
         Self {
             r2,
-            coordinator: Some(coord),
+            coordinator,
             analytics,
             chat,
             apps: SharedState::default(),
             app_versions: SharedState::default(),
+            app_owners: SharedState::default(),
+            app_locks: SharedState::default(),
             slugs: SharedState::default(),
             custom_domains: SharedState::default(),
             publish_lock: Arc::new(Mutex::new(())),
@@ -195,6 +177,7 @@ impl ICmsBridge for Heav3nsPressBridge {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let _peer_guard = self.lock_publish_peers()?;
 
+        self.assert_app_id_available_for_tenant(tenant_id, &app_id)?;
         if self.load_app_coherent(tenant_id, &app_id).is_some() {
             return Err(FabricError::BadRequest(format!(
                 "CMS app '{app_id}' already exists for tenant '{tenant_id}'"
@@ -234,6 +217,7 @@ impl ICmsBridge for Heav3nsPressBridge {
         };
 
         self.persist_app_coherent(&record)?;
+        self.persist_app_owner(&record.app_id, tenant_id)?;
         Ok(record)
     }
 
@@ -261,11 +245,11 @@ impl ICmsBridge for Heav3nsPressBridge {
         app_id: &str,
         req: MicroUpdateRequest,
     ) -> Result<CmsAppRecord, FabricError> {
-        let _publish_guard = self
-            .publish_lock
+        let app_mtx = self.app_mutex(tenant_id, app_id);
+        let _app_guard = app_mtx
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _peer_guard = self.lock_publish_peers()?;
+        let _peer_guard = self.lock_app_peers(tenant_id, app_id)?;
 
         let mut app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
@@ -369,16 +353,13 @@ impl ICmsBridge for Heav3nsPressBridge {
             allocate_unique_slug(&app.name, app_id, |cand| {
                 self.slug_owner(cand)
                     .is_some_and(|(ot, oa)| ot != tenant_id || oa != app_id)
+                    || self
+                        .resolve_app_owner(cand)
+                        .is_some_and(|ot| ot != tenant_id)
             })
         } else {
             let explicit = validate_cms_slug(&req.slug)?;
-            if let Some((owner_tenant, owner_app)) = self.slug_owner(&explicit) {
-                if owner_tenant != tenant_id || owner_app != app_id {
-                    return Err(FabricError::BadRequest(format!(
-                        "CMS slug '{explicit}' is already claimed by another deployment"
-                    )));
-                }
-            }
+            self.assert_slug_available_for_tenant(tenant_id, app_id, &explicit)?;
             explicit
         };
 
@@ -386,10 +367,14 @@ impl ICmsBridge for Heav3nsPressBridge {
         let normalized_pages = self.normalize_pages_via_press(tenant_id, &app.pages)?;
         app.pages = normalized_pages;
 
-        // Release previous slug / custom_domain if changed
+        // Release previous slug / custom_domain if changed (and purge stale public chat/analytics for old slug)
         if let Some(prev) = app.published.as_ref() {
             if prev.slug != slug {
                 self.release_slug(&prev.slug);
+                self.chat
+                    .delete_site_verified(tenant_id, &app.app_id, Some(&prev.slug));
+                self.analytics
+                    .delete_site_verified(tenant_id, &app.app_id, Some(&prev.slug));
             }
             if let Some(prev_domain) = prev.custom_domain.as_deref() {
                 if custom_domain.as_deref() != Some(prev_domain) {
@@ -474,23 +459,28 @@ impl ICmsBridge for Heav3nsPressBridge {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let _peer_guard = self.lock_publish_peers()?;
 
+        if let Some(owner_tid) = self.resolve_app_owner(app_id) {
+            validate_tenant_ownership(&owner_tid, tenant_id)?;
+        }
         let app = self.get_app(tenant_id, app_id)?;
         validate_tenant_ownership(tenant_id, &app.tenant_id)?;
 
-        let cleanup_slug = app
+        let published_slug = app
             .published
             .as_ref()
             .map(|p| p.slug.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| app_id.to_string());
+            .filter(|s| !s.trim().is_empty());
         if let Some(prev) = app.published.as_ref() {
             self.release_slug(&prev.slug);
             if let Some(prev_domain) = prev.custom_domain.as_deref() {
                 self.release_custom_domain(prev_domain);
             }
         }
-        self.chat.delete_site(&app.app_id, &cleanup_slug);
-        self.analytics.delete_site(&app.app_id, &cleanup_slug);
+        self.chat
+            .delete_site_verified(tenant_id, &app.app_id, published_slug.as_deref());
+        self.analytics
+            .delete_site_verified(tenant_id, &app.app_id, published_slug.as_deref());
+        self.release_app_owner(app_id);
         self.delete_app_coherent(tenant_id, app_id)
     }
 
@@ -593,6 +583,7 @@ impl ICmsBridge for Heav3nsPressBridge {
     ) -> Result<(), FabricError> {
         let app = self.get_published_by_slug(slug, viewer_tenant_id)?;
         self.analytics.record_visit(
+            &app.tenant_id,
             &app.app_id,
             slug,
             page_slug,
@@ -616,8 +607,14 @@ impl ICmsBridge for Heav3nsPressBridge {
             .into_iter()
             .find(|l| l.id == link_id)
             .ok_or_else(|| FabricError::ArtifactNotFound(format!("bio link '{link_id}'")))?;
-        self.analytics
-            .record_click(&app.app_id, slug, link_id, visitor_fingerprint, channel)?;
+        self.analytics.record_click(
+            &app.tenant_id,
+            &app.app_id,
+            slug,
+            link_id,
+            visitor_fingerprint,
+            channel,
+        )?;
         Ok(target.url)
     }
 
@@ -627,11 +624,11 @@ impl ICmsBridge for Heav3nsPressBridge {
         app_id: &str,
     ) -> Result<CmsSiteAnalytics, FabricError> {
         let app = self.get_app(tenant_id, app_id)?;
-        let slug = app
-            .published
-            .as_ref()
-            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
-        Ok(self.analytics.load(&app.app_id, &slug))
+        let Some(ref pub_rec) = app.published else {
+            return Ok(CmsSiteAnalytics::empty(&app.app_id, &app.app_id));
+        };
+        self.analytics
+            .load_for_tenant(Some(tenant_id), &app.app_id, &pub_rec.slug)
     }
 
     fn get_site_analytics_by_slug(
@@ -640,7 +637,8 @@ impl ICmsBridge for Heav3nsPressBridge {
         viewer_tenant_id: Option<&str>,
     ) -> Result<CmsSiteAnalytics, FabricError> {
         let app = self.get_published_by_slug(slug, viewer_tenant_id)?;
-        Ok(self.analytics.load(&app.app_id, slug))
+        self.analytics
+            .load_for_tenant(Some(&app.tenant_id), &app.app_id, slug)
     }
 
     fn post_chat_message(
@@ -669,11 +667,10 @@ impl ICmsBridge for Heav3nsPressBridge {
         app_id: &str,
     ) -> Result<Vec<CmsChatThread>, FabricError> {
         let app = self.get_app(tenant_id, app_id)?;
-        let slug = app
-            .published
-            .as_ref()
-            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
-        Ok(self.chat.list_owner_threads(&app, &slug))
+        let Some(ref pub_rec) = app.published else {
+            return Ok(Vec::new());
+        };
+        self.chat.list_owner_threads(&app, &pub_rec.slug)
     }
 
     fn set_chat_thread_status(
@@ -684,11 +681,12 @@ impl ICmsBridge for Heav3nsPressBridge {
         status: &str,
     ) -> Result<CmsChatThread, FabricError> {
         let app = self.get_app(tenant_id, app_id)?;
-        let slug = app
+        let pub_rec = app
             .published
             .as_ref()
-            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
-        self.chat.set_thread_status(&app, &slug, thread_id, status)
+            .ok_or_else(|| FabricError::ArtifactNotFound(format!("chat thread '{thread_id}'")))?;
+        self.chat
+            .set_thread_status(&app, &pub_rec.slug, thread_id, status)
     }
 
     fn set_chat_thread_tags(
@@ -699,11 +697,12 @@ impl ICmsBridge for Heav3nsPressBridge {
         tags: &[String],
     ) -> Result<CmsChatThread, FabricError> {
         let app = self.get_app(tenant_id, app_id)?;
-        let slug = app
+        let pub_rec = app
             .published
             .as_ref()
-            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
-        self.chat.set_thread_tags(&app, &slug, thread_id, tags)
+            .ok_or_else(|| FabricError::ArtifactNotFound(format!("chat thread '{thread_id}'")))?;
+        self.chat
+            .set_thread_tags(&app, &pub_rec.slug, thread_id, tags)
     }
 
     fn suggest_owner_chat_reply(
@@ -713,13 +712,13 @@ impl ICmsBridge for Heav3nsPressBridge {
         thread_id: &str,
     ) -> Result<(String, Vec<String>), FabricError> {
         let app = self.get_app(tenant_id, app_id)?;
-        let slug = app
+        let pub_rec = app
             .published
             .as_ref()
-            .map_or_else(|| app.app_id.clone(), |p| p.slug.clone());
+            .ok_or_else(|| FabricError::ArtifactNotFound(format!("chat thread '{thread_id}'")))?;
         let (thread, messages) =
             self.chat
-                .get_thread(&app, &slug, thread_id, None, Some(tenant_id))?;
+                .get_thread(&app, &pub_rec.slug, thread_id, None, Some(tenant_id))?;
         Ok(draft_owner_reply_from_site(&app, &thread, &messages))
     }
 
@@ -749,7 +748,7 @@ impl ICmsBridge for Heav3nsPressBridge {
         online: bool,
     ) -> Result<(), FabricError> {
         let app = self.get_app(tenant_id, app_id)?;
-        self.chat.set_presence(&app.app_id, online);
+        self.chat.set_presence(&app.tenant_id, &app.app_id, online);
         Ok(())
     }
 
@@ -759,7 +758,7 @@ impl ICmsBridge for Heav3nsPressBridge {
         viewer_tenant_id: Option<&str>,
     ) -> Result<bool, FabricError> {
         let app = self.get_published_by_slug(slug, viewer_tenant_id)?;
-        Ok(self.chat.is_online(&app.app_id))
+        Ok(self.chat.is_online(&app.tenant_id, &app.app_id))
     }
 
     fn rate_chat_thread(

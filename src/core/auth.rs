@@ -62,9 +62,19 @@ impl HeavensFabric {
             }
             None => base_permissions,
         };
-        let plan_tier = self.ledger.get_tenant_tier(tenant_id).tier;
+        let clean_tid = crate::domain::TenantId::parse(tenant_id)?;
+        if !self
+            .ledger
+            .get_tenant_status(clean_tid.as_str())
+            .is_executable()
+        {
+            return Err(FabricError::Forbidden(
+                "tenant is suspended or restricted".to_string(),
+            ));
+        }
+        let plan_tier = self.ledger.get_tenant_tier(clean_tid.as_str()).tier;
         Ok(PlatformAuthPrincipal {
-            tenant_id: tenant_id.to_string(),
+            tenant_id: clean_tid.as_str().to_string(),
             account_id: account_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -75,6 +85,8 @@ impl HeavensFabric {
             permissions,
             plan_tier,
             token_id: None,
+            application_id: None,
+            tenant_application_id: None,
         })
     }
 

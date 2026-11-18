@@ -44,8 +44,8 @@ import type {
 } from "@/types/galxai";
 
 import {
-  ACTIVE_APP_KEY,
-  APPS_KEY,
+  activeAppStorageKey,
+  appsStorageKey,
   DEFAULT_SETTINGS,
   loadInitialActiveAppId,
   loadInitialApps,
@@ -91,10 +91,13 @@ export function useGalxaiWorkspace() {
   const [cacheStats, setCacheStats] = useState<CacheStatsResponse | null>(null);
   const [usages, setUsages] = useState<UsageAttribution[]>([]);
   const [casBlobs, setCasBlobs] = useState<CasBlob[]>([]);
-  const [apps, setApps] = useState<BuilderApp[]>(loadInitialApps);
-  const [activeAppId, setActiveAppId] = useState<string | null>(
-    loadInitialActiveAppId,
+  const [apps, setApps] = useState<BuilderApp[]>(() =>
+    loadInitialApps(settings.tenantId),
   );
+  const [activeAppId, setActiveAppId] = useState<string | null>(() =>
+    loadInitialActiveAppId(settings.tenantId),
+  );
+  const appsTenantRef = useRef<string>(settings.tenantId);
 
   const setActiveSection = useCallback(
     (section: NavSection) => {
@@ -106,24 +109,27 @@ export function useGalxaiWorkspace() {
   const client = useMemo(() => new GalxaiClient(settings), [settings]);
 
   useEffect(() => {
+    if (appsTenantRef.current !== settings.tenantId) return;
     try {
-      localStorage.setItem(APPS_KEY, JSON.stringify(apps));
+      localStorage.setItem(appsStorageKey(settings.tenantId), JSON.stringify(apps));
     } catch {
       // ignore quota errors
     }
-  }, [apps]);
+  }, [apps, settings.tenantId]);
 
   useEffect(() => {
+    if (appsTenantRef.current !== settings.tenantId) return;
     try {
+      const key = activeAppStorageKey(settings.tenantId);
       if (activeAppId) {
-        localStorage.setItem(ACTIVE_APP_KEY, activeAppId);
+        localStorage.setItem(key, activeAppId);
       } else {
-        localStorage.removeItem(ACTIVE_APP_KEY);
+        localStorage.removeItem(key);
       }
     } catch {
       // ignore
     }
-  }, [activeAppId]);
+  }, [activeAppId, settings.tenantId]);
 
   useEffect(() => {
     try {
@@ -172,9 +178,14 @@ export function useGalxaiWorkspace() {
     if (next.tenantId !== settings.tenantId) {
       deletedAppIdsRef.current.clear();
       latestFilesRef.current = {};
+      appsTenantRef.current = next.tenantId;
       setShards([]);
       setPools([]);
+      setCacheStats(null);
       setUsages([]);
+      setCasBlobs([]);
+      setApps(loadInitialApps(next.tenantId));
+      setActiveAppId(loadInitialActiveAppId(next.tenantId));
     }
     setSettings(next);
     client.updateSettings(next);

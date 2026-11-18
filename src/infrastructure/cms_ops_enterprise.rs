@@ -294,7 +294,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
         Self::apply_cart_item_on_state(&mut state, &uid, &ghash, req)?;
         let out = Self::find_or_init_cart_mut(&mut state, &uid, &ghash).clone();
@@ -337,7 +337,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
         let req_var = variant_id.map(str::trim).filter(|s| !s.is_empty());
 
@@ -450,7 +450,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
         let var_filter = variant_id.map(str::trim).filter(|s| !s.is_empty());
         let cart = Self::find_or_init_cart_mut(&mut state, &uid, &ghash);
@@ -484,7 +484,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let (uid, ghash) = Self::cart_identity(&state, token, guest_token)?;
         let cart = Self::find_or_init_cart_mut(&mut state, &uid, &ghash).clone();
         if cart.items.is_empty() {

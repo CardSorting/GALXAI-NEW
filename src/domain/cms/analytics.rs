@@ -31,6 +31,8 @@ pub struct BioLinkRef {
 /// Persistent zero-maintenance analytics record for a published CMS site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CmsSiteAnalytics {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
     pub app_id: String,
     pub slug: String,
     pub total_visits: u64,
@@ -56,6 +58,7 @@ impl CmsSiteAnalytics {
     /// Creates an empty analytics record for a site.
     pub fn empty(app_id: &str, slug: &str) -> Self {
         Self {
+            tenant_id: None,
             app_id: app_id.to_string(),
             slug: slug.to_string(),
             total_visits: 0,

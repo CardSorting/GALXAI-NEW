@@ -5,6 +5,7 @@ pub use crate::domain::auth::*;
 pub use crate::domain::cms::*;
 pub use crate::domain::errors::*;
 pub use crate::domain::identity::*;
+pub use crate::domain::isolation::*;
 pub use crate::domain::pool::*;
 pub use crate::domain::quota::*;
 pub use crate::domain::run::*;

@@ -188,9 +188,14 @@ impl D1Ledger {
         for run in loaded.runs.values() {
             if !matches!(run.status, RunStatus::Rejected | RunStatus::Unavailable) {
                 if let Some(ref key) = run.idempotency_key {
+                    let skey = Self::scoped_idempotency_key(
+                        run.application_id.as_deref(),
+                        run.tenant_application_id.as_deref(),
+                        key,
+                    );
                     loaded
                         .idempotency_index
-                        .insert((run.tenant_id.clone(), key.clone()), run.run_id.clone());
+                        .insert((run.tenant_id.clone(), skey), run.run_id.clone());
                 }
             }
         }
@@ -409,7 +414,12 @@ impl D1Ledger {
                         "worker restarted before run reservation could be committed".to_string(),
                     );
                     if let Some(key) = run.idempotency_key.take() {
-                        invalidated_idempotency.push((run.tenant_id.clone(), key));
+                        let skey = Self::scoped_idempotency_key(
+                            run.application_id.as_deref(),
+                            run.tenant_application_id.as_deref(),
+                            &key,
+                        );
+                        invalidated_idempotency.push((run.tenant_id.clone(), skey));
                     }
                     dirty = true;
                 } else if run.status.is_terminal() || run.status == RunStatus::Unknown {

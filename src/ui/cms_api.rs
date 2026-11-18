@@ -22,6 +22,10 @@ use crate::ui::cms_bio_renderer::{
 use crate::ui::cms_host::{handle_site_discovery, ssr_html_response, DiscoveryAssetKind};
 pub use crate::ui::cms_host::{serve_published_host_handler, SitePageQuery};
 use crate::ui::cms_renderer::render_published_site_html_with_locale;
+use crate::ui::cms_site_resolver::{
+    get_published_live_from_headers, optional_viewer_tenant, resolve_live_site_by_host,
+    verify_published_slug_from_headers,
+};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct BioQrQuery {
@@ -125,6 +129,23 @@ async fn create_cms_app_handler(
         Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
+    if let Ok(app_def) = fabric
+        .isolation
+        .get_application(crate::domain::types::APP_ID_CMS_PRESS)
+    {
+        if !app_def.status.is_executable() {
+            return map_error(FabricError::BoundaryUnavailable {
+                boundary: "application".to_string(),
+                entity_id: crate::domain::types::APP_ID_CMS_PRESS.to_string(),
+                state: app_def.status.as_str().to_string(),
+                detail: format!(
+                    "application '{}' is {}",
+                    crate::domain::types::APP_ID_CMS_PRESS,
+                    app_def.status.as_str()
+                ),
+            });
+        }
+    }
     let existing_count = fabric.cms_bridge.list_apps(&tenant_id).len();
     let max_apps = fabric
         .ledger
@@ -138,7 +159,10 @@ async fn create_cms_app_handler(
         });
     }
     match fabric.cms_bridge.create_app(&tenant_id, req) {
-        Ok(app) => (StatusCode::CREATED, Json(app)).into_response(),
+        Ok(app) => {
+            crate::ui::cms_site_resolver::ensure_linked_cms_installation(&fabric, &app);
+            (StatusCode::CREATED, Json(app)).into_response()
+        }
         Err(e) => map_error(e),
     }
 }
@@ -181,7 +205,17 @@ async fn delete_cms_app_handler(
     };
     match fabric.cms_bridge.delete_app(&tenant_id, &app_id) {
         Ok(()) => {
-            fabric.cms_ops.delete_site_state(&app_id);
+            let _ = fabric
+                .cms_ops
+                .delete_site_state_for_tenant(&app_id, &tenant_id);
+            let inst_id = crate::ui::cms_site_resolver::linked_cms_installation_id(&app_id);
+            let _ = fabric.isolation.transition_installation(
+                &tenant_id,
+                &inst_id,
+                crate::domain::types::InstallationLifecycleAction::Uninstall,
+                None,
+                None,
+            );
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => map_error(e),
@@ -198,6 +232,14 @@ async fn apply_micro_update_handler(
         Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
+    if let Err(e) = crate::ui::cms_site_resolver::check_cms_app_mutable(
+        &fabric,
+        &tenant_id,
+        &app_id,
+        "cms.app.mutate",
+    ) {
+        return map_error(e);
+    }
     match fabric
         .cms_bridge
         .apply_micro_update(&tenant_id, &app_id, req)
@@ -217,6 +259,14 @@ async fn publish_to_press_handler(
         Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
+    if let Err(e) = crate::ui::cms_site_resolver::check_cms_app_mutable(
+        &fabric,
+        &tenant_id,
+        &app_id,
+        "cms.app.publish",
+    ) {
+        return map_error(e);
+    }
     match fabric.cms_bridge.publish_to_press(&tenant_id, &app_id, req) {
         Ok(app) => (StatusCode::OK, Json(app)).into_response(),
         Err(e) => map_error(e),
@@ -232,6 +282,14 @@ async fn unpublish_from_press_handler(
         Ok(p) => p.tenant_id,
         Err(e) => return map_error(e),
     };
+    if let Err(e) = crate::ui::cms_site_resolver::check_cms_app_mutable(
+        &fabric,
+        &tenant_id,
+        &app_id,
+        "cms.app.unpublish",
+    ) {
+        return map_error(e);
+    }
     match fabric.cms_bridge.unpublish_from_press(&tenant_id, &app_id) {
         Ok(app) => (StatusCode::OK, Json(app)).into_response(),
         Err(e) => map_error(e),
@@ -243,14 +301,8 @@ async fn get_published_site_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
-    match fabric
-        .cms_bridge
-        .get_published_by_slug(&slug, viewer_tenant.as_deref())
-    {
-        Ok(app) => (StatusCode::OK, Json(app)).into_response(),
+    match get_published_live_from_headers(&fabric, &headers, &slug, "cms.site.serve") {
+        Ok((_, app)) => (StatusCode::OK, Json(app)).into_response(),
         Err(e) => map_error(e),
     }
 }
@@ -281,10 +333,12 @@ async fn get_site_preview_html_handler(
     let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
         .ok()
         .map(|p| p.tenant_id);
-    match fabric
-        .cms_bridge
-        .get_published_by_slug(&slug, viewer_tenant.as_deref())
-    {
+    match crate::ui::cms_site_resolver::get_published_live_by_slug(
+        &fabric,
+        &slug,
+        viewer_tenant.as_deref(),
+        "cms.site.preview",
+    ) {
         Ok(app) => {
             let base_href = format!("/v1/cms/sites/{slug}/preview");
             let page_req = query
@@ -334,10 +388,12 @@ async fn get_site_page_preview_html_handler(
     let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
         .ok()
         .map(|p| p.tenant_id);
-    match fabric
-        .cms_bridge
-        .get_published_by_slug(&slug, viewer_tenant.as_deref())
-    {
+    match crate::ui::cms_site_resolver::get_published_live_by_slug(
+        &fabric,
+        &slug,
+        viewer_tenant.as_deref(),
+        "cms.site.preview",
+    ) {
         Ok(app) => {
             let base_href = format!("/v1/cms/sites/{slug}/preview");
             let status = if app.pages.iter().any(|p| p.slug == page_slug) {
@@ -381,10 +437,12 @@ async fn get_site_bio_html_handler(
     let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
         .ok()
         .map(|p| p.tenant_id);
-    match fabric
-        .cms_bridge
-        .get_published_by_slug(&slug, viewer_tenant.as_deref())
-    {
+    match crate::ui::cms_site_resolver::get_published_live_by_slug(
+        &fabric,
+        &slug,
+        viewer_tenant.as_deref(),
+        "cms.site.bio",
+    ) {
         Ok(app) => {
             let _ = fabric.cms_bridge.record_site_visit(
                 &slug,
@@ -423,6 +481,14 @@ async fn track_bio_link_redirect_handler(
     let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
         .ok()
         .map(|p| p.tenant_id);
+    if let Err(e) = crate::ui::cms_site_resolver::verify_published_slug_liveness(
+        &fabric,
+        &slug,
+        viewer_tenant.as_deref(),
+        "cms.site.link_redirect",
+    ) {
+        return map_error(e);
+    }
     match fabric.cms_bridge.record_bio_link_click(
         &slug,
         &link_id,
@@ -459,10 +525,12 @@ async fn get_site_admin_analytics_html_handler(
     if viewer_tid_ref.is_none() && portal_tok.is_none() {
         return map_error(viewer_tenant.err().unwrap_or(FabricError::Unauthorized));
     }
-    let app = match fabric
-        .cms_bridge
-        .get_published_by_slug(&slug, viewer_tid_ref)
-    {
+    let app = match crate::ui::cms_site_resolver::get_published_live_by_slug(
+        &fabric,
+        &slug,
+        viewer_tid_ref,
+        "cms.site.admin_analytics",
+    ) {
         Ok(a) => a,
         Err(e) => return map_error(e),
     };
@@ -585,10 +653,12 @@ async fn get_site_bio_qr_svg_handler(
     let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
         .ok()
         .map(|p| p.tenant_id);
-    let app = match fabric
-        .cms_bridge
-        .get_published_by_slug(&slug, viewer_tenant.as_deref())
-    {
+    let app = match crate::ui::cms_site_resolver::get_published_live_by_slug(
+        &fabric,
+        &slug,
+        viewer_tenant.as_deref(),
+        "cms.site.qr",
+    ) {
         Ok(a) => a,
         Err(e) => return map_error(e),
     };
@@ -659,14 +729,8 @@ async fn get_site_bio_vcard_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
-    let app = match fabric
-        .cms_bridge
-        .get_published_by_slug(&slug, viewer_tenant.as_deref())
-    {
-        Ok(a) => a,
+    let (_, app) = match get_published_live_from_headers(&fabric, &headers, &slug, "cms.site.qr") {
+        Ok(v) => v,
         Err(e) => return map_error(e),
     };
     let origin = request_origin(&headers, &app);
@@ -691,9 +755,11 @@ async fn get_site_feed_handler(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
+    let (viewer_tenant, _) =
+        match verify_published_slug_from_headers(&fabric, &headers, &slug, "cms.site.feed") {
+            Ok(v) => v,
+            Err(e) => return map_error(e),
+        };
     match fabric
         .cms_bridge
         .get_syndication_feed(&slug, viewer_tenant.as_deref())
@@ -708,13 +774,13 @@ async fn resolve_site_by_host_handler(
     headers: HeaderMap,
     Path(host): Path<String>,
 ) -> Response {
-    let viewer_tenant = extract_principal_with_permission(&headers, &fabric, "accounts:read")
-        .ok()
-        .map(|p| p.tenant_id);
-    match fabric
-        .cms_bridge
-        .resolve_site_by_host(&host, viewer_tenant.as_deref())
-    {
+    let viewer_tenant = optional_viewer_tenant(&headers, &fabric);
+    match resolve_live_site_by_host(
+        &fabric,
+        &host,
+        viewer_tenant.as_deref(),
+        "cms.site.resolve_host",
+    ) {
         Ok(app) => (StatusCode::OK, Json(app)).into_response(),
         Err(e) => map_error(e),
     }

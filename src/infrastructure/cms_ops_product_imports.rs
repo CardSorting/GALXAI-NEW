@@ -27,7 +27,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let _ = self.authorize_and_audit(
             slug,
             &mut state,
@@ -74,7 +74,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,
@@ -356,7 +356,7 @@ impl CmsOpsStore {
         let _guard = site_lock
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let _ = self.authorize_and_audit(
             slug,
             &mut state,

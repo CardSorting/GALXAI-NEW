@@ -51,6 +51,7 @@ impl D1Ledger {
             &LedgerWalEntry::MarkOutboxDispatched {
                 entry_id: entry_id.to_string(),
                 run_id: run_id.to_string(),
+                tenant_id: tenant_id.to_string(),
                 status: updated_run.status,
             },
             &mut guard,
@@ -99,6 +100,7 @@ impl D1Ledger {
         self.append_wal_locked(
             &LedgerWalEntry::ClaimExecution {
                 run_id: run_id.to_string(),
+                tenant_id: tenant_id.to_string(),
                 attempt_id: attempt_id.clone(),
                 status: updated.status,
             },
@@ -143,6 +145,7 @@ impl D1Ledger {
         self.append_wal_locked(
             &LedgerWalEntry::ClaimExecution {
                 run_id: run_id.to_string(),
+                tenant_id: tenant_id.to_string(),
                 attempt_id: att.to_string(),
                 status: updated.status,
             },
@@ -209,6 +212,8 @@ impl D1Ledger {
         let shard_id = run.shard_id.clone().unwrap_or_default();
         let provider = run.provider.unwrap_or(ProviderKind::OpenAI);
         let model = run.model.clone();
+        let application_id = run.application_id.clone();
+        let tenant_application_id = run.tenant_application_id.clone();
         let updated_run = run.clone();
 
         let quota_shard_id = if shard_id.is_empty() {
@@ -225,6 +230,8 @@ impl D1Ledger {
         let attribution = AttributionRecord {
             attribution_id: format!("attr_{}", Uuid::new_v4().simple()),
             tenant_id: tenant_id.to_string(),
+            application_id,
+            tenant_application_id,
             run_id: run_id.to_string(),
             pool_id,
             shard_id,
@@ -312,10 +319,7 @@ impl D1Ledger {
         }
 
         if let Ok(rows) = d1
-            .query(
-                "SELECT tenant_id, plan_tier FROM tenants WHERE status = 'active'",
-                vec![],
-            )
+            .query("SELECT tenant_id, plan_tier FROM tenants", vec![])
             .await
         {
             let mut guard = self.state.write();
@@ -454,9 +458,14 @@ impl D1Ledger {
                     target_pool_id = run.pool_id.clone();
                     let mut guard = self.state.write();
                     if let Some(ref key) = run.idempotency_key {
+                        let skey = Self::scoped_idempotency_key(
+                            run.application_id.as_deref(),
+                            run.tenant_application_id.as_deref(),
+                            key,
+                        );
                         guard
                             .idempotency_index
-                            .insert((run.tenant_id.clone(), key.clone()), run.run_id.clone());
+                            .insert((run.tenant_id.clone(), skey), run.run_id.clone());
                     }
                     guard.runs.insert(run.run_id.clone(), run);
                 }
@@ -585,6 +594,7 @@ impl D1Ledger {
             self.append_wal_locked(
                 &LedgerWalEntry::EnsureDispatchedUnclaimed {
                     run_id: run_id.to_string(),
+                    tenant_id: tenant_id.to_string(),
                 },
                 &mut guard,
             );
@@ -722,21 +732,30 @@ impl D1Ledger {
     /// so transient quota/capacity/validation retries do not stay pinned to a dead `Rejected` run.
     pub fn invalidate_idempotent_run(&self, tenant_id: &str, run_id: &str) {
         let mut guard = self.state.write();
-        let maybe_key = guard
+        let maybe_scoped = guard
             .runs
             .get_mut(run_id)
             .filter(|r| {
                 r.tenant_id == tenant_id && !r.status.can_transition_to(RunStatus::Dispatched)
             })
-            .and_then(|r| r.idempotency_key.take());
-        if let Some(key) = maybe_key {
-            let entry_key = (tenant_id.to_string(), key);
+            .and_then(|r| {
+                r.idempotency_key.take().map(|key| {
+                    Self::scoped_idempotency_key(
+                        r.application_id.as_deref(),
+                        r.tenant_application_id.as_deref(),
+                        &key,
+                    )
+                })
+            });
+        if let Some(skey) = maybe_scoped {
+            let entry_key = (tenant_id.to_string(), skey);
             if guard.idempotency_index.get(&entry_key).map(|s| s.as_str()) == Some(run_id) {
                 guard.idempotency_index.remove(&entry_key);
             }
             self.append_wal_locked(
                 &LedgerWalEntry::InvalidateIdempotentRun {
                     run_id: run_id.to_string(),
+                    tenant_id: tenant_id.to_string(),
                 },
                 &mut guard,
             );

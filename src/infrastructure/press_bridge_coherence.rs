@@ -583,6 +583,10 @@ impl Heav3nsPressBridge {
                             br_redis.apps.write().remove(&key);
                             br_redis.app_versions.write().remove(&key);
                         }
+                    } else if let Some(rest) = msg.strip_prefix("app_owner:") {
+                        if let Some((aid, _)) = rest.rsplit_once(':') {
+                            br_redis.app_owners.write().remove(aid);
+                        }
                     } else if let Some(rest) = msg.strip_prefix("slug:") {
                         if let Some((slug, _)) = rest.rsplit_once(':') {
                             br_redis.slugs.write().remove(slug);
@@ -601,6 +605,8 @@ impl Heav3nsPressBridge {
                         br_do.apps.write().remove(&key);
                         br_do.app_versions.write().remove(&key);
                     }
+                } else if let Some(aid) = ev.state_key.strip_prefix("galxai:cms_press:app_owner:") {
+                    br_do.app_owners.write().remove(aid);
                 } else if let Some(slug) = ev.state_key.strip_prefix("galxai:cms_press:slug:") {
                     br_do.slugs.write().remove(slug);
                 } else if let Some(domain) = ev.state_key.strip_prefix("galxai:cms_press:domain:") {

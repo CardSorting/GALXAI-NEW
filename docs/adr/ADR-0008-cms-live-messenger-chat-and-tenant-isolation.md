@@ -50,6 +50,6 @@ Published CMS sites needed Facebook Messenger-style live visitor support on `/pa
 
 ## Verification
 
-- Rust integration suite (`test_cms_contact_messenger_live_chat_and_thread_isolation` in [`tests/cms_bridge.rs`](../../tests/cms_bridge.rs)) covering hashed capability rejection (`401`), `is_internal` redaction, tags, grounded draft synthesis, Away auto-reply, CSAT comment persistence, and floating drawer markup.
+- Rust integration suite (`test_cms_contact_messenger_live_chat_and_thread_isolation` in [`tests/cms_mods/cms_bridge.rs`](../../tests/cms_mods/cms_bridge.rs)) covering hashed capability rejection (`401`), `is_internal` redaction, tags, grounded draft synthesis, Away auto-reply, CSAT comment persistence, and floating drawer markup.
 - Frontend unit suite (`Contact page renders Facebook Messenger UI even when sections array is empty` in [`frontend/tests/app-builder.test.ts`](../../frontend/tests/app-builder.test.ts)).
 - Gate verification via `npm run verify` and `npm run verify:frontend`.

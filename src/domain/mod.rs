@@ -12,6 +12,7 @@ pub mod composition;
 pub mod errors;
 pub mod identity;
 pub mod interfaces;
+pub mod isolation;
 pub mod mechanism_attribution;
 pub mod pool;
 pub mod predictive;
@@ -26,8 +27,11 @@ pub mod types;
 pub use auth::*;
 pub use cms::*;
 pub use errors::FabricError;
-pub use identity::{validate_identifier, PoolId, RunId, ShardId, TenantId};
+pub use identity::{
+    validate_identifier, ApplicationId, PoolId, RunId, ShardId, TenantApplicationId, TenantId,
+};
 pub use interfaces::*;
+pub use isolation::*;
 pub use mechanism_attribution::*;
 pub use pool::{Lease, SelectionPolicy, WorkloadPool};
 pub use predictive::*;

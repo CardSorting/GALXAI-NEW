@@ -85,6 +85,7 @@ pub fn validate_cms_slug(raw: &str) -> Result<String, FabricError> {
     }
     const RESERVED: &[&str] = &[
         "api", "admin", "healthz", "readyz", "metrics", "internal", "v1", "feed", "sitemap", "www",
+        "default",
     ];
     if RESERVED.contains(&slug.as_str()) {
         return Err(FabricError::BadRequest(format!(

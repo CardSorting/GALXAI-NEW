@@ -30,7 +30,7 @@ export interface StreamCallbacks {
   onComplete: (result: ExecutionResult, manifest: RunManifest) => void;
   onError: (message: string) => void;
 }
-import { LocalFabricSimulator } from "./local-fabric-simulator.ts";
+import { getSimulatorForTenant, type LocalFabricSimulator } from "./local-fabric-simulator.ts";
 import { CmsClientOps } from "./cms-client.ts";
 import {
   fromWireProvider,
@@ -50,11 +50,13 @@ import {
 
 export { parseSseFrames };
 
-const simulator = new LocalFabricSimulator();
-
 export class GalxaiClient {
   private settings: AppSettings;
   private readonly cms: CmsClientOps;
+
+  private sim(): LocalFabricSimulator {
+    return getSimulatorForTenant(this.settings.tenantId);
+  }
 
   constructor(settings: AppSettings) {
     this.settings = settings;
@@ -63,7 +65,7 @@ export class GalxaiClient {
       url: (p) => this.url(p),
       headers: (e) => this.headers(e),
       fetchCmsOrFallback: (p, init, fb) => this.fetchCmsOrFallback(p, init, fb),
-      simulator,
+      simulator: () => this.sim(),
     });
   }
 
@@ -146,7 +148,7 @@ export class GalxaiClient {
 
   async listShards(): Promise<ShardRecord[]> {
     const live = await this.tryLive<unknown[]>("/v1/shards");
-    return live ? live.map(normalizeWireShard) : [...simulator.shards];
+    return live ? live.map(normalizeWireShard) : [...this.sim().shards];
   }
 
   async registerShard(req: ShardRegistrationRequest): Promise<ShardRecord> {
@@ -166,13 +168,13 @@ export class GalxaiClient {
       model_evidence: req.model_evidence,
       created_at: new Date().toISOString(),
     };
-    simulator.shards = [record, ...simulator.shards.filter((s) => s.shard_id !== record.shard_id)];
+    this.sim().shards = [record, ...this.sim().shards.filter((s) => s.shard_id !== record.shard_id)];
     return record;
   }
 
   async listPools(): Promise<WorkloadPool[]> {
     const live = await this.tryLive<unknown[]>("/v1/pools");
-    return live ? live.map(normalizeWirePool) : [...simulator.pools];
+    return live ? live.map(normalizeWirePool) : [...this.sim().pools];
   }
 
   async registerPool(req: PoolRegistrationRequest): Promise<WorkloadPool> {
@@ -186,13 +188,13 @@ export class GalxaiClient {
       ...req,
       tenant_id: this.settings.tenantId,
     };
-    simulator.pools = [pool, ...simulator.pools.filter((p) => p.pool_id !== pool.pool_id)];
+    this.sim().pools = [pool, ...this.sim().pools.filter((p) => p.pool_id !== pool.pool_id)];
     return pool;
   }
 
   async getCacheStats(): Promise<CacheStatsResponse> {
     const live = await this.tryLive<unknown>("/v1/cache/stats");
-    return live ? normalizeWireCacheStats(live) : structuredClone(simulator.cacheStats);
+    return live ? normalizeWireCacheStats(live) : structuredClone(this.sim().cacheStats);
   }
 
   async invalidateCache(): Promise<{ invalidated: number }> {
@@ -206,15 +208,15 @@ export class GalxaiClient {
     if (live) {
       return { invalidated: Number(live.invalidated ?? live.invalidated_count ?? 0) };
     }
-    const count = simulator.cacheStats.cache.entries;
-    simulator.cacheStats.cache.entries = 0;
-    simulator.promptCache.clear();
+    const count = this.sim().cacheStats.cache.entries;
+    this.sim().cacheStats.cache.entries = 0;
+    this.sim().promptCache.clear();
     return { invalidated: count };
   }
 
   async listUsage(): Promise<UsageAttribution[]> {
     const live = await this.tryLive<unknown[]>("/v1/usage");
-    return live ? live.map(normalizeWireUsage) : [...simulator.usages];
+    return live ? live.map(normalizeWireUsage) : [...this.sim().usages];
   }
 
   async compressPayload(text: string): Promise<CompressionResult> {
@@ -251,7 +253,7 @@ export class GalxaiClient {
     });
     if (live) {
       const normalized = normalizeWireCasBlob(live, content, hash);
-      simulator.casBlobs.set(normalized.hash, normalized);
+      this.sim().casBlobs.set(normalized.hash, normalized);
       return normalized;
     }
 
@@ -261,13 +263,13 @@ export class GalxaiClient {
       content_preview: content.slice(0, 240),
       created_at: new Date().toISOString(),
     };
-    simulator.casBlobs.set(hash, blob);
-    simulator.cacheStats.efficiency.cas_dedup_bytes += blob.size_bytes;
+    this.sim().casBlobs.set(hash, blob);
+    this.sim().cacheStats.efficiency.cas_dedup_bytes += blob.size_bytes;
     return blob;
   }
 
   listLocalCasBlobs(): CasBlob[] {
-    return Array.from(simulator.casBlobs.values());
+    return Array.from(this.sim().casBlobs.values());
   }
 
   async executeRun(
@@ -276,7 +278,7 @@ export class GalxaiClient {
   ): Promise<RunSessionItem> {
     const runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const promptText = req.input[req.input.length - 1]?.content ?? "";
-    const { shard, poolId } = simulator.selectShard(req);
+    const { shard, poolId } = this.sim().selectShard(req);
     const createdAt = new Date().toISOString();
 
     const emit = (id: number, event: string, data: Record<string, unknown>) => {
@@ -348,12 +350,12 @@ export class GalxaiClient {
 
     // Run smooth progressive SSE stream
     const cacheKey = `${req.model}:${poolId}:${promptText.trim()}`;
-    const cachedText = simulator.promptCache.get(cacheKey);
+    const cachedText = this.sim().promptCache.get(cacheKey);
     const cacheHit = Boolean(cachedText);
 
     const fullText =
       cachedText ??
-      simulator.buildSynthesizedResponse(promptText, req.model, shard, poolId);
+      this.sim().buildSynthesizedResponse(promptText, req.model, shard, poolId);
 
     const startedAt = performance.now();
 
@@ -374,16 +376,16 @@ export class GalxaiClient {
     });
 
     if (cacheHit) {
-      simulator.cacheStats.cache.hits += 1;
-      simulator.cacheStats.cache.tokens_saved += Math.round(fullText.length / 4);
+      this.sim().cacheStats.cache.hits += 1;
+      this.sim().cacheStats.cache.tokens_saved += Math.round(fullText.length / 4);
       emit(3, "joyride.cache_hit", {
         key_prefix: cacheKey.slice(0, 24),
         tokens_saved: Math.round(fullText.length / 4),
       });
     } else {
-      simulator.cacheStats.cache.misses += 1;
-      simulator.cacheStats.cache.entries += 1;
-      simulator.promptCache.set(cacheKey, fullText);
+      this.sim().cacheStats.cache.misses += 1;
+      this.sim().cacheStats.cache.entries += 1;
+      this.sim().promptCache.set(cacheKey, fullText);
     }
 
     await sleep(140);
@@ -443,7 +445,7 @@ export class GalxaiClient {
       created_at: new Date().toISOString(),
     };
 
-    simulator.usages.unshift({
+    this.sim().usages.unshift({
       run_id: session.run_id,
       tenant_id: this.settings.tenantId,
       shard_id: shard.shard_id,

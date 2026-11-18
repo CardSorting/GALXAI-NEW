@@ -387,7 +387,7 @@ impl CmsOpsStore {
         let _guard = site_lock
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let _ = self.authorize_and_audit(
             slug,
             &mut state,

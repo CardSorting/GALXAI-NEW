@@ -29,7 +29,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = Self::resolve_session_user(&state, token)?;
         let customer_id = if actor.account_kind == AccountKind::Customer {
             actor
@@ -123,7 +123,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = Self::resolve_session_user(&state, token)?;
         let Some(idx) = state.tickets.iter().position(|t| t.ticket_id == ticket_id) else {
             return Err(FabricError::NotFound("ticket not found".to_string()));
@@ -180,7 +180,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,
@@ -240,7 +240,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = Self::resolve_session_user(&state, token)?;
         let reason = Self::bounded_text(&req.reason, "return reason", 1000)?;
         let ord = state
@@ -445,7 +445,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,
@@ -579,7 +579,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,
@@ -632,7 +632,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,
@@ -681,7 +681,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,

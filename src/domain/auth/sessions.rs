@@ -28,6 +28,10 @@ pub struct CreateScopedTokenRequest {
     #[serde(default)]
     pub scopes_override: Option<Vec<String>>,
     #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
+    #[serde(default)]
     pub expires_in_hours: Option<u64>,
 }
 
@@ -39,6 +43,10 @@ pub struct IssuedScopedTokenResponse {
     pub role_id: String,
     pub label: String,
     pub permissions: Vec<String>,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub tenant_application_id: Option<String>,
     pub bearer_token: String,
     pub expires_at: Option<String>,
     pub created_at: String,

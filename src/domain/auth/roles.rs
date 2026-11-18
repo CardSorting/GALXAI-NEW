@@ -230,6 +230,11 @@ pub fn required_platform_permission(method: &str, pathname: &str) -> Option<&'st
                 "accounts:write"
             })
         }
+        _ if pathname.starts_with("/v1/isolation/") => Some(if is_read {
+            "accounts:read"
+        } else {
+            "accounts:write"
+        }),
         _ => Some(if is_read {
             "runs:read"
         } else {

@@ -62,13 +62,14 @@ struct ActiveFlight {
 
 #[derive(Default)]
 struct CoordinatorInner {
-    flights: HashMap<(String, String), ActiveFlight>,
+    flights: HashMap<(String, String, String), ActiveFlight>,
     is_shutdown: bool,
 }
 
 /// Token held by the flight leader. On drop, ensures the in-flight registration is cleaned up.
 pub struct FlightLeaderGuard {
     tenant_id: String,
+    boundary_scope: String,
     key: String,
     leader_run_id: String,
     sync: Arc<FlightSync>,
@@ -97,8 +98,13 @@ impl FlightLeaderGuard {
                 self.sync.signal_all();
             }
         }
-        self.coordinator
-            .complete_leader(&self.tenant_id, &self.key, &self.leader_run_id, result);
+        self.coordinator.complete_leader_scoped(
+            &self.tenant_id,
+            &self.boundary_scope,
+            &self.key,
+            &self.leader_run_id,
+            result,
+        );
         self.completed = true;
     }
 
@@ -114,8 +120,12 @@ impl FlightLeaderGuard {
                 self.sync.signal_all();
             }
         }
-        self.coordinator
-            .bypass_leader(&self.tenant_id, &self.key, &self.leader_run_id);
+        self.coordinator.bypass_leader_scoped(
+            &self.tenant_id,
+            &self.boundary_scope,
+            &self.key,
+            &self.leader_run_id,
+        );
         self.completed = true;
     }
 
@@ -131,8 +141,13 @@ impl FlightLeaderGuard {
                 self.sync.signal_all();
             }
         }
-        self.coordinator
-            .fail_leader(&self.tenant_id, &self.key, &self.leader_run_id, error);
+        self.coordinator.fail_leader_scoped(
+            &self.tenant_id,
+            &self.boundary_scope,
+            &self.key,
+            &self.leader_run_id,
+            error,
+        );
         self.completed = true;
     }
 }
@@ -154,8 +169,12 @@ impl Drop for FlightLeaderGuard {
                     self.sync.signal_all();
                 }
             }
-            self.coordinator
-                .bypass_leader(&self.tenant_id, &self.key, &self.leader_run_id);
+            self.coordinator.bypass_leader_scoped(
+                &self.tenant_id,
+                &self.boundary_scope,
+                &self.key,
+                &self.leader_run_id,
+            );
         }
     }
 }
@@ -209,11 +228,16 @@ impl SingleFlightCoordinator {
     fn register_or_get_flight(
         &self,
         tenant_id: &str,
+        boundary_scope: &str,
         identity_key: &str,
         run_id: &str,
         stale_threshold: Duration,
     ) -> Option<(ActiveFlight, bool)> {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        let key_tuple = (
+            tenant_id.to_string(),
+            boundary_scope.to_string(),
+            identity_key.to_string(),
+        );
         let mut inner = self.flights.write();
         if inner.is_shutdown {
             return None;
@@ -251,7 +275,6 @@ impl SingleFlightCoordinator {
         }
     }
 
-    /// Async non-blocking coordination for Tokio workers (avoids parking blocking pool threads on Condvar).
     pub async fn enter_or_wait_async(
         &self,
         tenant_id: &str,
@@ -259,14 +282,32 @@ impl SingleFlightCoordinator {
         run_id: &str,
         timeout: Duration,
     ) -> FlightJoinResult {
-        let Some((active, is_leader)) =
-            self.register_or_get_flight(tenant_id, identity_key, run_id, Duration::from_secs(315))
-        else {
+        self.enter_or_wait_async_scoped(tenant_id, "", identity_key, run_id, timeout)
+            .await
+    }
+
+    /// Async non-blocking coordination scoped to `(tenant_id, boundary_scope, identity_key)`.
+    pub async fn enter_or_wait_async_scoped(
+        &self,
+        tenant_id: &str,
+        boundary_scope: &str,
+        identity_key: &str,
+        run_id: &str,
+        timeout: Duration,
+    ) -> FlightJoinResult {
+        let Some((active, is_leader)) = self.register_or_get_flight(
+            tenant_id,
+            boundary_scope,
+            identity_key,
+            run_id,
+            Duration::from_secs(315),
+        ) else {
             return FlightJoinResult::BypassOrFailed(None);
         };
         if is_leader {
             return FlightJoinResult::Leader(FlightLeaderGuard {
                 tenant_id: tenant_id.to_string(),
+                boundary_scope: boundary_scope.to_string(),
                 key: identity_key.to_string(),
                 leader_run_id: run_id.to_string(),
                 sync: active.sync,
@@ -321,7 +362,6 @@ impl SingleFlightCoordinator {
         }
     }
 
-    /// Coordinate execution with configurable stale eviction threshold.
     pub fn enter_or_wait_with_stale_threshold(
         &self,
         tenant_id: &str,
@@ -330,15 +370,40 @@ impl SingleFlightCoordinator {
         timeout: Duration,
         stale_threshold: Duration,
     ) -> FlightJoinResult {
-        let Some((active, is_leader)) =
-            self.register_or_get_flight(tenant_id, identity_key, run_id, stale_threshold)
-        else {
+        self.enter_or_wait_with_stale_threshold_scoped(
+            tenant_id,
+            "",
+            identity_key,
+            run_id,
+            timeout,
+            stale_threshold,
+        )
+    }
+
+    /// Coordinate execution with configurable stale eviction threshold and boundary scope.
+    pub fn enter_or_wait_with_stale_threshold_scoped(
+        &self,
+        tenant_id: &str,
+        boundary_scope: &str,
+        identity_key: &str,
+        run_id: &str,
+        timeout: Duration,
+        stale_threshold: Duration,
+    ) -> FlightJoinResult {
+        let Some((active, is_leader)) = self.register_or_get_flight(
+            tenant_id,
+            boundary_scope,
+            identity_key,
+            run_id,
+            stale_threshold,
+        ) else {
             return FlightJoinResult::BypassOrFailed(None);
         };
 
         if is_leader {
             FlightJoinResult::Leader(FlightLeaderGuard {
                 tenant_id: tenant_id.to_string(),
+                boundary_scope: boundary_scope.to_string(),
                 key: identity_key.to_string(),
                 leader_run_id: run_id.to_string(),
                 sync: active.sync,
@@ -387,9 +452,6 @@ impl SingleFlightCoordinator {
         }
     }
 
-    /// Complete a flight identifying the specific leader run ID.
-    /// Only removes the registration if this leader is still the active leader, preventing
-    /// late completions from obsolete leaders from evicting replacement leaders!
     pub fn complete_leader(
         &self,
         tenant_id: &str,
@@ -397,7 +459,22 @@ impl SingleFlightCoordinator {
         leader_run_id: &str,
         result: &NormalizedResult,
     ) {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        self.complete_leader_scoped(tenant_id, "", identity_key, leader_run_id, result);
+    }
+
+    pub fn complete_leader_scoped(
+        &self,
+        tenant_id: &str,
+        boundary_scope: &str,
+        identity_key: &str,
+        leader_run_id: &str,
+        result: &NormalizedResult,
+    ) {
+        let key_tuple = (
+            tenant_id.to_string(),
+            boundary_scope.to_string(),
+            identity_key.to_string(),
+        );
         let flight = {
             let mut inner = self.flights.write();
             if let Some(active) = inner.flights.get(&key_tuple) {
@@ -424,10 +501,22 @@ impl SingleFlightCoordinator {
         }
     }
 
-    /// Bypass a flight identifying the specific leader run ID.
-    /// Only removes the registration if this leader is still the active leader.
     pub fn bypass_leader(&self, tenant_id: &str, identity_key: &str, leader_run_id: &str) {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        self.bypass_leader_scoped(tenant_id, "", identity_key, leader_run_id);
+    }
+
+    pub fn bypass_leader_scoped(
+        &self,
+        tenant_id: &str,
+        boundary_scope: &str,
+        identity_key: &str,
+        leader_run_id: &str,
+    ) {
+        let key_tuple = (
+            tenant_id.to_string(),
+            boundary_scope.to_string(),
+            identity_key.to_string(),
+        );
         let flight = {
             let mut inner = self.flights.write();
             if let Some(active) = inner.flights.get(&key_tuple) {
@@ -454,8 +543,6 @@ impl SingleFlightCoordinator {
         }
     }
 
-    /// Fail a flight identifying the specific leader run ID.
-    /// Only removes the registration if this leader is still the active leader.
     pub fn fail_leader(
         &self,
         tenant_id: &str,
@@ -463,7 +550,22 @@ impl SingleFlightCoordinator {
         leader_run_id: &str,
         error: FabricError,
     ) {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        self.fail_leader_scoped(tenant_id, "", identity_key, leader_run_id, error);
+    }
+
+    pub fn fail_leader_scoped(
+        &self,
+        tenant_id: &str,
+        boundary_scope: &str,
+        identity_key: &str,
+        leader_run_id: &str,
+        error: FabricError,
+    ) {
+        let key_tuple = (
+            tenant_id.to_string(),
+            boundary_scope.to_string(),
+            identity_key.to_string(),
+        );
         let flight = {
             let mut inner = self.flights.write();
             if let Some(active) = inner.flights.get(&key_tuple) {
@@ -492,7 +594,11 @@ impl SingleFlightCoordinator {
 
     /// Complete a flight with successful execution result and notify all waiting requests.
     pub fn complete(&self, tenant_id: &str, identity_key: &str, result: &NormalizedResult) {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        let key_tuple = (
+            tenant_id.to_string(),
+            String::new(),
+            identity_key.to_string(),
+        );
         let flight = {
             let mut inner = self.flights.write();
             inner.flights.remove(&key_tuple)
@@ -513,7 +619,11 @@ impl SingleFlightCoordinator {
     /// (e.g. tool calls or non-reusable output) and that each waiter should bypass and
     /// execute independently using its own capacity lease.
     pub fn bypass(&self, tenant_id: &str, identity_key: &str) {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        let key_tuple = (
+            tenant_id.to_string(),
+            String::new(),
+            identity_key.to_string(),
+        );
         let flight = {
             let mut inner = self.flights.write();
             inner.flights.remove(&key_tuple)
@@ -532,7 +642,11 @@ impl SingleFlightCoordinator {
 
     /// Fail a flight with error and notify all waiting requests.
     pub fn fail(&self, tenant_id: &str, identity_key: &str, error: FabricError) {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        let key_tuple = (
+            tenant_id.to_string(),
+            String::new(),
+            identity_key.to_string(),
+        );
         let flight = {
             let mut inner = self.flights.write();
             inner.flights.remove(&key_tuple)
@@ -547,6 +661,43 @@ impl SingleFlightCoordinator {
             state.completed = true;
             flight.sync.signal_all();
         }
+    }
+
+    /// Aborts all active single-flight coalesced flights for a suspended/quarantined/fenced boundary.
+    pub fn abort_for_scope(&self, tenant_id: &str, boundary_scope: &str, reason: &str) -> usize {
+        let drained: Vec<ActiveFlight> = {
+            let mut inner = self.flights.write();
+            let matching: Vec<(String, String, String)> = inner
+                .flights
+                .keys()
+                .filter(|(t, b, _)| {
+                    t == tenant_id && (boundary_scope.is_empty() || b == boundary_scope)
+                })
+                .cloned()
+                .collect();
+            matching
+                .into_iter()
+                .filter_map(|k| inner.flights.remove(&k))
+                .collect()
+        };
+        let count = drained.len();
+        for flight in drained {
+            let mut state = match flight.sync.mu.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if !state.completed {
+                state.outcome = Some(FlightOutcome::Failure(FabricError::BoundaryUnavailable {
+                    boundary: "tenant_application".to_string(),
+                    entity_id: boundary_scope.to_string(),
+                    state: "fenced".to_string(),
+                    detail: reason.to_string(),
+                }));
+                state.completed = true;
+                flight.sync.signal_all();
+            }
+        }
+        count
     }
 
     /// Gracefully abort all active flights, awakening any active condvar/notify waiters with Bypass
@@ -579,7 +730,11 @@ impl SingleFlightCoordinator {
 
     /// Retrieve the leader run ID for an active flight, if present.
     pub fn in_flight_leader(&self, tenant_id: &str, identity_key: &str) -> Option<String> {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        let key_tuple = (
+            tenant_id.to_string(),
+            String::new(),
+            identity_key.to_string(),
+        );
         self.flights
             .read()
             .flights
@@ -589,7 +744,11 @@ impl SingleFlightCoordinator {
 
     /// Retrieve the count of waiters currently awaiting an active flight.
     pub fn waiters_count(&self, tenant_id: &str, identity_key: &str) -> usize {
-        let key_tuple = (tenant_id.to_string(), identity_key.to_string());
+        let key_tuple = (
+            tenant_id.to_string(),
+            String::new(),
+            identity_key.to_string(),
+        );
         if let Some(active) = self.flights.read().flights.get(&key_tuple) {
             let state = match active.sync.mu.lock() {
                 Ok(g) => g,

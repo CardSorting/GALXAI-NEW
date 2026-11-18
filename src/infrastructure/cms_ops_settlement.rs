@@ -33,7 +33,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,
@@ -127,7 +127,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let _ = self.authorize_and_audit(
             slug,
             &mut state,
@@ -144,42 +144,6 @@ impl CmsOpsStore {
         Ok(released)
     }
 
-    /// Sweeps expired stock reservations across all cached/active and persisted sites.
-    pub(crate) fn expire_all_reservations_impl(&self) -> Result<(usize, usize), FabricError> {
-        let mut slug_set: std::collections::BTreeSet<String> = {
-            let guard = self.states.read();
-            guard.keys().cloned().collect()
-        };
-        for key in self.r2.list_keys_with_prefix("cms/ops/") {
-            if let Some(rest) = key
-                .strip_prefix("cms/ops/")
-                .and_then(|s| s.strip_suffix("/state.json"))
-            {
-                if !rest.is_empty() && !rest.contains('/') {
-                    slug_set.insert(rest.to_string());
-                }
-            }
-        }
-        let mut sites_swept = 0usize;
-        let mut total_released = 0usize;
-        let now = Utc::now();
-        for slug in slug_set {
-            let site_lock = self.site_lock(&slug);
-            let _guard = site_lock
-                .lock()
-                .map_err(|p| FabricError::Internal(p.to_string()))?;
-            let _dist = self.lock_distributed_peers(&slug)?;
-            let mut state = self.load_for_write(&slug, "");
-            sites_swept += 1;
-            let released = Self::sweep_expired_reservations_inner(&mut state, now);
-            if released > 0 {
-                self.save_state(&slug, state)?;
-                total_released += released;
-            }
-        }
-        Ok((sites_swept, total_released))
-    }
-
     pub(crate) fn capture_payment_impl(
         &self,
         slug: &str,
@@ -191,7 +155,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,
@@ -356,7 +320,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, app_id);
+        let mut state = self.load_for_write(slug, app_id)?;
         let clean_ev = req.event_id.trim().to_string();
         if clean_ev.is_empty() {
             return Err(FabricError::BadRequest("event_id required".to_string()));
@@ -665,7 +629,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,
@@ -753,7 +717,7 @@ impl CmsOpsStore {
             .lock()
             .map_err(|p| FabricError::Internal(p.to_string()))?;
         let _dist = self.lock_distributed_peers(slug)?;
-        let mut state = self.load_for_write(slug, "");
+        let mut state = self.load_for_write(slug, "")?;
         let actor = self.authorize_and_audit(
             slug,
             &mut state,

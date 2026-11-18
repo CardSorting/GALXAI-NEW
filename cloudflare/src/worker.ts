@@ -389,9 +389,31 @@ export default {
       } catch {
         // transient container/network error falls through to release attempt & retry
       }
+      const existingAfter = await env.DB.prepare(
+        `SELECT status FROM execution_runs WHERE run_id = ?1 AND tenant_id = ?2 LIMIT 1`
+      )
+        .bind(run_id, tenant_id)
+        .first<{ status: string }>();
+      const curStatus = existingAfter?.status?.toUpperCase() ?? "";
+      if (["SUCCEEDED", "FAILED", "CANCELLED", "REJECTED", "UNKNOWN"].includes(curStatus)) {
+        msg.ack();
+        continue;
+      }
+      if ((msg.attempts ?? 1) >= 4) {
+        await env.DB.prepare(
+          `UPDATE execution_runs
+           SET status = 'FAILED', attempt_id = NULL, error_message = COALESCE(error_message, 'queue delivery attempts exhausted')
+           WHERE run_id = ?1 AND tenant_id = ?2 AND attempt_id = ?3
+             AND UPPER(status) NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'REJECTED', 'UNKNOWN')`
+        )
+          .bind(run_id, tenant_id, attemptId)
+          .run();
+        msg.ack();
+        continue;
+      }
       await env.DB.prepare(
         `UPDATE execution_runs SET status = 'DISPATCHED', attempt_id = NULL
-         WHERE run_id = ?1 AND tenant_id = ?2 AND attempt_id = ?3`
+         WHERE run_id = ?1 AND tenant_id = ?2 AND attempt_id = ?3 AND UPPER(status) = 'STREAMING'`
       )
         .bind(run_id, tenant_id, attemptId)
         .run();

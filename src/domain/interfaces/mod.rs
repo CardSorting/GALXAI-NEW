@@ -4,7 +4,9 @@
 //! is bound to a formal `I<ClassName>` contract in `src/domain/interfaces/`.
 
 mod cms_ops_bridge;
+mod isolation;
 pub use cms_ops_bridge::ICmsOpsBridge;
+pub use isolation::IIsolationRegistry;
 
 use chrono::{DateTime, Utc};
 
