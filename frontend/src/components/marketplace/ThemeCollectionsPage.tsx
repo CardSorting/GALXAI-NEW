@@ -1,7 +1,8 @@
 // [LAYER: UI]
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ArrowRight, Eye, Layers, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Eye, Layers, Plus, Sparkles } from "lucide-react";
 import { Link } from "react-router-dom";
+import { useToast } from "@/components/ui/Toast";
 import {
   BUILTIN_CMS_THEMES,
   THEME_CATEGORY_LABELS,
@@ -13,32 +14,72 @@ import {
   type ThemeVoteKind,
 } from "@/lib/cms-theme-catalog";
 import type { GalxaiClient } from "@/lib/galxai-client";
+import { extractMicroThemeFromFiles } from "@/lib/micro-cms-sync";
 import {
   buildThemeCollectionsUrl,
   buildThemeDetailUrl,
   buildThemeDirectoryUrl,
   buildThemePreviewUrl,
 } from "@/lib/routes";
+import type { BuilderApp } from "@/types/galxai";
 import {
   ThemeRatingBadge,
   ThemeSocialBar,
   ThemeWireframeMini,
   emptyCommunitySummary,
 } from "./ThemeCommunityWidgets";
+import { ThemeSiteContextBar } from "./ThemeSiteContextBar";
 
 export function ThemeCollectionsPage({
   collectionId,
   client,
+  apps = [],
+  selectedAppId = "",
+  onSelectTargetAppId,
+  onOpenInStudio,
+  onApplyThemeToApp,
+  onCreateAppFromTheme,
 }: {
   collectionId?: string;
   client: GalxaiClient;
+  apps?: BuilderApp[];
+  selectedAppId?: string;
+  onSelectTargetAppId?: (appId: string) => void;
+  onOpenInStudio?: (appId: string) => void;
+  onApplyThemeToApp?: (
+    appId: string,
+    theme: CmsThemeManifest,
+    seedMissing?: boolean,
+  ) => Promise<boolean>;
+  onCreateAppFromTheme?: (theme: CmsThemeManifest) => Promise<BuilderApp>;
 }) {
+  const { toast } = useToast();
   const [themes, setThemes] = useState<CmsThemeManifest[]>(BUILTIN_CMS_THEMES);
   const [overview, setOverview] = useState<ThemeMarketplaceOverview>(() =>
     buildLocalMarketplaceOverview(BUILTIN_CMS_THEMES),
   );
   const [summaries, setSummaries] = useState<Record<string, ThemeCommunitySummary>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [applyingId, setApplyingId] = useState<string | null>(null);
+  const targetApp = apps.find((a) => a.id === selectedAppId) ?? apps[0] ?? null;
+  const activeSiteThemeId = targetApp
+    ? extractMicroThemeFromFiles(targetApp.files).themeId || ""
+    : "";
+
+  const handleQuickUseTheme = async (theme: CmsThemeManifest) => {
+    setApplyingId(theme.theme_id);
+    try {
+      if (targetApp && onApplyThemeToApp) {
+        await onApplyThemeToApp(targetApp.id, theme, true);
+        toast({ title: `Applied "${theme.name}" to ${targetApp.name}`, tone: "success" });
+      } else if (onCreateAppFromTheme) {
+        const created = await onCreateAppFromTheme(theme);
+        onOpenInStudio?.(created.id);
+      }
+    } finally {
+      setApplyingId(null);
+    }
+  };
 
   useEffect(() => {
     let alive = true;
@@ -99,6 +140,12 @@ export function ThemeCollectionsPage({
   if (collectionId && activeCollection) {
     return (
       <div className="mx-auto max-w-7xl px-6 py-8 space-y-6">
+        <ThemeSiteContextBar
+          apps={apps}
+          selectedAppId={selectedAppId}
+          onSelectAppId={(id) => onSelectTargetAppId?.(id)}
+          onOpenInStudio={(id) => onOpenInStudio?.(id)}
+        />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -134,6 +181,7 @@ export function ThemeCollectionsPage({
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {collectionThemes.map((theme) => {
             const sum = summaries[theme.theme_id] ?? emptyCommunitySummary(theme.theme_id);
+            const isActiveOnSite = activeSiteThemeId === theme.theme_id;
             return (
               <div
                 key={theme.theme_id}
@@ -144,12 +192,19 @@ export function ThemeCollectionsPage({
                 </Link>
                 <div className="mt-3 flex items-start justify-between gap-2">
                   <div>
-                    <Link
-                      to={buildThemeDetailUrl(theme.theme_id)}
-                      className="text-sm font-semibold hover:underline"
-                    >
-                      {theme.name}
-                    </Link>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Link
+                        to={buildThemeDetailUrl(theme.theme_id)}
+                        className="text-sm font-semibold hover:underline"
+                      >
+                        {theme.name}
+                      </Link>
+                      {isActiveOnSite && (
+                        <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-500">
+                          Active on Site
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] text-muted-foreground">
                       {THEME_CATEGORY_LABELS[theme.category]} · {theme.marketplace.genre.replaceAll("_", " ")}
                     </div>
@@ -161,7 +216,7 @@ export function ThemeCollectionsPage({
                   />
                 </div>
                 <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">{theme.tagline}</p>
-                <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-border/60">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
                   <ThemeSocialBar
                     summary={sum}
                     busy={busyId === theme.theme_id}
@@ -176,12 +231,17 @@ export function ThemeCollectionsPage({
                     >
                       <Eye className="h-3 w-3" /> Demo
                     </Link>
-                    <Link
-                      to={buildThemeDetailUrl(theme.theme_id)}
-                      className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/20"
-                    >
-                      Details
-                    </Link>
+                    {(onApplyThemeToApp || onCreateAppFromTheme) && (
+                      <button
+                        type="button"
+                        disabled={applyingId === theme.theme_id}
+                        onClick={() => void handleQuickUseTheme(theme)}
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+                      >
+                        {targetApp ? <Check className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+                        <span>{applyingId === theme.theme_id ? "…" : targetApp ? "Apply" : "Start Site"}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -194,6 +254,12 @@ export function ThemeCollectionsPage({
 
   return (
     <div className="mx-auto max-w-7xl px-6 py-8 space-y-8">
+      <ThemeSiteContextBar
+        apps={apps}
+        selectedAppId={selectedAppId}
+        onSelectAppId={(id) => onSelectTargetAppId?.(id)}
+        onOpenInStudio={(id) => onOpenInStudio?.(id)}
+      />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-0.5 text-[11px] text-muted-foreground">

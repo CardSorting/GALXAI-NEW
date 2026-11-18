@@ -18,9 +18,11 @@ import { CmsSectionEditor } from "@/components/workspace/CmsSectionEditor";
 import { CmsStudioTopBar, type StudioSection } from "@/components/workspace/CmsStudioTopBar";
 import { CmsThemeGallery } from "@/components/workspace/CmsThemeGallery";
 import { manifestToMicroThemeConfig, templatePagesForManifest } from "@/lib/cms-theme-catalog";
+import { upgradeStandardCmsAppTsxIfApplicable } from "@/lib/cms-theme-client";
 import { resolveSiteNavigation } from "@/lib/cms-nav";
 import { getCmsLocaleSpec, normalizeCmsLocale } from "@/lib/cms-i18n";
 import {
+  applyMicroThemePatch,
   buildMicroStylesCss,
   createBlueprintPage,
   createDefaultSection,
@@ -132,6 +134,18 @@ export function CmsStudioPane({
     );
     if (syncCss) {
       onUpdateFile("src/styles.css", buildMicroStylesCss(nextTheme));
+      const curAppTsx = files.find((f) => f.path === "src/App.tsx");
+      if (
+        curAppTsx &&
+        !curAppTsx.readOnly &&
+        curAppTsx.content.includes("./micro/pages") &&
+        !curAppTsx.content.includes("cms-hero-specimen")
+      ) {
+        const upgraded = upgradeStandardCmsAppTsxIfApplicable(files).find(
+          (f) => f.path === "src/App.tsx",
+        );
+        if (upgraded) onUpdateFile("src/App.tsx", upgraded.content);
+      }
     }
   };
 
@@ -271,8 +285,11 @@ export function CmsStudioPane({
     if (patch.slug !== undefined) setSelectedSlug(patch.slug);
   };
 
-  const updateTheme = (patch: Partial<MicroThemeConfig>) => {
-    const nextTheme = { ...theme, ...patch };
+  const updateTheme = (
+    patch: Partial<MicroThemeConfig>,
+    resetToPreset = false,
+  ) => {
+    const nextTheme = applyMicroThemePatch(theme, patch, resetToPreset);
     commitOverlay(nextTheme, pages, true);
   };
 
@@ -700,7 +717,8 @@ export function CmsStudioPane({
             onPreviewLocaleChange?.(loc);
             onOpenPreview?.();
           }}
-          onUpdateTheme={updateTheme}
+          onUpdateTheme={(patch) => updateTheme(patch)}
+          onResetPreset={(presetPatch) => updateTheme(presetPatch, true)}
         />
       )}
       <BioQrModal target={qrTarget} onClose={() => setQrTarget(null)} />

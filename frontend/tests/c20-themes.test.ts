@@ -1,6 +1,8 @@
 // [LAYER: UI]
 import test from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
+import { buildPreviewHtml, transpileTsxToJs } from "../src/lib/app-builder.ts";
 import { GalxaiClient } from "../src/lib/galxai-client.ts";
 import {
   BUILTIN_CMS_THEMES,
@@ -14,6 +16,10 @@ import {
   themeBelongsToCollection,
 } from "../src/lib/cms-theme-catalog.ts";
 import { resetThemeCommunitySim } from "../src/lib/cms-theme-community-sim.ts";
+import {
+  renderThemeHeroSpecimenSvg,
+  resolveArtworkArchetype,
+} from "../src/lib/cms-theme-artwork.ts";
 import { buildSimulatedThemePreviewHtml } from "../src/lib/cms-theme-preview-html.ts";
 import {
   buildThemeCollectionsUrl,
@@ -23,12 +29,18 @@ import {
   parseThemeRoute,
 } from "../src/lib/routes.ts";
 import {
+  applyMicroThemePatch,
   buildMicroStylesCss,
+  computeContrastRatioMilli,
   createDefaultSection,
   extractMicroPagesFromFiles,
   extractMicroThemeFromFiles,
   serializeMicroPagesFile,
 } from "../src/lib/micro-cms-sync.ts";
+import {
+  applyThemeToBuilderAppLocally,
+  buildBuilderAppFromTheme,
+} from "../src/lib/workspace-theme-ops.ts";
 import { DEFAULT_SETTINGS } from "../src/lib/workspace-storage.ts";
 import type { AppFile, CmsPageOverlay } from "../src/types/galxai.ts";
 
@@ -325,11 +337,37 @@ test("Commission 20: marketplace community reactions, favorites, threaded review
   assert.ok(!afterDel.reviews.some((r) => r.comment_id === revA.comment_id));
   assert.ok(!afterDel.reviews.some((r) => r.comment_id === replyB.comment_id));
 
-  // Simulated HTML preview generation
+  // Enriched multi-band starter page flow + distinct layout HTML architectures
+  for (const theme of BUILTIN_CMS_THEMES) {
+    assert.ok(
+      theme.templates[0].sections.length >= 4,
+      `${theme.theme_id} home page should include full multi-band section flow`,
+    );
+    for (const tpl of theme.templates) {
+      assert.ok(
+        tpl.sections.length >= 1,
+        `${theme.theme_id}/${tpl.slug} should include starter sections`,
+      );
+    }
+  }
+
   const kinto = BUILTIN_CMS_THEMES.find((t) => t.theme_id === "kinto-ceramics")!;
   const html = buildSimulatedThemePreviewHtml(kinto, "catalog");
   assert.ok(html.includes("Kinto Ceramics"));
   assert.ok(html.includes("Tableware &amp; Objects"));
+  assert.ok(html.includes("promo-bar"));
+  assert.ok(html.includes("hero-split"));
+  assert.ok(html.includes("cta-banner"));
+  assert.ok(html.includes("page-flow-pager"));
+
+  const scriptum = BUILTIN_CMS_THEMES.find((t) => t.theme_id === "scriptum-resume")!;
+  assert.ok(buildSimulatedThemePreviewHtml(scriptum).includes("hero-masthead"));
+
+  const circuit = BUILTIN_CMS_THEMES.find((t) => t.theme_id === "circuit-hardware")!;
+  assert.ok(buildSimulatedThemePreviewHtml(circuit).includes("hero-spotlight"));
+
+  const aegis = BUILTIN_CMS_THEMES.find((t) => t.theme_id === "aegis-medical")!;
+  assert.ok(buildSimulatedThemePreviewHtml(aegis).includes("docs-rail"));
 
   // URL Schema helpers round-trip
   const dirUrl = buildThemeDirectoryUrl({
@@ -377,4 +415,110 @@ test("Commission 20: marketplace community reactions, favorites, threaded review
     appId: "app_1",
     lang: undefined,
   });
+
+  // Bespoke artwork archetypes + interactive preview controls (zero grey skeleton bars)
+  const monolith = BUILTIN_CMS_THEMES.find((t) => t.theme_id === "kinetic-monolith")!;
+  assert.equal(resolveArtworkArchetype(monolith), "architecture");
+  assert.equal(resolveArtworkArchetype(circuit), "hardware");
+  assert.ok(renderThemeHeroSpecimenSvg(monolith).includes("<svg"));
+  const monolithHtml = buildSimulatedThemePreviewHtml(monolith);
+  assert.ok(!monolithHtml.includes("vf-bars"));
+  assert.ok(monolithHtml.includes("spotlight-stage-art"));
+  assert.ok(monolithHtml.includes("data-gal-filter=\"featured\""));
+  assert.ok(monolithHtml.includes("preview-toast"));
+  const pricingTheme = BUILTIN_CMS_THEMES.find((t) =>
+    t.templates.some((tpl) =>
+      tpl.sections.some((s) => (s as { type?: string })?.type === "pricing_tiers"),
+    ),
+  );
+  assert.ok(pricingTheme, "catalog should include a theme with pricing_tiers");
+  const pricingTpl = pricingTheme.templates.find((tpl) =>
+    tpl.sections.some((s) => (s as { type?: string })?.type === "pricing_tiers"),
+  )!;
+  assert.ok(
+    buildSimulatedThemePreviewHtml(pricingTheme, pricingTpl.slug).includes("data-bill-mode=\"annual\""),
+  );
+  const splitTheme = BUILTIN_CMS_THEMES.find(
+    (t) =>
+      t.visual.hero_style === "split_asymmetric" ||
+      t.visual.layout_mode === "split_hero" ||
+      t.visual.layout_mode === "storefront_grid",
+  )!;
+  assert.ok(buildSimulatedThemePreviewHtml(splitTheme).includes("data-spec-tab=\"visual\""));
+});
+
+test("Zenith UX end-to-end theme engine: patch isolation, WCAG math, cold-start creation & SVG SPA transpilation", () => {
+  // 1. Contrast ratio calculation
+  assert.equal(computeContrastRatioMilli("#000000", "#ffffff"), 21000);
+  assert.ok(computeContrastRatioMilli("#777777", "#888888") < 4500);
+  assert.ok(computeContrastRatioMilli("#0f172a", "#f8fafc") >= 4500);
+
+  // 2. Patch isolation prevents customPalette/bodyFont/radiusCardPx shadowing
+  const editorial = BUILTIN_CMS_THEMES.find((t) => t.theme_id === "broadsheet-gazette")!;
+  const initialConfig = manifestToMicroThemeConfig(editorial);
+  assert.ok(initialConfig.customPalette, "Expected manifest customPalette");
+
+  const afterSurface = applyMicroThemePatch(initialConfig, { surface: "dark" });
+  assert.equal(afterSurface.surface, "dark");
+  assert.equal(afterSurface.customPalette?.bg, "#09090b");
+
+  const afterAccent = applyMicroThemePatch(afterSurface, { accentClass: "emerald" });
+  assert.equal(afterAccent.accentClass, "emerald");
+  assert.equal(afterAccent.customPalette?.accent, "#047857");
+
+  const afterFontRadius = applyMicroThemePatch(afterAccent, { font: "mono", radius: "pill" });
+  assert.equal(afterFontRadius.font, "mono");
+  assert.equal(afterFontRadius.bodyFont, undefined);
+  assert.equal(afterFontRadius.radius, "pill");
+  assert.equal(afterFontRadius.radiusCardPx, undefined);
+
+  const afterReset = applyMicroThemePatch(afterFontRadius, { surface: "paper" }, true);
+  assert.equal(afterReset.themeId, undefined);
+  assert.equal(afterReset.customPalette, undefined);
+
+  // 3. Cold-start builder app creation + non-destructive local apply + transpiled SVG SPA
+  const kinetic = BUILTIN_CMS_THEMES.find((t) => t.theme_id === "kinetic-monolith")!;
+  const { app: coldApp } = buildBuilderAppFromTheme(kinetic);
+  assert.equal(coldApp.versions.length, 1);
+  assert.ok(coldApp.versions[0].run_id.length > 0);
+  assert.ok(coldApp.files.some((f) => f.path === "press.runtime.json" && f.readOnly));
+  const pagesFile = coldApp.files.find((f) => f.path === "src/micro/pages.ts");
+  assert.ok(pagesFile);
+  assert.equal(extractMicroThemeFromFiles(coldApp.files).themeId, "kinetic-monolith");
+
+  // Mutate a user page before applying another theme to ensure user copy survives
+  const userEditedPages = extractMicroPagesFromFiles(coldApp.files).map((p, idx) =>
+    idx === 0 ? { ...p, title: "Founder Preserved Title" } : p,
+  );
+  const editedApp = {
+    ...coldApp,
+    files: coldApp.files.map((f) =>
+      f.path === "src/micro/pages.ts"
+        ? { ...f, content: serializeMicroPagesFile(extractMicroThemeFromFiles(coldApp.files), userEditedPages) }
+        : f,
+    ),
+  };
+
+  const bistro = BUILTIN_CMS_THEMES.find((t) => t.theme_id === "bistro-vermeil")!;
+  const { updatedApp, nextPages } = applyThemeToBuilderAppLocally(editedApp, bistro, {
+    seedMissingTemplates: false,
+  });
+  assert.equal(updatedApp.versions.length, 2);
+  assert.equal(updatedApp.activeVersion, 2);
+  assert.ok(updatedApp.versions[1].run_id.length > 0);
+  assert.equal(nextPages[0].title, "Founder Preserved Title");
+  assert.equal(extractMicroThemeFromFiles(updatedApp.files).themeId, "bistro-vermeil");
+  assert.ok(
+    updatedApp.files.find((f) => f.path === "src/styles.css")?.content.includes(".cms-hero-spotlight"),
+  );
+
+  // Generated src/App.tsx transpiles cleanly and preview harness includes SVG createElementNS
+  const appTsx = updatedApp.files.find((f) => f.path === "src/App.tsx")!;
+  const transpiled = transpileTsxToJs(appTsx.content);
+  assert.doesNotThrow(() => new vm.Script(transpiled));
+  assert.ok(transpiled.includes("cms-hero-specimen"));
+
+  const previewHtml = buildPreviewHtml(updatedApp.files, updatedApp.id, false);
+  assert.ok(previewHtml.includes('createElementNS("http://www.w3.org/2000/svg"'));
+  assert.ok(previewHtml.includes("cms-price-featured"));
 });

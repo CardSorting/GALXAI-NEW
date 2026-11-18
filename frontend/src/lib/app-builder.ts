@@ -17,7 +17,9 @@ import {
 } from "./cms-templates.ts";
 import { parseBioChatIntent } from "./cms-bio.ts";
 import { getCmsLocaleSpec, parseLocaleIntentFromPrompt } from "./cms-i18n.ts";
+import { BUILTIN_CMS_THEMES, manifestToMicroThemeConfig } from "./cms-theme-catalog.ts";
 import {
+  applyMicroThemePatch,
   buildMicroStylesCss,
   createBlueprintPage,
   createDefaultSection,
@@ -31,6 +33,7 @@ import {
   type MicroLayout,
   type MicroRadius,
   type MicroSurface,
+  type MicroThemeConfig,
 } from "./micro-cms-sync.ts";
 import { buildPreviewHtml, transpileTsxToJs } from "./tsx-preview.ts";
 
@@ -120,21 +123,33 @@ function mutateExistingApp(
     });
   }
 
-  const theme = extractMicroThemeFromFiles(nextFiles);
+  let theme = extractMicroThemeFromFiles(nextFiles);
   const pages = extractMicroPagesFromFiles(nextFiles);
   let themeChanged = false;
+  const themePatch: Partial<MicroThemeConfig> = {};
 
-  const surfaceMatch: [string, MicroSurface][] = [
-    ["dark", "dark"],
-    ["midnight", "dark"],
-    ["paper", "paper"],
-    ["warm", "paper"],
-    ["light", "light"],
-  ];
   if (!targetElement) {
+    const matchedManifest = BUILTIN_CMS_THEMES.find(
+      (m) =>
+        lower.includes(m.theme_id.toLowerCase()) ||
+        (lower.includes(m.name.toLowerCase()) &&
+          /\b(theme|apply|switch|style|use|make)\b/.test(lower)),
+    );
+    if (matchedManifest) {
+      theme = manifestToMicroThemeConfig(matchedManifest, theme);
+      themeChanged = true;
+    }
+
+    const surfaceMatch: [string, MicroSurface][] = [
+      ["dark", "dark"],
+      ["midnight", "dark"],
+      ["paper", "paper"],
+      ["warm", "paper"],
+      ["light", "light"],
+    ];
     for (const [kw, val] of surfaceMatch) {
       if (lower.includes(kw)) {
-        theme.surface = val;
+        themePatch.surface = val;
         themeChanged = true;
         break;
       }
@@ -149,7 +164,7 @@ function mutateExistingApp(
     ];
     for (const [kws, val] of accentMatch) {
       if (kws.some((kw) => lower.includes(kw))) {
-        theme.accentClass = val;
+        themePatch.accentClass = val;
         themeChanged = true;
         break;
       }
@@ -163,7 +178,7 @@ function mutateExistingApp(
     ];
     for (const [kw, val] of fontMatch) {
       if (lower.includes(kw)) {
-        theme.font = val;
+        themePatch.font = val;
         themeChanged = true;
         break;
       }
@@ -176,13 +191,17 @@ function mutateExistingApp(
     ];
     for (const [kw, val] of radiusMatch) {
       if (lower.includes(kw)) {
-        theme.radius = val;
+        themePatch.radius = val;
         themeChanged = true;
         break;
       }
     }
 
     const layoutMatch: [string[], MicroLayout][] = [
+      [["split hero", "split_hero"], "split_hero"],
+      [["magazine", "broadsheet"], "magazine"],
+      [["storefront", "storefront_grid", "lookbook"], "storefront_grid"],
+      [["studio bento", "studio_bento", "bento"], "studio_bento"],
       [["editorial layout", "single column", "editorial ink"], "editorial"],
       [["docs layout", "documentation layout", "technical docs"], "docs"],
       [["garden layout", "knowledge garden", "card matrix"], "garden"],
@@ -190,7 +209,7 @@ function mutateExistingApp(
     ];
     for (const [kws, val] of layoutMatch) {
       if (kws.some((kw) => lower.includes(kw))) {
-        theme.layout = val;
+        themePatch.layout = val;
         themeChanged = true;
         break;
       }
@@ -203,10 +222,14 @@ function mutateExistingApp(
     ];
     for (const [kws, val] of densityMatch) {
       if (kws.some((kw) => lower.includes(kw))) {
-        theme.density = val;
+        themePatch.density = val;
         themeChanged = true;
         break;
       }
+    }
+
+    if (Object.keys(themePatch).length > 0) {
+      theme = applyMicroThemePatch(theme, themePatch);
     }
   }
 

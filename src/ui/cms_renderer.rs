@@ -10,10 +10,10 @@ use crate::domain::cms::{
 use crate::plumbing::escape_html;
 use crate::ui::cms_feeds::render_seo_head_tags;
 use crate::ui::cms_nav::{
-    build_site_nav_plan, overview_route_href_with_lang, render_breadcrumb_html_with_lang,
-    render_docs_outline_html_with_lang, render_header_navigation_html_with_lang,
-    render_language_picker_html, render_page_stepper_html_with_lang,
-    render_structured_footer_html_with_lang,
+    build_site_nav_plan, overview_route_href_with_lang, page_route_href_with_lang,
+    render_breadcrumb_html_with_lang, render_docs_outline_html_with_lang,
+    render_header_navigation_html_with_lang, render_language_picker_html,
+    render_page_stepper_html_with_lang, render_structured_footer_html_with_lang,
 };
 pub(crate) use crate::ui::cms_renderer_sections::render_page_article_html;
 use crate::ui::cms_theme_css::{render_theme_vars_css, resolve_site_appearance, BASE_SITE_CSS};
@@ -232,21 +232,82 @@ pub(crate) fn render_published_site_html_with_locale(
         } else {
             format!("<section class=\"grid\" aria-label=\"Site pages\">{pages_html}</section>")
         };
-        format!(
-            "<section class=\"hero\"><div class=\"meta-row\"><span class=\"chip\">{}</span><span class=\"chip chip-muted\">HEAV3NS-PRESS • rev {}</span><span class=\"chip chip-muted\">{} · {layout_name}</span></div><h1>{}</h1><p class=\"hero-desc\">{}</p>{}</section>{pages_section}",
+        let primary_page_href = public_pages
+            .first()
+            .map(|p| page_route_href_with_lang(&p.slug, base_preview_href, nav_lang))
+            .unwrap_or_else(|| overview_href.clone());
+        let secondary_page_href = public_pages
+            .get(1)
+            .map(|p| page_route_href_with_lang(&p.slug, base_preview_href, nav_lang))
+            .unwrap_or_else(|| primary_page_href.clone());
+        let secondary_label = public_pages
+            .get(1)
+            .map(|p| escape_html(&p.badge))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Explore Pages".to_string());
+        let hero_cta_row = if !portal_base.is_empty() && base_preview_href.is_some() {
+            format!(
+                "<p class=\"hero-actions\"><a class=\"pager-btn pager-btn-primary\" href=\"{portal_base}?view=shop\">Shop &amp; Cart Portal</a><a class=\"pager-btn\" href=\"{portal_base}?view=track\">Track an Order</a><a class=\"pager-btn\" href=\"{portal_base}?view=orders\">Recent Orders</a></p>"
+            )
+        } else {
+            format!(
+                "<p class=\"hero-actions\"><a class=\"pager-btn pager-btn-primary\" href=\"{primary_page_href}\">Start Exploring &rarr;</a><a class=\"pager-btn\" href=\"{secondary_page_href}\">{secondary_label}</a></p>"
+            )
+        };
+        let hero_left = format!(
+            "<div class=\"hero-main\"><div class=\"meta-row\"><span class=\"chip\">{}</span><span class=\"chip chip-muted\">HEAV3NS-PRESS • rev {}</span><span class=\"chip chip-muted\">{} · {layout_name}</span></div><h1>{}</h1><p class=\"hero-desc\">{}</p>{hero_cta_row}</div>",
             escape_html(domain_label),
             app.micro_revision,
             escape_html(&app.model),
             escape_html(site_title),
             escape_html(site_subtitle),
-            if !portal_base.is_empty() && base_preview_href.is_some() {
-                format!(
-                    "<p class=\"hero-actions\"><a class=\"pager-btn pager-btn-primary\" href=\"{portal_base}?view=shop\">Shop &amp; Cart Portal</a><a class=\"pager-btn\" href=\"{portal_base}?view=track\">Track an Order</a><a class=\"pager-btn\" href=\"{portal_base}?view=orders\">Recent Orders</a></p>"
-                )
+        );
+        let hero_inner = if hero_style == "split_asymmetric"
+            || layout_name == "split_hero"
+            || layout_name == "studio_bento"
+            || layout_name == "storefront_grid"
+        {
+            let panel_items: String = public_pages
+                .iter()
+                .take(3)
+                .map(|p| {
+                    let href = page_route_href_with_lang(&p.slug, base_preview_href, nav_lang);
+                    format!(
+                        "<li class=\"hero-showcase-item\"><span><strong>{}</strong></span><a class=\"chip chip-muted\" href=\"{href}\">/{}</a></li>",
+                        escape_html(&p.title),
+                        escape_html(&p.slug),
+                    )
+                })
+                .collect();
+            let tid_lower = appearance.theme_id.to_ascii_lowercase();
+            let svg_body = if tid_lower.contains("monolith")
+                || tid_lower.contains("forma")
+                || tid_lower.contains("atelier")
+                || layout_name == "studio_bento"
+            {
+                "<polygon points=\"46,112 126,64 126,22 46,68\" fill=\"var(--surface)\" stroke=\"var(--text)\" stroke-opacity=\"0.6\" stroke-width=\"1.3\"/><polygon points=\"126,64 220,98 220,42 126,22\" fill=\"var(--accent)\" fill-opacity=\"0.2\" stroke=\"var(--accent)\" stroke-width=\"1.4\"/><polygon points=\"46,68 126,22 220,42 140,84\" fill=\"var(--accent2)\" fill-opacity=\"0.24\" stroke=\"var(--text)\" stroke-opacity=\"0.65\" stroke-width=\"1.1\"/><circle cx=\"294\" cy=\"58\" r=\"24\" stroke=\"var(--accent)\" stroke-dasharray=\"4 3\"/><circle cx=\"294\" cy=\"58\" r=\"5\" fill=\"var(--accent-solid)\"/>"
+            } else if tid_lower.contains("bistro")
+                || tid_lower.contains("botan")
+                || tid_lower.contains("solstice")
+                || tid_lower.contains("kinto")
+                || layout_name == "garden"
+            {
+                "<circle cx=\"252\" cy=\"65\" r=\"46\" fill=\"var(--accent)\" fill-opacity=\"0.14\" stroke=\"var(--accent)\" stroke-opacity=\"0.4\"/><path d=\"M76 110C84 72 118 42 162 24\" stroke=\"var(--accent)\" stroke-width=\"2.2\" stroke-linecap=\"round\"/><path d=\"M98 78C70 70 60 50 64 32C88 38 98 54 98 78Z\" fill=\"var(--accent)\" fill-opacity=\"0.24\" stroke=\"var(--accent)\" stroke-width=\"1.3\"/><path d=\"M126 56C150 48 164 62 160 80C138 80 126 70 126 56Z\" fill=\"var(--accent2)\" fill-opacity=\"0.26\" stroke=\"var(--accent2)\" stroke-width=\"1.3\"/>"
+            } else if layout_name == "editorial" || layout_name == "magazine" {
+                "<line x1=\"24\" y1=\"28\" x2=\"336\" y2=\"28\" stroke=\"var(--text)\" stroke-opacity=\"0.7\" stroke-width=\"1.8\"/><circle cx=\"262\" cy=\"72\" r=\"30\" stroke=\"var(--accent)\" stroke-width=\"1.4\"/><ellipse cx=\"262\" cy=\"72\" rx=\"14\" ry=\"30\" stroke=\"var(--accent2)\" stroke-width=\"1.1\"/><path d=\"M28 50H190M28 66H172M28 82H154M28 98H184\" stroke=\"var(--text)\" stroke-opacity=\"0.55\" stroke-width=\"1.8\" stroke-linecap=\"round\"/>"
             } else {
-                String::new()
-            },
-        )
+                "<path d=\"M16 98L76 68L130 82L196 36L262 52L338 20V116H16Z\" fill=\"var(--accent)\" fill-opacity=\"0.14\"/><path d=\"M16 98L76 68L130 82L196 36L262 52L338 20\" stroke=\"var(--accent)\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"196\" cy=\"36\" r=\"4.5\" fill=\"var(--accent2)\"/><circle cx=\"338\" cy=\"20\" r=\"4.5\" fill=\"var(--accent-solid)\"/>"
+            };
+            let panel_art = format!(
+                "<div class=\"hero-specimen-art\"><svg viewBox=\"0 0 360 130\" width=\"100%\" height=\"100%\" fill=\"none\" aria-hidden=\"true\">{svg_body}</svg></div>"
+            );
+            format!(
+                "<div class=\"hero-split-grid\">{hero_left}<aside class=\"hero-showcase-panel\" aria-label=\"Page flow overview\"><div class=\"hero-showcase-kicker\">Site Architecture · {layout_name}</div>{panel_art}<ul class=\"hero-showcase-list\">{panel_items}</ul></aside></div>"
+            )
+        } else {
+            hero_left
+        };
+        format!("<section class=\"hero\">{hero_inner}</section>{pages_section}")
     };
 
     let footer_html = render_structured_footer_html_with_lang(

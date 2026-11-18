@@ -19,7 +19,8 @@ import {
   ShieldCheck,
   Sun,
 } from "lucide-react";
-import { APP_ROUTES } from "@/lib/routes";
+import { BUILTIN_CMS_THEMES } from "@/lib/cms-theme-catalog";
+import { APP_ROUTES, buildThemeDetailUrl } from "@/lib/routes";
 import { resolveBackendPath } from "@/lib/site-urls";
 import { cn } from "@/lib/utils";
 import type { BuilderApp, NavSection } from "@/types/galxai";
@@ -341,16 +342,34 @@ export function CommandPalette({
       },
     ];
 
-    const all = [...appItems, ...navItems, ...actionItems];
     const q = query.trim().toLowerCase();
+    const themeItems: CommandItem[] =
+      q.length >= 2 && onNavigateRoute
+        ? BUILTIN_CMS_THEMES.filter((t) => {
+            const hay = `${t.name} ${t.theme_id} ${t.tagline} ${t.marketplace.genre} ${t.marketplace.professions.join(" ")} ${t.tags.join(" ")}`.toLowerCase();
+            return hay.includes(q);
+          })
+            .slice(0, 6)
+            .map((t) => ({
+              id: `theme-${t.theme_id}`,
+              group: "Actions" as const,
+              label: `Theme: ${t.name}`,
+              hint: `${t.marketplace.genre.replaceAll("_", " ")} · Live Preview`,
+              icon: Palette,
+              onSelect: () => onNavigateRoute(buildThemeDetailUrl(t.theme_id)),
+            }))
+        : [];
+
+    const all = [...appItems, ...navItems, ...actionItems];
     if (!q) return all;
-    return all.filter(
+    const filtered = all.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
         (item.hint && item.hint.toLowerCase().includes(q)) ||
         item.group.toLowerCase().includes(q),
     );
-  }, [apps, activeAppId, theme, query, onNavigate, onSelectApp, onOpenWorkspaceAction, onToggleTheme, onRefreshFabric]);
+    return [...filtered, ...themeItems];
+  }, [apps, activeAppId, theme, query, onNavigate, onSelectApp, onNavigateRoute, onOpenWorkspaceAction, onToggleTheme, onRefreshFabric]);
 
   useEffect(() => {
     setActiveIndex(0);

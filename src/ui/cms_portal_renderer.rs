@@ -5,7 +5,7 @@ use axum::response::Html;
 
 use crate::domain::cms::{find_cms_locale, negotiate_cms_locale, CmsAppRecord};
 use crate::plumbing::escape_html;
-use crate::ui::cms_theme_css::resolve_effective_micro_theme;
+use crate::ui::cms_theme_css::resolve_site_appearance;
 
 /// Renders the per-site Customer Auth + Staff Admin RBAC Enterprise Portal (`/v1/cms/sites/:slug/portal`).
 pub fn render_cms_portal_html(
@@ -14,51 +14,24 @@ pub fn render_cms_portal_html(
     requested_lang: Option<&str>,
     accept_lang: Option<&str>,
 ) -> Html<String> {
-    let theme = resolve_effective_micro_theme(app);
+    let appearance = resolve_site_appearance(app);
     let active_code = negotiate_cms_locale(
         requested_lang,
         accept_lang,
-        theme.default_locale.as_deref(),
-        &theme.enabled_locales,
+        appearance.default_locale.as_deref(),
+        &appearance.enabled_locales,
     );
     let locale_spec = find_cms_locale(active_code);
     let dir_attr = if locale_spec.rtl { "rtl" } else { "ltr" };
 
-    let dark = theme.surface == "dark";
-    let (bg, card, text, muted, border) = if dark {
-        (
-            "#0b0f19",
-            "#111827",
-            "#f8fafc",
-            "#94a3b8",
-            "rgba(148,163,184,0.22)",
-        )
-    } else if theme.surface == "paper" {
-        (
-            "#fbf9f5",
-            "#ffffff",
-            "#1c1917",
-            "#57534e",
-            "rgba(28,25,23,0.14)",
-        )
-    } else {
-        (
-            "#f8fafc",
-            "#ffffff",
-            "#0f172a",
-            "#47534e",
-            "rgba(15,23,42,0.12)",
-        )
-    };
-    let accent = match theme.accent_class.as_str() {
-        "emerald" => "#047857",
-        "rose" => "#be123c",
-        "amber" => "#b45309",
-        "violet" => "#6d28d9",
-        _ => "#4f46e5",
-    };
+    let bg = appearance.palette.bg.as_str();
+    let card = appearance.palette.surface.as_str();
+    let text = appearance.palette.text.as_str();
+    let muted = appearance.palette.muted.as_str();
+    let border = appearance.palette.border.as_str();
+    let accent = appearance.palette.accent_solid.as_str();
 
-    let site_title = escape_html(theme.site_title.as_deref().unwrap_or(&app.name));
+    let site_title = escape_html(appearance.site_title.as_deref().unwrap_or(&app.name));
     let slug_escaped = escape_html(slug);
     let slug_json = crate::plumbing::html::safe_script_json(&slug);
 

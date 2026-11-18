@@ -36,6 +36,7 @@ import {
   setThemeVoteSim,
   toggleCommentHelpfulSim,
 } from "./cms-theme-community-sim.ts";
+import { buildCmsAppTsxSource } from "./cms-app-source.ts";
 import { buildMicroStylesCss } from "./micro-cms-presets.ts";
 import {
   extractMicroThemeFromFiles,
@@ -427,10 +428,28 @@ export class CmsThemeClientOps {
   }
 }
 
+/**
+ * Refreshes standard generated `src/App.tsx` (importing `./micro/pages`) on theme mutations
+ * while leaving custom user components untouched.
+ */
+export function upgradeStandardCmsAppTsxIfApplicable(files: AppFile[]): AppFile[] {
+  const updatedAppSource = buildCmsAppTsxSource();
+  return files.map((f) => {
+    if (
+      f.path === "src/App.tsx" &&
+      !f.readOnly &&
+      f.content.includes("./micro/pages")
+    ) {
+      return { ...f, content: updatedAppSource };
+    }
+    return f;
+  });
+}
+
 function replaceOverlayFiles(files: AppFile[], pagesTs: string, stylesCss: string): AppFile[] {
   let seenPages = false;
   let seenCss = false;
-  const next = files.map((f) => {
+  const next = upgradeStandardCmsAppTsxIfApplicable(files).map((f) => {
     if (f.path === "src/micro/pages.ts") {
       seenPages = true;
       return { ...f, content: pagesTs };

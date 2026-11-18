@@ -4,9 +4,13 @@ import {
   buildCmsCommerceHeaderControls,
   buildCmsContactChatRuntimeSource,
   buildCmsExplorerAndFooterSection,
-  buildCmsExtendedSectionRendererSource,
   buildCmsMobileChromeSection,
 } from "./cms-app-chrome.ts";
+import {
+  buildCmsActiveArticleJsxSource,
+  buildCmsAppThemeVisualHelpersSource,
+  buildCmsExtendedSectionsJsxSource,
+} from "./cms-app-sections-source.ts";
 import {
   buildCmsOrderRuntimeSource,
   buildCmsOrderStatusSection,
@@ -90,6 +94,9 @@ export function App(): React.ReactElement {
   const [searchBarOpen, setSearchBarOpen] = useState<boolean>(false);
   const [showAllDirectory, setShowAllDirectory] = useState<boolean>(false);
   const [openFaq, setOpenFaq] = useState<string | null>(null);
+  const [billingAnnual, setBillingAnnual] = useState<boolean>(false);
+  const [galleryFilter, setGalleryFilter] = useState<string>("all");
+  const [expandAllFaq, setExpandAllFaq] = useState<boolean>(false);
   const [ctaClicked, setCtaClicked] = useState<string | null>(null);
   const [shareTarget, setShareTarget] = useState<{ label: string; href: string } | null>(null);
   const [chatMsgs, setChatMsgs] = useState<{ id: string; from: "owner" | "visitor"; text: string }[]>([
@@ -277,177 +284,9 @@ ${buildCmsOrderRuntimeSource()}
   );
   const directoryExpanded = showAllDirectory || Boolean(query.trim()) || activeGroup !== "all" || filteredPages.length <= 6;
   const visibleDirectoryPages = directoryExpanded ? filteredPages : filteredPages.slice(0, 6);
+${buildCmsAppThemeVisualHelpersSource()}
 
-  const activeArticle = activePage ? (
-    <div className="space-y-3">
-      {activePage.slug !== homeSlug && (
-        <nav aria-label="Breadcrumb" className="cms-muted flex flex-wrap items-center gap-1.5 text-xs">
-          <button type="button" onClick={() => navigateTo(homeSlug)} className="hover:opacity-80 font-medium">
-            {MICRO_THEME.siteTitle}
-          </button>
-          {activePage.nav_group && (
-            <>
-              <span className="opacity-70">/</span>
-              <span>{activePage.nav_group}</span>
-            </>
-          )}
-          <span className="opacity-70">/</span>
-          <span className="font-semibold">{activePage.title}</span>
-        </nav>
-      )}
-      <section className="cms-surface border p-6 sm:p-8 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-4">
-          <span className="accent-badge rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
-            {activePage.badge}
-          </span>
-          <span className="cms-muted font-mono text-[11px]">
-            /{activePage.slug}
-          </span>
-        </div>
-        <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-          {activePage.title}
-        </h2>
-        <p className="cms-muted mt-3 max-w-3xl text-base leading-relaxed">
-          {activePage.summary}
-        </p>
-        <div className="mt-6 grid gap-4 border-t border-current/10 pt-6 text-sm leading-relaxed">
-          {activePage.body.map((para: string, idx: number) => (
-            <p key={idx} className="leading-7">
-              {para}
-            </p>
-          ))}
-        </div>
-        {(activePage.sections ?? []).map((sec: CmsSectionBlock) => (
-          <div key={sec.id} className="mt-8 border-t border-current/10 pt-6 space-y-3">
-            <h3 className="text-sm font-semibold tracking-tight">{sec.heading}</h3>
-            {sec.type === "stats" && (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {sec.items.map((item, idx) => (
-                  <div key={idx} className="cms-surface border p-4">
-                    <div className="cms-muted text-[11px] font-medium">{item.label}</div>
-                    <div className="mt-1 text-xl font-bold tracking-tight">{item.value}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-            {sec.type === "cards" && (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {sec.items.map((item, idx) => (
-                  <div key={idx} className="cms-surface border p-4 space-y-1.5">
-                    <span className="accent-badge inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold">
-                      {item.tag}
-                    </span>
-                    <div className="text-sm font-semibold">{item.title}</div>
-                    <p className="cms-muted text-xs leading-relaxed">{item.description}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-            {sec.type === "faq" && (
-              <div className="space-y-2">
-                {sec.items.map((item, idx) => {
-                  const faqKey = sec.id + "_" + idx;
-                  const isOpen = openFaq === faqKey;
-                  return (
-                    <div key={idx} className="cms-surface border p-3.5">
-                      <button
-                        type="button"
-                        aria-expanded={isOpen}
-                        onClick={() => setOpenFaq(isOpen ? null : faqKey)}
-                        className="flex w-full items-center justify-between text-left text-xs font-semibold"
-                      >
-                        <span>{item.question}</span>
-                        <span className="cms-muted font-mono">{isOpen ? "−" : "+"}</span>
-                      </button>
-                      {isOpen && (
-                        <p className="cms-muted mt-2 text-xs leading-relaxed">{item.answer}</p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {sec.type === "cta" && (
-              <div className="cms-surface border p-5 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <div className="text-sm font-semibold">{sec.heading}</div>
-                  <p className="cms-muted mt-0.5 text-xs">{sec.subtext}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCtaClicked(sec.id)}
-                  className="accent-btn px-4 py-2 text-xs font-semibold shadow-xs"
-                >
-                  {ctaClicked === sec.id ? "Ready to Publish ✓" : sec.buttonLabel}
-                </button>
-              </div>
-            )}
-            {sec.type === "links" && (
-              <div className="mx-auto max-w-md space-y-4 text-center py-2">
-                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full text-lg font-bold text-white shadow-sm accent-btn">
-                  {(sec.heading || MICRO_THEME.siteTitle).slice(0, 2).toUpperCase()}
-                </div>
-                <div>
-                  <h3 className="text-base font-bold">{sec.heading}</h3>
-                  {sec.handle && <div className="text-xs font-semibold opacity-80">{sec.handle}</div>}
-                  {sec.bio && <p className="cms-muted mt-1 text-xs">{sec.bio}</p>}
-                </div>
-                <div className="space-y-2.5 text-left">
-                  {(sec.items || []).map((link: any) => {
-                    const cleanHref = safeHref(link.href);
-                    return (
-                    <div key={link.id} className="flex items-stretch gap-2">
-                      <a
-                        href={cleanHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="cms-surface flex flex-1 min-w-0 items-center justify-between gap-3 border px-4 py-3 text-sm font-medium transition hover:opacity-90"
-                      >
-                        <span className="truncate">{link.label}</span>
-                        <span className="cms-badge shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase">
-                          {link.platform} ↗
-                        </span>
-                      </a>
-                      <button
-                        type="button"
-                        aria-label={"Share QR / NFC for " + link.label}
-                        onClick={() => setShareTarget({ label: link.label, href: cleanHref })}
-                        className="cms-surface border px-3 text-[11px] font-bold uppercase tracking-wide hover:opacity-80"
-                      >
-                        QR
-                      </button>
-                    </div>
-                  );})}
-                  {shareTarget && (
-                    <div className="cms-surface border p-4 text-center space-y-2">
-                      <div className="flex items-center justify-between text-xs font-semibold">
-                        <span>{shareTarget.label}</span>
-                        <button type="button" onClick={() => setShareTarget(null)} className="opacity-70 hover:opacity-100">✕</button>
-                      </div>
-                      <p className="cms-muted break-all text-[11px]">{shareTarget.href}</p>
-                      <div className="flex justify-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => { try { navigator.clipboard?.writeText(shareTarget.href); } catch {} }}
-                          className="accent-btn px-3 py-1 text-[11px] font-semibold"
-                        >
-                          Copy URL
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  {(!sec.items || sec.items.length === 0) && (
-                    <p className="cms-muted text-center text-xs">
-                      Chat with the builder to add your social accounts (e.g. "add instagram @handle").
-                    </p>
-                  )}
-                </div>
-              </div>
-            )}
-            ${buildCmsExtendedSectionRendererSource()}
-          </div>
-        ))}
-        {activePage && (activePage.slug === "contact" || activePage.slug.startsWith("contact-")) && (
+${buildCmsActiveArticleJsxSource(buildCmsExtendedSectionsJsxSource())}
           <div className="cms-surface border overflow-hidden mt-4">
             <div className="flex items-center justify-between border-b border-current/10 px-4 py-3">
               <div className="flex items-center gap-2.5">
@@ -581,9 +420,14 @@ ${buildCmsOrderRuntimeSource()}
   );
 
   return (
-    <div className="cms-shell min-h-screen flex flex-col" dir={isRtlLocale ? "rtl" : "ltr"} data-layout={activeLayout} data-density={MICRO_THEME.density || "comfortable"}>
+    <div className="cms-shell min-h-screen flex flex-col" dir={isRtlLocale ? "rtl" : "ltr"} data-layout={activeLayout} data-density={MICRO_THEME.density || "comfortable"} data-header-style={activeHeaderStyle} data-footer-style={activeFooterStyle} data-hero-style={activeHeroStyle} data-theme-id={MICRO_THEME.themeId || ""}>
+      {isStorefrontHero && (
+        <div className="cms-promo-bar">
+          ✦ {MICRO_THEME.siteTitle} · New Season Showcase &amp; Instant Storefront Checkout
+        </div>
+      )}
       <header className="cms-surface cms-header sticky top-0 z-20 border-b px-4 sm:px-6 py-3 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 sm:gap-4">
+        <div className="cms-header-inner mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
             onClick={() => navigateTo(homeSlug, true)}

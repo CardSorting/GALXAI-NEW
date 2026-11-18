@@ -6,15 +6,15 @@ use std::collections::HashSet;
 
 use chrono::Utc;
 
+use crate::core::cms_theme_overlay::serialize_theme_overlay_files;
 use crate::domain::{
     build_marketplace_overview, cluster_themes_kmeans, profile_site_content, recommend_themes,
-    resolve_tokens_with_overrides, validate_theme_overrides, ApplySiteThemeRequest, CmsAppFile,
-    CmsAppRecord, CmsFileLayer, CmsPageOverlay, FabricError, PressRuntimeManifest,
-    PreviewSiteThemeRequest, RollbackSiteThemeRequest, SiteThemeBinding, SiteThemeSnapshot,
-    SiteThemeStateResponse, ThemeCatalogQuery, ThemeCompatibilityStatus, ThemeEventKind,
-    ThemeManifest, ThemeMarketplaceOverview, ThemeRecommendation, ThemeRecommendationRequest,
-    ThemeSemVer, ThemeStyleCluster, ThemeUserOverrides, ENGINE_COMPAT_VERSION,
-    THEME_SCHEMA_VERSION_CURRENT,
+    validate_theme_overrides, ApplySiteThemeRequest, CmsAppRecord, CmsPageOverlay, FabricError,
+    PressRuntimeManifest, PreviewSiteThemeRequest, RollbackSiteThemeRequest, SiteThemeBinding,
+    SiteThemeSnapshot, SiteThemeStateResponse, ThemeCatalogQuery, ThemeCompatibilityStatus,
+    ThemeEventKind, ThemeManifest, ThemeMarketplaceOverview, ThemeRecommendation,
+    ThemeRecommendationRequest, ThemeSemVer, ThemeStyleCluster, ThemeUserOverrides,
+    ENGINE_COMPAT_VERSION, THEME_SCHEMA_VERSION_CURRENT,
 };
 use crate::execution::HeavensFabric;
 
@@ -214,118 +214,6 @@ fn merge_overrides(
         next.enabled_locales = p.enabled_locales.clone();
     }
     next
-}
-
-fn serialize_theme_overlay_files(
-    app_name: &str,
-    app_desc: &str,
-    manifest: &ThemeManifest,
-    overrides: &ThemeUserOverrides,
-    pages: &[CmsPageOverlay],
-) -> Vec<CmsAppFile> {
-    let (pal, typ, vis) = resolve_tokens_with_overrides(manifest, overrides);
-    let site_title = overrides
-        .site_title
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(app_name);
-    let subtitle = overrides
-        .subtitle
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(app_desc);
-
-    let mut theme_obj = serde_json::json!({
-        "siteTitle": site_title,
-        "subtitle": subtitle,
-        "accentClass": pal.accent_key,
-        "surface": pal.surface_mode,
-        "font": typ.font_preset,
-        "radius": vis.radius_preset,
-        "layout": vis.layout_mode,
-        "density": vis.density,
-        "headerStyle": vis.header_style,
-        "footerStyle": vis.footer_style,
-        "heroStyle": vis.hero_style,
-        "shadowStyle": vis.shadow_style,
-        "maxWidthPx": vis.max_width_px,
-        "gridMinColPx": vis.grid_min_col_px,
-        "radiusCardPx": vis.radius_card_px,
-        "radiusHeroPx": vis.radius_hero_px,
-        "radiusButtonPx": vis.radius_button_px,
-        "mobileBpPx": vis.mobile_bp_px,
-        "tabletBpPx": vis.tablet_bp_px,
-        "headingFont": typ.heading_font,
-        "bodyFont": typ.body_font,
-        "themeId": manifest.theme_id,
-        "themeVersion": manifest.version,
-        "customPalette": {
-            "bg": pal.bg,
-            "surface": pal.surface,
-            "surface2": pal.surface_2,
-            "border": pal.border,
-            "text": pal.text,
-            "muted": pal.muted,
-            "accent": pal.accent_solid,
-            "accentPrimary": pal.accent,
-            "accentSecondary": pal.accent_secondary,
-            "accentSoft": pal.surface_2,
-            "accentText": pal.accent_solid,
-            "heroTitleStart": pal.hero_title_start,
-            "heroTitleEnd": pal.hero_title_end
-        }
-    });
-    if let Some(ref loc) = overrides.default_locale {
-        theme_obj["defaultLocale"] = serde_json::json!(loc);
-    }
-    if let Some(ref locs) = overrides.enabled_locales {
-        theme_obj["enabledLocales"] = serde_json::json!(locs);
-    }
-
-    let pages_json = serde_json::to_string_pretty(pages).unwrap_or_else(|_| "[]".to_string());
-    let theme_json = serde_json::to_string_pretty(&theme_obj).unwrap_or_else(|_| "{}".to_string());
-    let pages_ts = format!(
-        "// HEAV3NS-MICRO Page & Theme Overlay (edits here never mutate HEAV3NS-PRESS core)\nexport const MICRO_THEME = {theme_json};\n\nexport const CMS_PAGES = {pages_json};\n"
-    );
-
-    let (pad, gap) = match vis.density.as_str() {
-        "compact" => ("1.15rem", "0.9rem"),
-        "airy" => ("2.1rem", "1.65rem"),
-        _ => ("1.6rem", "1.25rem"),
-    };
-    let styles_css = format!(
-        "/* HEAV3NS-MICRO Theme Variables ({id} v{ver}) */\n:root {{\n  --cms-bg: {bg};\n  --cms-surface: {surface};\n  --cms-border: {border};\n  --cms-text: {text};\n  --cms-muted: {muted};\n  --cms-accent: {accent};\n  --cms-accent-soft: {soft};\n  --cms-accent-text: {accent};\n  --cms-radius: {radius}px;\n  --cms-font: {font};\n  --cms-font-heading: {hfont};\n  --cms-pad: {pad};\n  --cms-gap: {gap};\n  --cms-max-w: {max_w}px;\n}}\n",
-        id = manifest.theme_id,
-        ver = manifest.version,
-        bg = pal.bg,
-        surface = pal.surface,
-        border = pal.border,
-        text = pal.text,
-        muted = pal.muted,
-        accent = pal.accent_solid,
-        soft = pal.surface_2,
-        radius = vis.radius_card_px,
-        font = typ.body_font,
-        hfont = typ.heading_font,
-        max_w = vis.max_width_px,
-    );
-
-    vec![
-        CmsAppFile {
-            path: "src/micro/pages.ts".to_string(),
-            content: pages_ts,
-            language: "tsx".to_string(),
-            read_only: false,
-            layer: CmsFileLayer::MicroOverlay,
-        },
-        CmsAppFile {
-            path: "src/styles.css".to_string(),
-            content: styles_css,
-            language: "css".to_string(),
-            read_only: false,
-            layer: CmsFileLayer::ReactClient,
-        },
-    ]
 }
 
 fn templates_to_pages(manifest: &ThemeManifest) -> Vec<CmsPageOverlay> {

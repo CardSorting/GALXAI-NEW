@@ -7,8 +7,9 @@ use std::collections::HashSet;
 use chrono::Utc;
 
 use crate::domain::types::{
-    validate_micro_files, validate_tenant_ownership, CmsAppFile, CmsAppRecord, CmsFileLayer,
-    CmsPageOverlay, FabricError, SiteThemeBinding, PRESS_RUNTIME_PATH,
+    builtin_theme_catalog, validate_css_token_value, validate_micro_files,
+    validate_tenant_ownership, CmsAppFile, CmsAppRecord, CmsFileLayer, CmsPageOverlay, FabricError,
+    SiteThemeBinding, ThemeUserOverrides, PRESS_RUNTIME_PATH,
 };
 use crate::infrastructure::press_bridge::Heav3nsPressBridge;
 
@@ -148,6 +149,47 @@ impl Heav3nsPressBridge {
             return;
         };
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&rest[..=end]) {
+            if let Some(tid) = val
+                .get("themeId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && validate_css_token_value("themeId", s).is_ok())
+            {
+                if tid != binding.theme_id {
+                    binding.theme_id = tid.to_string();
+                    binding.theme_version = val
+                        .get("themeVersion")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("1.0.0")
+                        .to_string();
+                    binding.overrides = ThemeUserOverrides {
+                        site_title: binding.overrides.site_title.clone(),
+                        subtitle: binding.overrides.subtitle.clone(),
+                        default_locale: binding.overrides.default_locale.clone(),
+                        enabled_locales: binding.overrides.enabled_locales.clone(),
+                        ..ThemeUserOverrides::default()
+                    };
+                }
+            }
+
+            let base_manifest = builtin_theme_catalog()
+                .into_iter()
+                .find(|m| m.theme_id == binding.theme_id);
+
+            let valid_opt = |field: &str, v: Option<&str>, base: Option<&str>| -> Option<String> {
+                let s = v?.trim();
+                if s.is_empty() || validate_css_token_value(field, s).is_err() {
+                    return None;
+                }
+                if base.is_some_and(|b| b == s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                }
+            };
+
             if let Some(s) = val
                 .get("siteTitle")
                 .and_then(|v| v.as_str())
@@ -181,6 +223,103 @@ impl Heav3nsPressBridge {
                 if !list.is_empty() {
                     binding.overrides.enabled_locales = Some(list);
                 }
+            }
+
+            binding.overrides.surface_mode = valid_opt(
+                "surface",
+                val.get("surface").and_then(|v| v.as_str()),
+                base_manifest
+                    .as_ref()
+                    .map(|m| m.palette.surface_mode.as_str()),
+            );
+            binding.overrides.accent_key = valid_opt(
+                "accentClass",
+                val.get("accentClass").and_then(|v| v.as_str()),
+                base_manifest
+                    .as_ref()
+                    .map(|m| m.palette.accent_key.as_str()),
+            );
+            binding.overrides.font_preset = valid_opt(
+                "font",
+                val.get("font").and_then(|v| v.as_str()),
+                base_manifest
+                    .as_ref()
+                    .map(|m| m.typography.font_preset.as_str()),
+            );
+            binding.overrides.radius_preset = valid_opt(
+                "radius",
+                val.get("radius").and_then(|v| v.as_str()),
+                base_manifest
+                    .as_ref()
+                    .map(|m| m.visual.radius_preset.as_str()),
+            );
+            binding.overrides.layout_mode = valid_opt(
+                "layout",
+                val.get("layout").and_then(|v| v.as_str()),
+                base_manifest
+                    .as_ref()
+                    .map(|m| m.visual.layout_mode.as_str()),
+            );
+            binding.overrides.density = valid_opt(
+                "density",
+                val.get("density").and_then(|v| v.as_str()),
+                base_manifest.as_ref().map(|m| m.visual.density.as_str()),
+            );
+            binding.overrides.header_style = valid_opt(
+                "headerStyle",
+                val.get("headerStyle").and_then(|v| v.as_str()),
+                base_manifest
+                    .as_ref()
+                    .map(|m| m.visual.header_style.as_str()),
+            );
+            binding.overrides.footer_style = valid_opt(
+                "footerStyle",
+                val.get("footerStyle").and_then(|v| v.as_str()),
+                base_manifest
+                    .as_ref()
+                    .map(|m| m.visual.footer_style.as_str()),
+            );
+
+            if let Some(cp) = val.get("customPalette").and_then(|v| v.as_object()) {
+                binding.overrides.bg = valid_opt(
+                    "bg",
+                    cp.get("bg").and_then(|v| v.as_str()),
+                    base_manifest.as_ref().map(|m| m.palette.bg.as_str()),
+                );
+                binding.overrides.surface = valid_opt(
+                    "surface",
+                    cp.get("surface").and_then(|v| v.as_str()),
+                    base_manifest.as_ref().map(|m| m.palette.surface.as_str()),
+                );
+                binding.overrides.text = valid_opt(
+                    "text",
+                    cp.get("text").and_then(|v| v.as_str()),
+                    base_manifest.as_ref().map(|m| m.palette.text.as_str()),
+                );
+                binding.overrides.muted = valid_opt(
+                    "muted",
+                    cp.get("muted").and_then(|v| v.as_str()),
+                    base_manifest.as_ref().map(|m| m.palette.muted.as_str()),
+                );
+                binding.overrides.accent_solid = valid_opt(
+                    "accent_solid",
+                    cp.get("accent").and_then(|v| v.as_str()),
+                    base_manifest
+                        .as_ref()
+                        .map(|m| m.palette.accent_solid.as_str()),
+                );
+                binding.overrides.accent = valid_opt(
+                    "accent",
+                    cp.get("accentPrimary").and_then(|v| v.as_str()),
+                    base_manifest.as_ref().map(|m| m.palette.accent.as_str()),
+                );
+                binding.overrides.accent_secondary = valid_opt(
+                    "accent_secondary",
+                    cp.get("accentSecondary").and_then(|v| v.as_str()),
+                    base_manifest
+                        .as_ref()
+                        .map(|m| m.palette.accent_secondary.as_str()),
+                );
             }
         }
     }

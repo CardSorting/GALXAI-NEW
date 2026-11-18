@@ -1,15 +1,18 @@
 // [LAYER: UI]
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
+  Check,
   Columns2,
   Eye,
   Layers,
+  Plus,
   Search,
   Sparkles,
   X,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useToast } from "@/components/ui/Toast";
 import { CmsThemeCompareModal } from "@/components/workspace/CmsThemeCompareModal";
 import {
   BUILTIN_CMS_THEMES,
@@ -25,6 +28,7 @@ import {
   type ThemeVoteKind,
 } from "@/lib/cms-theme-catalog";
 import type { GalxaiClient } from "@/lib/galxai-client";
+import { extractMicroThemeFromFiles } from "@/lib/micro-cms-sync";
 import {
   buildThemeCollectionsUrl,
   buildThemeDetailUrl,
@@ -33,6 +37,7 @@ import {
   parseThemeQueryParams,
 } from "@/lib/routes";
 import { cn } from "@/lib/utils";
+import type { BuilderApp } from "@/types/galxai";
 import {
   ThemePaginationBar,
   ThemeRatingBadge,
@@ -40,16 +45,57 @@ import {
   ThemeWireframeMini,
   emptyCommunitySummary,
 } from "./ThemeCommunityWidgets";
+import { ThemeSiteContextBar } from "./ThemeSiteContextBar";
 
-export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
+export function ThemesMarketplacePage({
+  client,
+  apps = [],
+  selectedAppId = "",
+  onSelectTargetAppId,
+  onOpenInStudio,
+  onApplyThemeToApp,
+  onCreateAppFromTheme,
+}: {
+  client: GalxaiClient;
+  apps?: BuilderApp[];
+  selectedAppId?: string;
+  onSelectTargetAppId?: (appId: string) => void;
+  onOpenInStudio?: (appId: string) => void;
+  onApplyThemeToApp?: (
+    appId: string,
+    theme: CmsThemeManifest,
+    seedMissing?: boolean,
+  ) => Promise<boolean>;
+  onCreateAppFromTheme?: (theme: CmsThemeManifest) => Promise<BuilderApp>;
+}) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { toast } = useToast();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const targetApp = apps.find((a) => a.id === selectedAppId) ?? apps[0] ?? null;
+  const activeSiteThemeId = targetApp
+    ? extractMicroThemeFromFiles(targetApp.files).themeId || ""
+    : "";
+  const [applyingId, setApplyingId] = useState<string | null>(null);
 
   const urlParams = useMemo(() => parseThemeQueryParams(location.search), [location.search]);
   const [searchDraft, setSearchDraft] = useState(urlParams.q ?? "");
   useEffect(() => {
     setSearchDraft(urlParams.q ?? "");
   }, [urlParams.q]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const [overview, setOverview] = useState<ThemeMarketplaceOverview>(() =>
     buildLocalMarketplaceOverview(BUILTIN_CMS_THEMES),
@@ -113,6 +159,12 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
     try {
       const next = await client.themes.setThemeVote(themeId, vote);
       setSummaries((prev) => ({ ...prev, [themeId]: next }));
+    } catch (err) {
+      toast({
+        title: "Vote not saved",
+        description: err instanceof Error ? err.message : "Request failed",
+        tone: "error",
+      });
     } finally {
       setBusyId(null);
     }
@@ -127,8 +179,31 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
       if (effectiveParams.favorites_only && !favorited) {
         setThemes((prev) => prev.filter((t) => t.theme_id !== themeId));
       }
+    } catch (err) {
+      toast({
+        title: "Favorite not saved",
+        description: err instanceof Error ? err.message : "Request failed",
+        tone: "error",
+      });
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleQuickUseTheme = async (theme: CmsThemeManifest) => {
+    setApplyingId(theme.theme_id);
+    try {
+      if (targetApp && onApplyThemeToApp) {
+        await onApplyThemeToApp(targetApp.id, theme, true);
+        toast({ title: `Applied "${theme.name}" to ${targetApp.name}`, tone: "success" });
+      } else if (onCreateAppFromTheme) {
+        const created = await onCreateAppFromTheme(theme);
+        onOpenInStudio?.(created.id);
+      } else {
+        navigate(buildThemeDetailUrl(theme.theme_id));
+      }
+    } finally {
+      setApplyingId(null);
     }
   };
 
@@ -204,12 +279,17 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
           <div className="relative flex-1 min-w-[220px]">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
             <input
+              ref={searchInputRef}
               type="search"
               value={searchDraft}
               onChange={(e) => setSearchDraft(e.target.value)}
-              placeholder="Search genres, professions, layouts (e.g., Medical, Ceramics, SaaS, Bistro, Resume)..."
-              className="h-9 w-full rounded-lg border border-border bg-background pl-9 pr-3 text-sm"
+              placeholder="Search genres, professions, layouts (press / to focus)..."
+              aria-label="Search marketplace themes"
+              className="h-9 w-full rounded-lg border border-border bg-background pl-9 pr-9 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
+            <kbd className="pointer-events-none absolute right-2.5 top-2 hidden sm:inline-block rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              /
+            </kbd>
           </div>
           <button
             type="submit"
@@ -389,6 +469,14 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
         </div>
       </div>
 
+      {/* Target Site Context Bar */}
+      <ThemeSiteContextBar
+        apps={apps}
+        selectedAppId={selectedAppId}
+        onSelectAppId={(id) => onSelectTargetAppId?.(id)}
+        onOpenInStudio={(id) => onOpenInStudio?.(id)}
+      />
+
       {/* Compare Bar */}
       {comparePair.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/40 bg-primary/5 px-4 py-2.5 text-xs">
@@ -396,15 +484,15 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
             <Columns2 className="h-4 w-4 text-primary" />
             <span>
               Comparing{" "}
-              <strong>{comparePair.map((t) => t.name).join(" vs ")}</strong> ({comparePair.length}/2)
+              <strong>{comparePair.map((t) => t.name).join(" vs ")}</strong> ({comparePair.length}/3)
             </span>
           </div>
           <div className="flex items-center gap-2">
-            {comparePair.length === 2 && (
+            {comparePair.length >= 2 && (
               <button
                 type="button"
                 onClick={() => setShowCompare(true)}
-                className="rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground"
+                className="rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground cursor-pointer"
               >
                 Open Side-by-Side Compare
               </button>
@@ -412,7 +500,7 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
             <button
               type="button"
               onClick={() => setCompareIds([])}
-              className="rounded-md border border-border px-2 py-1 text-muted-foreground hover:text-foreground"
+              className="rounded-md border border-border px-2 py-1 text-muted-foreground hover:text-foreground cursor-pointer"
             >
               Clear
             </button>
@@ -440,10 +528,14 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
           {themes.map((theme) => {
             const sum = summaries[theme.theme_id] ?? emptyCommunitySummary(theme.theme_id);
             const isCompared = compareIds.includes(theme.theme_id);
+            const isActiveOnSite = activeSiteThemeId === theme.theme_id;
             return (
               <article
                 key={theme.theme_id}
-                className="flex flex-col justify-between rounded-xl border border-border bg-card p-4 shadow-sm hover:border-primary/40 transition-colors"
+                className={cn(
+                  "flex flex-col justify-between rounded-xl border bg-card p-4 shadow-sm hover:border-primary/40 transition-colors",
+                  isActiveOnSite ? "border-emerald-500/60" : "border-border",
+                )}
               >
                 <div>
                   <Link to={buildThemeDetailUrl(theme.theme_id)} className="block">
@@ -452,12 +544,19 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
 
                   <div className="mt-3 flex items-start justify-between gap-2">
                     <div>
-                      <Link
-                        to={buildThemeDetailUrl(theme.theme_id)}
-                        className="text-base font-semibold hover:underline"
-                      >
-                        {theme.name}
-                      </Link>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Link
+                          to={buildThemeDetailUrl(theme.theme_id)}
+                          className="text-base font-semibold hover:underline"
+                        >
+                          {theme.name}
+                        </Link>
+                        {isActiveOnSite && (
+                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-500">
+                            Active on Site
+                          </span>
+                        )}
+                      </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                         <span>{THEME_CATEGORY_LABELS[theme.category]}</span>
                         <span>·</span>
@@ -501,11 +600,11 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
                         setCompareIds((prev) =>
                           prev.includes(theme.theme_id)
                             ? prev.filter((id) => id !== theme.theme_id)
-                            : [...prev.slice(-1), theme.theme_id],
+                            : [...prev.slice(-2), theme.theme_id],
                         )
                       }
                       className={cn(
-                        "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors",
+                        "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
                         isCompared
                           ? "border-primary bg-primary/10 text-primary"
                           : "border-border text-muted-foreground hover:text-foreground",
@@ -515,19 +614,28 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <Link
                       to={buildThemeDetailUrl(theme.theme_id)}
-                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted"
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-border px-2 py-1.5 text-xs font-medium hover:bg-muted"
                     >
-                      View Details
+                      Details
                     </Link>
                     <Link
                       to={buildThemePreviewUrl(theme.theme_id)}
-                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-primary px-2 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
                     >
-                      <Eye className="h-3.5 w-3.5" /> Live Demo
+                      <Eye className="h-3.5 w-3.5" /> Demo
                     </Link>
+                    <button
+                      type="button"
+                      disabled={applyingId === theme.theme_id}
+                      onClick={() => void handleQuickUseTheme(theme)}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+                    >
+                      {targetApp ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                      <span>{applyingId === theme.theme_id ? "…" : targetApp ? "Apply" : "Start"}</span>
+                    </button>
                   </div>
                 </div>
               </article>
@@ -542,10 +650,10 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
         onPerPageChange={(pp) => updateUrlParams({ per_page: pp, page: 1 }, false)}
       />
 
-      {showCompare && comparePair.length === 2 && (
+      {showCompare && comparePair.length >= 2 && (
         <CmsThemeCompareModal
-          themes={[comparePair[0], comparePair[1]]}
-          activeThemeId=""
+          themes={comparePair}
+          activeThemeId={activeSiteThemeId}
           onClose={() => setShowCompare(false)}
           onPreview={(t) => {
             setShowCompare(false);
@@ -553,7 +661,7 @@ export function ThemesMarketplacePage({ client }: { client: GalxaiClient }) {
           }}
           onApply={(t) => {
             setShowCompare(false);
-            navigate(buildThemeDetailUrl(t.theme_id));
+            void handleQuickUseTheme(t);
           }}
           onRemove={(id) => {
             setCompareIds((prev) => prev.filter((item) => item !== id));

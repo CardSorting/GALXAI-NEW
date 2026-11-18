@@ -10,6 +10,7 @@ import {
   templatePagesForManifest,
   type CmsThemeManifest,
 } from "@/lib/cms-theme-catalog";
+import { buildSimulatedThemePreviewHtml } from "@/lib/cms-theme-preview-html";
 import { buildMicroStylesCss, serializeMicroPagesFile, type MicroThemeConfig } from "@/lib/micro-cms-sync";
 import { PREVIEW_IFRAME_SANDBOX } from "@/lib/preview-sandbox";
 import { cn } from "@/lib/utils";
@@ -47,6 +48,42 @@ export function CmsThemePreviewModal({
     setSelectedSlug("");
   }, [theme?.theme_id]);
 
+  useEffect(() => {
+    if (!theme) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (!onSelectTheme || allThemes.length < 2) return;
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        const idx = allThemes.findIndex((t) => t.theme_id === theme.theme_id);
+        if (idx >= 0) {
+          e.preventDefault();
+          const delta = e.key === "ArrowRight" ? 1 : -1;
+          const next = allThemes[(idx + delta + allThemes.length) % allThemes.length];
+          if (next) onSelectTheme(next);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [theme, allThemes, onClose, onSelectTheme]);
+
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.data && typeof ev.data === "object" && ev.data.type === "galxai-preview-page") {
+        const nextSlug = String(ev.data.slug ?? "");
+        if (nextSlug) setSelectedSlug(nextSlug);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
   const rawPagesToRender = useMemo(() => {
     if (!theme) return [];
     const demoPages: CmsPageOverlay[] = theme.templates.map((t) => ({
@@ -64,6 +101,9 @@ export function CmsThemePreviewModal({
 
   const previewHtml = useMemo(() => {
     if (!theme) return "";
+    if (previewMode === "demo") {
+      return buildSimulatedThemePreviewHtml(theme, selectedSlug || theme.templates[0]?.slug);
+    }
     const pagesToRender =
       selectedSlug && rawPagesToRender.some((p) => p.slug === selectedSlug)
         ? [
@@ -73,13 +113,7 @@ export function CmsThemePreviewModal({
         : rawPagesToRender;
     const candidateTheme = manifestToMicroThemeConfig(
       theme,
-      previewMode === "site"
-        ? currentMicroTheme
-        : {
-            ...currentMicroTheme,
-            siteTitle: theme.name,
-            subtitle: theme.tagline,
-          },
+      currentMicroTheme,
     );
     const pagesTs = serializeMicroPagesFile(candidateTheme, pagesToRender);
     const stylesCss = buildMicroStylesCss(candidateTheme);
@@ -105,7 +139,7 @@ export function CmsThemePreviewModal({
       });
     }
     return buildPreviewHtml(virtualFiles, `theme_preview_${theme.theme_id}`, false);
-  }, [theme, previewMode, sitePages, currentMicroTheme, files]);
+  }, [theme, previewMode, rawPagesToRender, selectedSlug, currentMicroTheme, files]);
 
   if (!theme) return null;
   const missingTemplates = templatePagesForManifest(theme, sitePages);
@@ -253,7 +287,7 @@ export function CmsThemePreviewModal({
             >
               <iframe
                 title={`${theme.name} live preview`}
-                sandbox={PREVIEW_IFRAME_SANDBOX}
+                sandbox={previewMode === "demo" ? "allow-scripts" : PREVIEW_IFRAME_SANDBOX}
                 srcDoc={previewHtml}
                 className="h-full w-full border-0"
               />
@@ -282,6 +316,38 @@ export function CmsThemePreviewModal({
                 ))}
               </div>
             </div>
+
+            {!isActiveTheme && (
+              <div className="rounded-lg border border-border bg-card p-2.5 space-y-1.5 text-[11px]">
+                <h4 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Changes vs Current Site
+                </h4>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Layout</span>
+                  <span className="font-mono text-right truncate">
+                    {currentMicroTheme.layout || "showcase"} → {theme.visual.layout_mode}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Surface</span>
+                  <span className="font-mono text-right truncate">
+                    {currentMicroTheme.surface} → {theme.palette.surface_mode}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Typography</span>
+                  <span className="font-mono text-right truncate">
+                    {currentMicroTheme.font} → {theme.typography.font_preset}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Hero</span>
+                  <span className="font-mono text-right truncate">
+                    {currentMicroTheme.heroStyle || "split_asymmetric"} → {theme.visual.hero_style || "split_asymmetric"}
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div>
               <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5 flex items-center gap-1">

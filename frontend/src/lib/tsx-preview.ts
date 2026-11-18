@@ -498,13 +498,18 @@ export function buildPreviewHtml(
       if (__tagLower === "script" || __tagLower === "iframe" || __tagLower === "object" || __tagLower === "embed" || __tagLower === "base" || __tagLower === "meta") {
         return document.createComment("blocked-tag:" + __tagLower);
       }
-      var el = document.createElement(vnode.tag);
+      var __svgTags = { svg: 1, path: 1, circle: 1, rect: 1, line: 1, polygon: 1, polyline: 1, ellipse: 1, g: 1, defs: 1, lineargradient: 1, radialgradient: 1, stop: 1 };
+      var __isSvg = Boolean(__svgTags[__tagLower]);
+      var el = __isSvg
+        ? document.createElementNS("http://www.w3.org/2000/svg", vnode.tag)
+        : document.createElement(vnode.tag);
       var props = vnode.props || {};
       Object.keys(props).forEach(function(k) {
         var v = props[k];
         if (k === "key" || k === "children" || k === "dangerouslySetInnerHTML" || v === undefined || v === null) return;
         if (k === "className") {
-          el.className = String(v);
+          if (__isSvg) el.setAttribute("class", String(v));
+          else el.className = String(v);
         } else if (k === "htmlFor") {
           el.setAttribute("for", String(v));
         } else if (k === "onChange" && (vnode.tag === "input" || vnode.tag === "textarea") && typeof v === "function") {
@@ -585,18 +590,19 @@ export function buildPreviewHtml(
           return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
         };
         var __t = MICRO_THEME || {};
+        var __cp = (__t && typeof __t.customPalette === "object" && __t.customPalette) ? __t.customPalette : null;
         var __accents = { indigo: "#4f46e5", emerald: "#047857", rose: "#be123c", amber: "#b45309", violet: "#6d28d9" };
         var __acKey = Object.keys(__accents).find(function(k) { return String(__t.accentClass || "").indexOf(k) !== -1; }) || "indigo";
-        var __ac = __accents[__acKey];
+        var __ac = (__cp && __cp.accent) || __accents[__acKey];
         var __dark = __t.surface === "dark";
         var __paper = __t.surface === "paper";
-        var __bg = __dark ? "#080c14" : (__paper ? "#fbf9f5" : "#f8fafc");
-        var __card = __dark ? "#101726" : "#ffffff";
-        var __fg = __dark ? "#f1f5f9" : "#0f172a";
-        var __muted = __dark ? "#94a3b8" : "#475569";
-        var __bd = __dark ? "rgba(148,163,184,0.2)" : "rgba(15,23,42,0.12)";
-        var __rad = __t.radius === "sharp" ? "4px" : (__t.radius === "pill" ? "22px" : "14px");
-        var __font = __t.font === "serif" ? "Georgia,serif" : (__t.font === "mono" ? "ui-monospace,monospace" : "system-ui,-apple-system,sans-serif");
+        var __bg = (__cp && __cp.bg) || (__dark ? "#080c14" : (__paper ? "#fbf9f5" : "#f8fafc"));
+        var __card = (__cp && __cp.surface) || (__dark ? "#101726" : "#ffffff");
+        var __fg = (__cp && __cp.text) || (__dark ? "#f1f5f9" : "#0f172a");
+        var __muted = (__cp && __cp.muted) || (__dark ? "#94a3b8" : "#475569");
+        var __bd = (__cp && __cp.border) || (__dark ? "rgba(148,163,184,0.2)" : "rgba(15,23,42,0.12)");
+        var __rad = typeof __t.radiusCardPx === "number" ? __t.radiusCardPx + "px" : (__t.radius === "sharp" ? "4px" : (__t.radius === "pill" ? "22px" : "14px"));
+        var __font = __t.bodyFont || (__t.font === "serif" ? "Georgia,serif" : (__t.font === "mono" ? "ui-monospace,monospace" : "system-ui,-apple-system,sans-serif"));
         var __layout = __t.layout || "showcase";
         var __pad = __t.density === "compact" ? "14px" : (__t.density === "airy" ? "26px" : "18px");
         var __maxW = __layout === "editorial" ? "740px" : "1040px";

@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import {
   ThemeRatingBadge,
   ThemeSocialBar,
+  ThemeWireframeMini,
   emptyCommunitySummary,
 } from "@/components/marketplace/ThemeCommunityWidgets";
 import {
@@ -93,67 +94,7 @@ export function CmsThemeGalleryCard({
           )}
         </div>
 
-        <div
-          className="p-3 border space-y-2"
-          style={{
-            backgroundColor: theme.palette.surface,
-            borderColor: theme.palette.border,
-            borderRadius: `${theme.visual.radius_card_px}px`,
-          }}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div
-              className="text-sm font-bold truncate"
-              style={{ fontFamily: theme.typography.heading_font }}
-            >
-              {theme.name}
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              {[
-                theme.palette.bg,
-                theme.palette.accent_solid,
-                theme.palette.accent,
-                theme.palette.text,
-              ].map((hex, i) => (
-                <span
-                  key={i}
-                  className="h-2.5 w-2.5 rounded-full border border-black/20"
-                  style={{ backgroundColor: hex }}
-                />
-              ))}
-            </div>
-          </div>
-          <div
-            className={cn(
-              "grid gap-1.5",
-              theme.visual.layout_mode === "docs"
-                ? "grid-cols-[44px_1fr]"
-                : theme.visual.layout_mode === "editorial" ||
-                    theme.visual.layout_mode === "magazine"
-                  ? "grid-cols-1"
-                  : "grid-cols-2",
-            )}
-          >
-            <div
-              className="h-6 rounded border px-1.5 flex items-center text-[9px]"
-              style={{ borderColor: theme.palette.border, color: theme.palette.muted }}
-            >
-              {theme.visual.layout_mode}
-            </div>
-            {theme.visual.layout_mode !== "editorial" &&
-              theme.visual.layout_mode !== "magazine" && (
-                <div
-                  className="h-6 rounded px-1.5 flex items-center justify-center text-[9px] font-semibold text-white"
-                  style={{
-                    backgroundColor: theme.palette.accent_solid,
-                    borderRadius: `${Math.min(theme.visual.radius_button_px, 12)}px`,
-                  }}
-                >
-                  {theme.templates.length} templates
-                </div>
-              )}
-          </div>
-        </div>
+        <ThemeWireframeMini theme={theme} />
       </div>
 
       {/* Metadata, Professions, Templates & Actions */}

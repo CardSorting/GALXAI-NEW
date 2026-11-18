@@ -308,7 +308,11 @@ pub(crate) fn render_page_sections_html(sections: &[serde_json::Value]) -> Strin
                         .or_else(|| item.get("description"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    out.push_str("<details class=\"faq-item\"><summary>");
+                    out.push_str("<details class=\"faq-item\"");
+                    if out.matches("class=\"faq-item\"").count() == 1 {
+                        out.push_str(" open");
+                    }
+                    out.push_str("><summary>");
                     out.push_str(&escape_html(q));
                     out.push_str("</summary><p>");
                     out.push_str(&escape_html(a));
@@ -383,16 +387,23 @@ pub(crate) fn render_page_sections_html(sections: &[serde_json::Value]) -> Strin
                 out.push_str("</ol>");
             } else if kind == "gallery" {
                 out.push_str("<div class=\"gallery-grid\">");
-                for item in items {
+                for (g_idx, item) in items.iter().enumerate() {
                     let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
                     let caption = item.get("caption").and_then(|v| v.as_str()).unwrap_or("");
                     let aspect = item
                         .get("aspect")
                         .and_then(|v| v.as_str())
                         .unwrap_or("16:9");
+                    let plate_svg = match g_idx % 3 {
+                        0 => "<svg viewBox=\"0 0 320 140\" width=\"100%\" height=\"100%\" fill=\"none\" aria-hidden=\"true\"><circle cx=\"238\" cy=\"46\" r=\"48\" fill=\"var(--accent)\" fill-opacity=\"0.16\"/><rect x=\"36\" y=\"26\" width=\"156\" height=\"86\" rx=\"8\" fill=\"var(--surface)\" stroke=\"var(--border)\"/><path d=\"M54 88L96 54L132 76L174 44\" stroke=\"var(--accent)\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
+                        1 => "<svg viewBox=\"0 0 320 140\" width=\"100%\" height=\"100%\" fill=\"none\" aria-hidden=\"true\"><path d=\"M20 104Q95 28 164 82T300 32\" stroke=\"var(--accent)\" stroke-width=\"2.4\" stroke-linecap=\"round\"/><path d=\"M20 116Q108 62 178 96T300 66\" stroke=\"var(--accent2)\" stroke-opacity=\"0.55\" stroke-width=\"1.6\" stroke-dasharray=\"4 4\"/><rect x=\"186\" y=\"76\" width=\"98\" height=\"42\" rx=\"7\" fill=\"var(--surface)\" stroke=\"var(--border)\"/></svg>",
+                        _ => "<svg viewBox=\"0 0 320 140\" width=\"100%\" height=\"100%\" fill=\"none\" aria-hidden=\"true\"><polygon points=\"92,114 160,24 228,114\" fill=\"var(--accent)\" fill-opacity=\"0.16\" stroke=\"var(--accent)\" stroke-width=\"1.6\"/><circle cx=\"160\" cy=\"82\" r=\"20\" fill=\"var(--surface)\" stroke=\"var(--accent2)\" stroke-width=\"1.6\"/></svg>",
+                    };
                     out.push_str("<div class=\"gallery-plate\"><div class=\"gallery-swatch\">");
+                    out.push_str(plate_svg);
+                    out.push_str("<span class=\"aspect-tag\">");
                     out.push_str(&escape_html(aspect));
-                    out.push_str("</div><div class=\"gallery-meta\"><strong>");
+                    out.push_str("</span></div><div class=\"gallery-meta\"><strong>");
                     out.push_str(&escape_html(title));
                     out.push_str("</strong><span>");
                     out.push_str(&escape_html(caption));
@@ -401,7 +412,8 @@ pub(crate) fn render_page_sections_html(sections: &[serde_json::Value]) -> Strin
                 out.push_str("</div>");
             } else if kind == "pricing_tiers" {
                 out.push_str("<div class=\"pricing-grid\">");
-                for item in items {
+                let total_tiers = items.len();
+                for (t_idx, item) in items.iter().enumerate() {
                     let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let price = item.get("price").and_then(|v| v.as_str()).unwrap_or("");
                     let period = item.get("period").and_then(|v| v.as_str()).unwrap_or("");
@@ -410,14 +422,19 @@ pub(crate) fn render_page_sections_html(sections: &[serde_json::Value]) -> Strin
                         .get("ctaLabel")
                         .and_then(|v| v.as_str())
                         .unwrap_or("Select");
-                    out.push_str(
-                        "<div class=\"pricing-card\"><div class=\"pricing-head\"><strong>",
-                    );
+                    let featured = t_idx == 1 || total_tiers == 1;
+                    out.push_str(if featured {
+                        "<div class=\"pricing-card pricing-card-featured\"><span class=\"tier-pill\">Recommended</span><div class=\"pricing-head\"><strong>"
+                    } else {
+                        "<div class=\"pricing-card\"><div class=\"pricing-head\"><strong>"
+                    });
                     out.push_str(&escape_html(name));
                     out.push_str("</strong>");
                     if !badge.is_empty() {
                         out.push_str("<span class=\"price-pill\">");
                         out.push_str(&escape_html(badge));
+                    }
+                    if !badge.is_empty() {
                         out.push_str("</span>");
                     }
                     out.push_str("</div><div class=\"pricing-price\">");

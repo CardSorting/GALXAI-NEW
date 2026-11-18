@@ -236,7 +236,10 @@ function AppShell() {
                       settings={ws.settings}
                       connectionStatus={ws.connectionStatus}
                       apps={ws.apps}
+                      activeAppId={ws.activeAppId}
                       onSelectApp={openAppInWorkspace}
+                      onApplyThemeToApp={ws.handleApplyThemeToApp}
+                      onCreateAppFromTheme={ws.handleCreateAppFromTheme}
                       onRefreshWorkspace={ws.refreshAll}
                     />
                   }
@@ -249,7 +252,10 @@ function AppShell() {
                       settings={ws.settings}
                       connectionStatus={ws.connectionStatus}
                       apps={ws.apps}
+                      activeAppId={ws.activeAppId}
                       onSelectApp={openAppInWorkspace}
+                      onApplyThemeToApp={ws.handleApplyThemeToApp}
+                      onCreateAppFromTheme={ws.handleCreateAppFromTheme}
                       onRefreshWorkspace={ws.refreshAll}
                     />
                   }

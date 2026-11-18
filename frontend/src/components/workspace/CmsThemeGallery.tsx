@@ -87,8 +87,12 @@ export function CmsThemeGallery({
   const [recommendations, setRecommendations] = useState<ThemeRecommendation[]>(() =>
     recommendBuiltinThemesLocal(pages).slice(0, 3),
   );
-  const [canRollback, setCanRollback] = useState(false);
+  const [rollbackHistory, setRollbackHistory] = useState<
+    Array<{ revision: number; theme_id: string }>
+  >([]);
+  const [selectedRollbackRev, setSelectedRollbackRev] = useState<string>("latest");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const canRollback = rollbackHistory.length > 0;
 
   const activeThemeId = currentTheme.themeId || "velocity-launch";
   const activeManifest = useMemo(
@@ -142,7 +146,12 @@ export function CmsThemeGallery({
         .getAppThemeState(appId)
         .then((st) => {
           if (!cancelled) {
-            setCanRollback((st.active_binding.rollback_history?.length ?? 0) > 0);
+            setRollbackHistory(
+              (st.active_binding.rollback_history ?? []).map((h) => ({
+                revision: h.revision,
+                theme_id: h.theme_id,
+              })),
+            );
           }
         })
         .catch(() => {});
@@ -232,20 +241,26 @@ export function CmsThemeGallery({
 
   const handleApply = async (theme: CmsThemeManifest, seedMissing: boolean) => {
     onApplyTheme(theme, seedMissing);
-    setCanRollback(true);
     setPreviewTheme(null);
     setStatusMessage(`Applied "${theme.name}" while preserving all ${pages.length} existing page(s).`);
     if (appId) {
       try {
         const client = new GalxaiClient(loadInitialSettings());
-        await client.themes.applyAppTheme(appId, {
+        const updated = await client.themes.applyAppTheme(appId, {
           theme_id: theme.theme_id,
           version: theme.version,
           preserve_overrides: true,
           seed_missing_templates: seedMissing,
         });
+        setRollbackHistory(
+          (updated.theme_binding?.rollback_history ?? []).map((h) => ({
+            revision: h.revision,
+            theme_id: h.theme_id,
+          })),
+        );
+        setSelectedRollbackRev("latest");
       } catch {
-        // Local Studio overlay already committed cleanly; remote sync will reconcile on next flush
+        setRollbackHistory((prev) => [...prev, { revision: prev.length + 1, theme_id: activeThemeId }]);
       }
     }
   };
@@ -253,12 +268,20 @@ export function CmsThemeGallery({
   const handleRollback = async () => {
     if (!appId) return;
     try {
+      const targetRevision =
+        selectedRollbackRev !== "latest" ? Number(selectedRollbackRev) : undefined;
       const client = new GalxaiClient(loadInitialSettings());
-      const restored = await client.themes.rollbackAppTheme(appId);
+      const restored = await client.themes.rollbackAppTheme(appId, targetRevision);
       const nextId = restored.theme_binding?.theme_id ?? activeThemeId;
       const found = themes.find((t) => t.theme_id === nextId) ?? BUILTIN_CMS_THEMES[0];
       onRollbackTheme(found);
-      setCanRollback((restored.theme_binding?.rollback_history?.length ?? 0) > 0);
+      setRollbackHistory(
+        (restored.theme_binding?.rollback_history ?? []).map((h) => ({
+          revision: h.revision,
+          theme_id: h.theme_id,
+        })),
+      );
+      setSelectedRollbackRev("latest");
       setStatusMessage(`Rolled back visual theme to "${found.name}" with content preserved.`);
     } catch {
       setStatusMessage("No prior saved theme checkpoint found on server yet.");
@@ -295,16 +318,33 @@ export function CmsThemeGallery({
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {canRollback && (
-            <button
-              type="button"
-              onClick={() => void handleRollback()}
-              className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-[11px] font-medium text-foreground hover:border-primary/40 cursor-pointer"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>Rollback</span>
-            </button>
+            <div className="inline-flex items-center rounded-lg border border-border bg-card overflow-hidden">
+              {rollbackHistory.length > 1 && (
+                <select
+                  aria-label="Rollback checkpoint"
+                  value={selectedRollbackRev}
+                  onChange={(e) => setSelectedRollbackRev(e.target.value)}
+                  className="bg-transparent px-2 py-1.5 text-[11px] text-muted-foreground border-r border-border focus:outline-none cursor-pointer"
+                >
+                  <option value="latest">Previous ({rollbackHistory[rollbackHistory.length - 1]?.theme_id})</option>
+                  {[...rollbackHistory].reverse().map((cp) => (
+                    <option key={cp.revision} value={String(cp.revision)}>
+                      rev {cp.revision}: {cp.theme_id}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleRollback()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-foreground hover:bg-muted/60 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Rollback</span>
+              </button>
+            </div>
           )}
           <button
             type="button"

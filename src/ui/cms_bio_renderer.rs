@@ -9,55 +9,7 @@ use crate::domain::cms::{
     resolve_page_fields, CmsAppRecord, CmsSiteAnalytics,
 };
 use crate::plumbing::escape_html;
-use crate::ui::cms_theme_css::resolve_effective_micro_theme;
-
-fn theme_vars(
-    surface: &str,
-    accent: &str,
-    font: &str,
-    radius: &str,
-) -> (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-) {
-    let (bg, card, text, muted, border) = match surface {
-        "dark" => (
-            "#09090b",
-            "#18181b",
-            "#fafafa",
-            "#a1a1aa",
-            "rgba(255,255,255,0.12)",
-        ),
-        "paper" => ("#faf7f2", "#ffffff", "#1c1917", "#57534e", "#e7e5e4"),
-        _ => ("#f8fafc", "#ffffff", "#0f172a", "#64748b", "#e2e8f0"),
-    };
-    let accent_hex = match accent {
-        "emerald" => "#047857",
-        "rose" => "#be123c",
-        "amber" => "#b45309",
-        "violet" => "#6d28d9",
-        _ => "#4f46e5",
-    };
-    let font_css = match font {
-        "serif" => "Georgia, Cambria, 'Times New Roman', serif",
-        "mono" => "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-        _ => "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-    };
-    let radius_css = match radius {
-        "sharp" => "4px",
-        "pill" => "9999px",
-        _ => "14px",
-    };
-    (
-        bg, card, text, muted, border, accent_hex, font_css, radius_css,
-    )
-}
+use crate::ui::cms_theme_css::resolve_site_appearance;
 
 fn platform_badge(platform: &str) -> &'static str {
     match platform.to_ascii_lowercase().as_str() {
@@ -94,21 +46,23 @@ pub fn render_link_in_bio_html_with_locale(
     requested_lang: Option<&str>,
     accept_lang: Option<&str>,
 ) -> Html<String> {
-    let theme = resolve_effective_micro_theme(app);
+    let appearance = resolve_site_appearance(app);
     let active_code = negotiate_cms_locale(
         requested_lang,
         accept_lang,
-        theme.default_locale.as_deref(),
-        &theme.enabled_locales,
+        appearance.default_locale.as_deref(),
+        &appearance.enabled_locales,
     );
     let locale_spec = find_cms_locale(active_code);
     let dir_attr = if locale_spec.rtl { "rtl" } else { "ltr" };
-    let (bg, card, text, muted, border, accent, font_css, radius_css) = theme_vars(
-        &theme.surface,
-        &theme.accent_class,
-        &theme.font,
-        &theme.radius,
-    );
+    let bg = appearance.palette.bg.as_str();
+    let card = appearance.palette.surface.as_str();
+    let text = appearance.palette.text.as_str();
+    let muted = appearance.palette.muted.as_str();
+    let border = appearance.palette.border.as_str();
+    let accent = appearance.palette.accent_solid.as_str();
+    let font_css = appearance.typography.body_font.as_str();
+    let radius_css = format!("{}px", appearance.visual.radius_card_px);
     let mut localized_app = app.clone();
     localized_app.pages = app
         .pages

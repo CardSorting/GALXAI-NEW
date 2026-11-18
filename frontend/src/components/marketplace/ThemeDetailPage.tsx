@@ -6,9 +6,11 @@ import {
   Copy,
   Eye,
   Layers,
+  Plus,
   Sparkles,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
+import { useToast } from "@/components/ui/Toast";
 import {
   BUILTIN_CMS_THEMES,
   THEME_CATEGORY_LABELS,
@@ -17,6 +19,7 @@ import {
   type ThemeCommunityDetail,
   type ThemeVoteKind,
 } from "@/lib/cms-theme-catalog";
+import { buildSimulatedThemePreviewHtml } from "@/lib/cms-theme-preview-html";
 import type { GalxaiClient } from "@/lib/galxai-client";
 import {
   buildThemeCollectionsUrl,
@@ -42,7 +45,11 @@ export function ThemeDetailPage({
   client,
   tenantId,
   apps,
+  selectedAppId = "",
+  onSelectTargetAppId,
   onSelectApp,
+  onApplyThemeToApp,
+  onCreateAppFromTheme,
   onRefreshWorkspace,
 }: {
   themeId: string;
@@ -50,10 +57,19 @@ export function ThemeDetailPage({
   client: GalxaiClient;
   tenantId: string;
   apps: BuilderApp[];
+  selectedAppId?: string;
+  onSelectTargetAppId?: (appId: string) => void;
   onSelectApp: (appId: string) => void;
+  onApplyThemeToApp?: (
+    appId: string,
+    theme: CmsThemeManifest,
+    seedMissing?: boolean,
+  ) => Promise<boolean>;
+  onCreateAppFromTheme?: (theme: CmsThemeManifest) => Promise<BuilderApp>;
   onRefreshWorkspace: () => Promise<void>;
 }) {
   const navigate = useNavigate();
+  const { toast } = useToast();
   const [theme, setTheme] = useState<CmsThemeManifest | null>(
     () => BUILTIN_CMS_THEMES.find((t) => t.theme_id === themeId) ?? null,
   );
@@ -68,13 +84,41 @@ export function ThemeDetailPage({
   const [loadingError, setLoadingError] = useState<string | null>(null);
   const [busySocial, setBusySocial] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [heroView, setHeroView] = useState<"live" | "wireframe">("live");
+  const [liveSlug, setLiveSlug] = useState<string>("");
 
-  const [targetAppId, setTargetAppId] = useState<string>(apps[0]?.id ?? "");
   useEffect(() => {
-    if (!targetAppId && apps[0]?.id) setTargetAppId(apps[0].id);
-  }, [apps, targetAppId]);
+    setLiveSlug("");
+  }, [themeId]);
+
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.data && typeof ev.data === "object" && ev.data.type === "galxai-preview-page") {
+        const s = String(ev.data.slug ?? "");
+        if (s) setLiveSlug(s);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  const [localTargetAppId, setLocalTargetAppId] = useState<string>(
+    selectedAppId || apps[0]?.id || "",
+  );
+  useEffect(() => {
+    if (selectedAppId && apps.some((a) => a.id === selectedAppId)) {
+      setLocalTargetAppId(selectedAppId);
+    } else if (!localTargetAppId && apps[0]?.id) {
+      setLocalTargetAppId(apps[0].id);
+    }
+  }, [apps, selectedAppId, localTargetAppId]);
+  const targetAppId =
+    selectedAppId && apps.some((a) => a.id === selectedAppId)
+      ? selectedAppId
+      : localTargetAppId;
   const [seedMissingTemplates, setSeedMissingTemplates] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [creatingSite, setCreatingSite] = useState(false);
   const [applyBanner, setApplyBanner] = useState<string | null>(null);
 
   const loadData = async () => {
@@ -126,6 +170,12 @@ export function ThemeDetailPage({
     try {
       const summary = await client.themes.setThemeVote(theme.theme_id, vote);
       setCommunity((prev) => ({ ...prev, summary }));
+    } catch (err) {
+      toast({
+        title: "Vote not saved",
+        description: err instanceof Error ? err.message : "Request failed",
+        tone: "error",
+      });
     } finally {
       setBusySocial(false);
     }
@@ -136,6 +186,12 @@ export function ThemeDetailPage({
     try {
       const summary = await client.themes.setThemeFavorite(theme.theme_id, favorited);
       setCommunity((prev) => ({ ...prev, summary }));
+    } catch (err) {
+      toast({
+        title: "Favorite not saved",
+        description: err instanceof Error ? err.message : "Request failed",
+        tone: "error",
+      });
     } finally {
       setBusySocial(false);
     }
@@ -146,18 +202,44 @@ export function ThemeDetailPage({
     setApplying(true);
     setApplyBanner(null);
     try {
-      await client.themes.applyAppTheme(targetAppId, {
-        theme_id: theme.theme_id,
-        version: theme.version,
-        preserve_overrides: true,
-        seed_missing_templates: seedMissingTemplates,
-      });
-      await onRefreshWorkspace();
+      if (onApplyThemeToApp) {
+        const ok = await onApplyThemeToApp(targetAppId, theme, seedMissingTemplates);
+        if (!ok) throw new Error("Theme apply did not complete.");
+      } else {
+        await client.themes.applyAppTheme(targetAppId, {
+          theme_id: theme.theme_id,
+          version: theme.version,
+          preserve_overrides: true,
+          seed_missing_templates: seedMissingTemplates,
+        });
+        await onRefreshWorkspace();
+      }
       setApplyBanner(`Applied "${theme.name}" cleanly without overwriting your copy.`);
+      toast({ title: `Applied "${theme.name}"`, tone: "success" });
     } catch (err) {
       setApplyBanner(err instanceof Error ? err.message : "Failed to apply theme.");
     } finally {
       setApplying(false);
+    }
+  };
+
+  const handleStartNewSite = async () => {
+    if (!onCreateAppFromTheme) {
+      navigate(sectionToPath("home"));
+      return;
+    }
+    setCreatingSite(true);
+    try {
+      const created = await onCreateAppFromTheme(theme);
+      onSelectApp(created.id);
+    } catch (err) {
+      toast({
+        title: "Could not start new site",
+        description: err instanceof Error ? err.message : "Unknown error",
+        tone: "error",
+      });
+    } finally {
+      setCreatingSite(false);
     }
   };
 
@@ -190,7 +272,66 @@ export function ThemeDetailPage({
       {/* Hero Showcase Card */}
       <div className="grid gap-6 rounded-2xl border border-border bg-card p-6 lg:grid-cols-12">
         <div className="space-y-3 lg:col-span-6">
-          <ThemeWireframeMini theme={theme} tall />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-border p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setHeroView("live")}
+                className={cn(
+                  "rounded-md px-2.5 py-1 font-medium",
+                  heroView === "live" ? "bg-primary text-primary-foreground" : "text-muted-foreground",
+                )}
+              >
+                Interactive Site Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => setHeroView("wireframe")}
+                className={cn(
+                  "rounded-md px-2.5 py-1 font-medium",
+                  heroView === "wireframe"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground",
+                )}
+              >
+                Layout Blueprint
+              </button>
+            </div>
+            {heroView === "live" && (
+              <div className="flex flex-wrap gap-1">
+                {theme.templates.map((t) => (
+                  <button
+                    key={t.template_id}
+                    type="button"
+                    onClick={() => setLiveSlug(t.slug)}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[10px] border",
+                      (liveSlug || theme.templates[0]?.slug) === t.slug
+                        ? "border-primary bg-primary/10 text-primary font-medium"
+                        : "border-border text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    /{t.slug}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {heroView === "live" ? (
+            <div className="h-[340px] w-full overflow-hidden rounded-xl border border-border bg-background shadow-sm">
+              <iframe
+                key={`${theme.theme_id}:${liveSlug || theme.templates[0]?.slug}`}
+                title={`${theme.name} interactive site flow`}
+                sandbox="allow-scripts"
+                srcDoc={buildSimulatedThemePreviewHtml(theme, liveSlug || theme.templates[0]?.slug)}
+                className="h-full w-full border-0"
+              />
+            </div>
+          ) : (
+            <ThemeWireframeMini theme={theme} tall />
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             {[
               { label: "Bg", hex: theme.palette.bg },
@@ -288,13 +429,16 @@ export function ThemeDetailPage({
             </div>
 
             {apps.length > 0 ? (
-              <div className="space-y-2 pt-2 border-t border-border/60">
+              <div className="space-y-2.5 pt-2 border-t border-border/60">
                 <div className="flex flex-wrap items-center gap-2">
                   <select
                     aria-label="Target microsite"
                     value={targetAppId}
-                    onChange={(e) => setTargetAppId(e.target.value)}
-                    className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-xs"
+                    onChange={(e) => {
+                      setLocalTargetAppId(e.target.value);
+                      onSelectTargetAppId?.(e.target.value);
+                    }}
+                    className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-xs cursor-pointer"
                   >
                     {apps.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -306,7 +450,7 @@ export function ThemeDetailPage({
                     type="button"
                     disabled={applying || !targetAppId}
                     onClick={() => void handleApplyToApp()}
-                    className="h-8 rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                    className="h-8 rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
                   >
                     {applying ? "Applying..." : "Apply to Site"}
                   </button>
@@ -325,20 +469,41 @@ export function ThemeDetailPage({
                     <button
                       type="button"
                       onClick={() => onSelectApp(targetAppId)}
-                      className="underline font-medium"
+                      className="underline font-medium cursor-pointer"
                     >
-                      Open CMS Studio
+                      Open CMS Studio →
+                    </button>
+                  </div>
+                )}
+                {onCreateAppFromTheme && (
+                  <div className="pt-1 border-t border-border/40 flex items-center justify-between text-[11px]">
+                    <span className="text-muted-foreground">Or launch a separate fresh project:</span>
+                    <button
+                      type="button"
+                      disabled={creatingSite}
+                      onClick={() => void handleStartNewSite()}
+                      className="inline-flex items-center gap-1 font-medium text-primary hover:underline disabled:opacity-50 cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>{creatingSite ? "Creating..." : "Start New Site with This Theme"}</span>
                     </button>
                   </div>
                 )}
               </div>
             ) : (
-              <div className="pt-2 border-t border-border/60 text-xs text-muted-foreground">
-                Want to publish with {theme.name}?{" "}
-                <Link to={sectionToPath("home")} className="text-primary underline">
-                  Create a new microsite
-                </Link>
-                .
+              <div className="pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">
+                  Launch a bespoke microsite pre-styled with {theme.name}:
+                </span>
+                <button
+                  type="button"
+                  disabled={creatingSite}
+                  onClick={() => void handleStartNewSite()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{creatingSite ? "Creating Site..." : "Start New Site with This Theme"}</span>
+                </button>
               </div>
             )}
           </div>

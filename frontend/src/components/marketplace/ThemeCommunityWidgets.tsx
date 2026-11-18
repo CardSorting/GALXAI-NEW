@@ -7,6 +7,7 @@ import {
   ThumbsDown,
   ThumbsUp,
 } from "lucide-react";
+import { ThemeMiniSpecimen } from "@/components/marketplace/ThemeMiniSpecimen";
 import type {
   CmsThemeManifest,
   ThemeCommunitySummary,
@@ -37,119 +38,7 @@ export function ThemeWireframeMini({
   theme: CmsThemeManifest;
   tall?: boolean;
 }) {
-  const { palette, visual } = theme;
-  return (
-    <div
-      className={cn(
-        "relative w-full overflow-hidden rounded-lg border p-3 transition-transform duration-200",
-        tall ? "h-56" : "h-32",
-      )}
-      style={{
-        backgroundColor: palette.bg,
-        borderColor: palette.border.startsWith("rgba") ? "rgba(148,163,184,0.28)" : palette.border,
-        color: palette.text,
-      }}
-    >
-      <div className="flex items-center justify-between gap-2 pb-2" style={{ borderBottom: `1px solid ${palette.border}` }}>
-        <div className="flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: palette.accent }} />
-          <span className="text-[10px] font-semibold tracking-tight opacity-90 truncate max-w-[140px]">
-            {theme.name}
-          </span>
-        </div>
-        <div className="flex gap-1">
-          {theme.templates.slice(0, 3).map((tpl) => (
-            <span
-              key={tpl.template_id}
-              className="rounded px-1.5 py-0.5 text-[9px]"
-              style={{
-                backgroundColor: palette.surface,
-                color: palette.muted,
-              }}
-            >
-              {tpl.slug}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      <div className={cn("mt-2.5 grid gap-2", tall ? "grid-cols-12" : "grid-cols-3")}>
-        <div
-          className={cn("rounded p-2.5", tall ? "col-span-7" : "col-span-2")}
-          style={{
-            backgroundColor: palette.surface,
-            borderRadius: Math.min(12, Math.max(3, visual.radius_card_px / 2)),
-          }}
-        >
-          <div
-            className="h-1.5 w-12 rounded-full opacity-90"
-            style={{ backgroundColor: palette.accent }}
-          />
-          <div
-            className={cn("mt-2 rounded-sm opacity-90", tall ? "h-3 w-4/5" : "h-2 w-4/5")}
-            style={{ backgroundColor: palette.hero_title_start }}
-          />
-          <div
-            className="mt-1.5 h-1.5 w-3/5 rounded-sm opacity-60"
-            style={{ backgroundColor: palette.muted }}
-          />
-          <div className="mt-2.5 flex items-center gap-1.5">
-            <span
-              className="inline-block h-3.5 w-12"
-              style={{
-                backgroundColor: palette.accent_solid,
-                borderRadius: Math.min(999, visual.radius_button_px),
-              }}
-            />
-            <span
-              className="inline-block h-3.5 w-10 border"
-              style={{
-                borderColor: palette.accent,
-                borderRadius: Math.min(999, visual.radius_button_px),
-              }}
-            />
-          </div>
-          {tall && (
-            <div className="mt-4 grid grid-cols-2 gap-1.5">
-              {theme.templates.slice(0, 2).map((tpl) => (
-                <div
-                  key={tpl.template_id}
-                  className="rounded p-1.5 text-[9px] truncate"
-                  style={{ backgroundColor: palette.bg, color: palette.muted }}
-                >
-                  /{tpl.slug} · {tpl.title}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className={cn("flex flex-col gap-1.5", tall ? "col-span-5" : "col-span-1")}>
-          {[0, 1, ...(tall ? [2] : [])].map((idx) => (
-            <div
-              key={idx}
-              className="flex-1 rounded p-2"
-              style={{
-                backgroundColor: palette.surface,
-                borderRadius: Math.min(10, Math.max(3, visual.radius_card_px / 2)),
-              }}
-            >
-              <div
-                className="h-1.5 w-2/3 rounded-sm opacity-80"
-                style={{
-                  backgroundColor: idx === 0 ? palette.accent_secondary : palette.text,
-                }}
-              />
-              <div
-                className="mt-1 h-1 w-full rounded-sm opacity-40"
-                style={{ backgroundColor: palette.muted }}
-              />
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
+  return <ThemeMiniSpecimen theme={theme} tall={tall} />;
 }
 
 export function ThemeRatingBadge({

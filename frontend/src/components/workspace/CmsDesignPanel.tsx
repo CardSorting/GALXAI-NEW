@@ -1,6 +1,8 @@
 // [LAYER: UI]
 import { Lock, RotateCcw, Sparkles } from "lucide-react";
 import { CmsLocaleSettingsCard } from "@/components/workspace/CmsLocaleSettingsCard";
+import { CmsThemeTokenControls } from "@/components/workspace/CmsThemeTokenControls";
+import { BUILTIN_CMS_THEMES, manifestToMicroThemeConfig } from "@/lib/cms-theme-catalog";
 import {
   ACCENT_HEX_MAP,
   DESIGN_PRESETS,
@@ -24,6 +26,7 @@ interface CmsDesignPanelProps {
   onBrowseThemes?: () => void;
   onSelectPreviewLocale?: (locale: string) => void;
   onUpdateTheme: (patch: Partial<MicroThemeConfig>) => void;
+  onResetPreset?: (presetPatch: Partial<MicroThemeConfig>) => void;
 }
 
 const SURFACE_OPTIONS: { id: MicroSurface; label: string }[] = [
@@ -57,13 +60,19 @@ export function CmsDesignPanel({
   onBrowseThemes,
   onSelectPreviewLocale,
   onUpdateTheme,
+  onResetPreset,
 }: CmsDesignPanelProps) {
   const accentKey = normalizeAccentKey(theme.accentClass);
   const activeAccent = ACCENT_HEX_MAP[accentKey];
   const activeLayout = theme.layout ?? "showcase";
   const activeDensity = theme.density ?? "comfortable";
+  const boundManifest = theme.themeId
+    ? BUILTIN_CMS_THEMES.find((t) => t.theme_id === theme.themeId)
+    : undefined;
   const activePreset = DESIGN_PRESETS.find(
     (p) =>
+      !theme.themeId &&
+      !theme.customPalette &&
       p.theme.surface === theme.surface &&
       p.theme.font === theme.font &&
       p.theme.radius === theme.radius &&
@@ -97,15 +106,29 @@ export function CmsDesignPanel({
             border: "rgba(15,23,42,0.12)",
           };
 
+  const effectivePalette = {
+    bg: theme.customPalette?.bg || surfacePalette.bg,
+    surface: theme.customPalette?.surface || surfacePalette.card,
+    text: theme.customPalette?.text || surfacePalette.fg,
+    muted: theme.customPalette?.muted || surfacePalette.muted,
+    accent: theme.customPalette?.accent || activeAccent.primary,
+    border: theme.customPalette?.border || surfacePalette.border,
+    soft:
+      theme.customPalette?.accentSoft ||
+      (theme.surface === "dark" ? "rgba(255,255,255,0.1)" : activeAccent.soft),
+  };
+
   const swatchRadius =
     theme.radius === "sharp" ? "4px" : theme.radius === "pill" ? "20px" : "12px";
 
   const swatchFont =
-    theme.font === "serif"
-      ? "Georgia, Cambria, serif"
-      : theme.font === "mono"
-        ? "ui-monospace, SFMono-Regular, Menlo, monospace"
-        : "inherit";
+    theme.bodyFont
+      ? theme.bodyFont
+      : theme.font === "serif"
+        ? "Georgia, Cambria, serif"
+        : theme.font === "mono"
+          ? "ui-monospace, SFMono-Regular, Menlo, monospace"
+          : "inherit";
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-5">
@@ -113,9 +136,9 @@ export function CmsDesignPanel({
       <div
         className="border p-4 transition-colors space-y-3"
         style={{
-          backgroundColor: surfacePalette.bg,
-          color: surfacePalette.fg,
-          borderColor: surfacePalette.border,
+          backgroundColor: effectivePalette.bg,
+          color: effectivePalette.text,
+          borderColor: effectivePalette.border,
           borderRadius: swatchRadius,
           fontFamily: swatchFont,
         }}
@@ -124,21 +147,17 @@ export function CmsDesignPanel({
           <span
             className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider"
             style={{
-              backgroundColor:
-                theme.surface === "dark"
-                  ? "rgba(255,255,255,0.1)"
-                  : activeAccent.soft,
-              color:
-                theme.surface === "dark" ? "#e2e8f0" : activeAccent.text,
+              backgroundColor: effectivePalette.soft,
+              color: theme.surface === "dark" ? effectivePalette.text : effectivePalette.accent,
               borderRadius: theme.radius === "sharp" ? "4px" : "999px",
             }}
           >
-            {activeLayout} · {theme.surface} · {accentKey} · {activeDensity}
+            {boundManifest ? boundManifest.name : activeLayout} · {theme.surface} · {activeDensity}
           </span>
           <span
             className="px-2.5 py-0.5 text-[11px] font-semibold text-white"
             style={{
-              backgroundColor: activeAccent.primary,
+              backgroundColor: effectivePalette.accent,
               borderRadius: theme.radius === "sharp" ? "4px" : "999px",
             }}
           >
@@ -149,8 +168,8 @@ export function CmsDesignPanel({
         <div
           className="border p-3"
           style={{
-            backgroundColor: surfacePalette.card,
-            borderColor: surfacePalette.border,
+            backgroundColor: effectivePalette.surface,
+            borderColor: effectivePalette.border,
             borderRadius: swatchRadius,
           }}
         >
@@ -171,8 +190,8 @@ export function CmsDesignPanel({
                 <div
                   className="rounded p-1.5 text-[9px] font-mono"
                   style={{
-                    border: `1px solid ${surfacePalette.border}`,
-                    color: surfacePalette.muted,
+                    border: `1px solid ${effectivePalette.border}`,
+                    color: effectivePalette.muted,
                   }}
                 >
                   {pageCount} docs
@@ -180,8 +199,8 @@ export function CmsDesignPanel({
                 <div
                   className="rounded p-1.5 text-[9px]"
                   style={{
-                    border: `1px solid ${surfacePalette.border}`,
-                    color: surfacePalette.muted,
+                    border: `1px solid ${effectivePalette.border}`,
+                    color: effectivePalette.muted,
                   }}
                 >
                   Sticky outline + anchored prose
@@ -192,20 +211,20 @@ export function CmsDesignPanel({
                 <div
                   className="rounded p-1.5 text-[9px]"
                   style={{
-                    border: `1px solid ${surfacePalette.border}`,
-                    color: surfacePalette.muted,
+                    border: `1px solid ${effectivePalette.border}`,
+                    color: effectivePalette.muted,
                   }}
                 >
                   {activeLayout === "editorial"
                     ? "740px reading column"
-                    : "Lead Hero Block"}
+                    : `${theme.heroStyle || "split"} hero`}
                 </div>
                 {activeLayout !== "editorial" && (
                   <div
                     className="rounded p-1.5 text-[9px]"
                     style={{
-                      border: `1px solid ${surfacePalette.border}`,
-                      color: surfacePalette.muted,
+                      border: `1px solid ${effectivePalette.border}`,
+                      color: effectivePalette.muted,
                     }}
                   >
                     {pageCount} page grid
@@ -216,6 +235,43 @@ export function CmsDesignPanel({
           </div>
         </div>
       </div>
+
+      {/* Active Marketplace Theme Banner */}
+      {boundManifest && (
+        <div className="rounded-xl border border-primary/30 bg-primary/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="min-w-0">
+            <div className="font-semibold text-foreground truncate">
+              {boundManifest.name}{" "}
+              <span className="font-mono text-[10px] text-muted-foreground">
+                v{theme.themeVersion || boundManifest.version}
+              </span>
+            </div>
+            <div className="text-[11px] text-muted-foreground capitalize truncate">
+              {boundManifest.marketplace.genre.replaceAll("_", " ")} ·{" "}
+              {theme.heroStyle || "split_asymmetric"} · {theme.headerStyle || "floating_glass"}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {onBrowseThemes && (
+              <button
+                type="button"
+                onClick={onBrowseThemes}
+                className="rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground hover:border-primary/40 cursor-pointer"
+              >
+                Switch Theme
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onUpdateTheme(manifestToMicroThemeConfig(boundManifest, theme))}
+              className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-card px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/10 cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Reset to Theme Defaults</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Curated One-Click Theme Presets */}
       <div className="space-y-2">
@@ -237,7 +293,11 @@ export function CmsDesignPanel({
             {!activePreset && (
               <button
                 type="button"
-                onClick={() => onUpdateTheme(DESIGN_PRESETS[0].theme)}
+                onClick={() =>
+                  onResetPreset
+                    ? onResetPreset(DESIGN_PRESETS[0].theme)
+                    : onUpdateTheme(DESIGN_PRESETS[0].theme)
+                }
                 className="inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
               >
                 <RotateCcw className="h-2.5 w-2.5" />
@@ -257,7 +317,11 @@ export function CmsDesignPanel({
                 key={preset.id}
                 type="button"
                 aria-pressed={isActive}
-                onClick={() => onUpdateTheme(preset.theme)}
+                onClick={() =>
+                  onResetPreset
+                    ? onResetPreset(preset.theme)
+                    : onUpdateTheme(preset.theme)
+                }
                 className={cn(
                   "flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   isActive
@@ -464,6 +528,12 @@ export function CmsDesignPanel({
           </div>
         </div>
       </div>
+
+      <CmsThemeTokenControls
+        theme={theme}
+        effectivePalette={effectivePalette}
+        onUpdateTheme={onUpdateTheme}
+      />
 
       <CmsLocaleSettingsCard
         theme={theme}

@@ -124,6 +124,11 @@ async fn c20_theme_catalog_preview_application_content_preservation_overrides_an
     assert!(prev_html.contains("@media (max-width: 780px)"));
     assert!(prev_html.contains("@media (max-width: 520px)"));
     assert!(prev_html.contains("gallery-plate"));
+    assert!(prev_html.contains("hero-split-grid"));
+    assert!(prev_html.contains("hero-showcase-panel"));
+    assert!(prev_html.contains("hero-specimen-art"));
+    assert!(prev_html.contains("pricing-card-featured"));
+    assert!(prev_html.contains("hero-actions"));
     assert!(prev_html.contains("/v1/cms/themes/kinetic-monolith/preview?page="));
 
     // 3. Create & publish a user microsite with custom multilingual content and bio links
@@ -277,6 +282,20 @@ async fn c20_theme_catalog_preview_application_content_preservation_overrides_an
         ap1["published"]["bundle_cas_hash"].as_str().unwrap(),
         initial_cas_hash
     );
+    let ap1_files = ap1["files"].as_array().unwrap();
+    let ap1_css = ap1_files
+        .iter()
+        .find(|f| f["path"] == "src/styles.css")
+        .and_then(|f| f["content"].as_str())
+        .expect("theme apply must return full src/styles.css");
+    assert!(ap1_css.contains(".cms-shell"));
+    assert!(ap1_css.contains(".cms-price-featured"));
+    let ap1_pages_ts = ap1_files
+        .iter()
+        .find(|f| f["path"] == "src/micro/pages.ts")
+        .and_then(|f| f["content"].as_str())
+        .expect("theme apply must return full src/micro/pages.ts");
+    assert!(ap1_pages_ts.contains("export interface MicroTheme"));
 
     // 6. Customize overridable tokens & reject CSS injection
     let (st_inj, _) = send_json(
@@ -343,21 +362,25 @@ async fn c20_theme_catalog_preview_application_content_preservation_overrides_an
     assert!(ssr_html.contains("dir=\"rtl\""));
     assert!(ssr_html.contains("العنوان الرئيسي"));
     assert!(ssr_html.contains("Northstar Preserved Title"));
+    assert!(ssr_html.contains("#047857"));
 
     let (st_host, host_html) = send_html(&app, "/", None, Some("northstar-c20.galx.ai")).await;
     assert_eq!(st_host, StatusCode::OK);
     assert!(!host_html.contains("<script>"));
     assert!(host_html.contains("Tenant Owned Headline"));
     assert!(host_html.contains("data-theme-id=\"broadsheet-gazette\""));
+    assert!(host_html.contains("#047857"));
 
     let (st_bio, bio_html) = send_html(&app, "/v1/cms/sites/northstar-c20/bio", None, None).await;
     assert_eq!(st_bio, StatusCode::OK);
     assert!(bio_html.contains("GitHub Repo"));
+    assert!(bio_html.contains("#047857"));
 
     let (st_portal, portal_html) =
         send_html(&app, "/v1/cms/sites/northstar-c20/portal", None, None).await;
     assert_eq!(st_portal, StatusCode::OK);
     assert!(portal_html.contains("Northstar Preserved Title"));
+    assert!(portal_html.contains("#047857"));
 
     // 7. Rollback restores atelier-folio + overrides while keeping user's content intact
     let (st_rb, rb_app) = send_json(
@@ -428,6 +451,39 @@ async fn c20_theme_catalog_preview_application_content_preservation_overrides_an
     assert_eq!(st_prof_rec, StatusCode::OK);
     let prof_recs = prof_rec_val["recommendations"].as_array().unwrap();
     assert_eq!(prof_recs[0]["theme_id"], "bistro-vermeil");
+
+    // 9. Bidirectional Studio-to-backend sync via POST /v1/cms/apps/:id/micro updates overrides
+    let mut updated_files = rb_app["files"].as_array().unwrap().clone();
+    for f in &mut updated_files {
+        if f["path"] == "src/micro/pages.ts" {
+            f["content"] = json!(
+                "export const MICRO_THEME = {\"themeId\":\"atelier-folio\",\"themeVersion\":\"1.0.0\",\"siteTitle\":\"Northstar Preserved Title\",\"subtitle\":\"Studio edit\",\"accentClass\":\"emerald\",\"surface\":\"dark\",\"font\":\"serif\",\"radius\":\"rounded\",\"layout\":\"editorial\",\"density\":\"airy\"};"
+            );
+        }
+    }
+    let (st_micro_sync, synced_app) = send_json(
+        &app,
+        Method::POST,
+        "/v1/cms/apps/app_c20_site/micro",
+        Some("tok_c20"),
+        None,
+        None,
+        Some(json!({
+            "summary": "Studio design panel sync",
+            "files": updated_files,
+            "pages": rb_app["pages"]
+        })),
+    )
+    .await;
+    assert_eq!(st_micro_sync, StatusCode::OK);
+    assert_eq!(
+        synced_app["theme_binding"]["overrides"]["layout_mode"],
+        "editorial"
+    );
+    assert_eq!(
+        synced_app["theme_binding"]["overrides"]["surface_mode"],
+        "dark"
+    );
 }
 
 #[tokio::test]

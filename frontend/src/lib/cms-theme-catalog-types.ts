@@ -312,6 +312,162 @@ const IDEAL_TEAM_BY_CATEGORY: Record<ThemeCategory, string> = {
   independent_storefront: "Makers & D2C Merchants (1–35 Staff)",
 };
 
+function enrichTemplateFlows(input: {
+  name: string;
+  category: ThemeCategory;
+  professions: string[];
+  industry_verticals: string[];
+  use_cases: string[];
+  contrastRatioMilli: number;
+  templates: ThemePageTemplate[];
+}): ThemePageTemplate[] {
+  const profession = input.professions[0] ?? THEME_CATEGORY_LABELS[input.category];
+  const vertical = input.industry_verticals[0] ?? THEME_CATEGORY_LABELS[input.category];
+  const primaryUc = input.use_cases[0] ?? "Get Started";
+  const secondUc = input.use_cases[1] ?? "Explore Offerings";
+  const ratio = `${(input.contrastRatioMilli / 1000).toFixed(1)}:1`;
+
+  return input.templates.map((tpl, idx) => {
+    const sections = [...(tpl.sections ?? [])];
+    const hasType = (kind: string) =>
+      sections.some((s) => Boolean(s && typeof s === "object" && (s as Record<string, unknown>).type === kind));
+    const slugLow = tpl.slug.toLowerCase();
+
+    if (idx === 0 || slugLow === "home") {
+      if (!hasType("stats")) {
+        sections.unshift({
+          id: `${tpl.template_id}_flow_stats`,
+          type: "stats",
+          heading: "Key Highlights",
+          items: [
+            { label: "Primary Specialty", value: profession },
+            { label: "Accessibility", value: `${ratio} WCAG` },
+            { label: "Focus Track", value: primaryUc },
+          ],
+        });
+      }
+      if (!hasType("feature_split")) {
+        sections.push({
+          id: `${tpl.template_id}_flow_split`,
+          type: "feature_split",
+          heading: `How ${input.name} Works`,
+          eyebrow: vertical,
+          title: secondUc,
+          description: tpl.summary,
+          bullets: [
+            `Built specifically for ${profession} storytelling`,
+            `Responsive narrative flow across ${tpl.badge || "core"} sections`,
+            "Preserves existing copy across instant theme switches",
+          ],
+        });
+      }
+      if (!hasType("testimonials")) {
+        sections.push({
+          id: `${tpl.template_id}_flow_proof`,
+          type: "testimonials",
+          heading: "Client & Reader Perspective",
+          items: [
+            {
+              quote: `${input.name} organized our ${primaryUc} and core narrative clearly from day one.`,
+              author: "Managing Partner",
+              role: `${profession} · ${vertical}`,
+            },
+          ],
+        });
+      }
+      if (!hasType("cta")) {
+        sections.push({
+          id: `${tpl.template_id}_flow_cta`,
+          type: "cta",
+          heading: `Ready to Launch ${primaryUc}?`,
+          subtext: `Start immediately with curated ${input.name} sections tailored to ${profession} teams.`,
+          buttonLabel: primaryUc,
+        });
+      }
+      return { ...tpl, sections };
+    }
+
+    if (sections.length < 2) {
+      const isPricing = ["pricing", "editions", "service", "catalog", "classes", "offers", "shop"].includes(slugLow);
+      const isContact = ["contact", "booking", "appointments", "visit", "subscribe", "stockists", "join", "support"].includes(slugLow);
+      const isWork = ["work", "builds", "works", "gallery", "projects", "menu", "recipes", "pantry", "collection"].includes(slugLow);
+
+      if (isPricing && !hasType("pricing_tiers")) {
+        const unit = input.category === "independent_storefront" ? "$140" : "$490";
+        sections.push({
+          id: `${tpl.template_id}_flow_tiers`,
+          type: "pricing_tiers",
+          heading: tpl.title,
+          items: [
+            {
+              name: `Core ${primaryUc}`,
+              price: unit,
+              description: `Essential engagement for ${profession} teams.`,
+              features: ["Direct onboarding", "Transparent deliverable scope", "Dedicated support"],
+              ctaLabel: primaryUc,
+            },
+            {
+              name: `Complete ${secondUc}`,
+              price: "Custom",
+              description: `Full-scope partnership across ${vertical}.`,
+              features: ["Priority turnaround", "Quarterly strategy review", "Custom integrations"],
+              ctaLabel: "Request Scope",
+            },
+          ],
+        });
+      } else if (isWork && !hasType("gallery")) {
+        sections.push({
+          id: `${tpl.template_id}_flow_gallery`,
+          type: "gallery",
+          heading: tpl.title,
+          items: [
+            { title: `${primaryUc} Showcase`, caption: `${profession} · Featured Plate`, aspect: "16:10" },
+            { title: `${secondUc} Edition`, caption: `${vertical} · Highlight`, aspect: "16:10" },
+          ],
+        });
+      } else if (isContact && !hasType("faq")) {
+        sections.push({
+          id: `${tpl.template_id}_flow_faq`,
+          type: "faq",
+          heading: "Common Questions & Intake",
+          items: [
+            {
+              question: `How quickly do ${profession} inquiries receive a response?`,
+              answer: "All inquiries submitted through direct channels are reviewed within one business day.",
+            },
+            {
+              question: "What details help prepare an initial scope?",
+              answer: `Share your timeline, goals around ${primaryUc}, and preferred format.`,
+            },
+          ],
+        });
+      } else if (!hasType("timeline")) {
+        sections.push({
+          id: `${tpl.template_id}_flow_timeline`,
+          type: "timeline",
+          heading: tpl.title,
+          items: [
+            { phase: "Phase 01", title: primaryUc, description: tpl.summary },
+            { phase: "Phase 02", title: secondUc, description: `Structured delivery aligned with ${vertical} standards.` },
+          ],
+        });
+      }
+
+      if (!hasType("cta")) {
+        sections.push({
+          id: `${tpl.template_id}_flow_cta`,
+          type: "cta",
+          heading: `Continue with ${input.name}`,
+          subtext: `Explore ${primaryUc} or connect directly with our ${profession} desk.`,
+          buttonLabel: primaryUc,
+        });
+      }
+    }
+
+    return { ...tpl, sections };
+  });
+}
+
 export function makeTheme(input: {
   id: string;
   name: string;
@@ -424,7 +580,15 @@ export function makeTheme(input: {
       desktop_bp_px: 1120,
       ...input.visual,
     },
-    templates: input.templates,
+    templates: enrichTemplateFlows({
+      name: input.name,
+      category: input.category,
+      professions: input.professions,
+      industry_verticals: input.industry_verticals,
+      use_cases: input.use_cases,
+      contrastRatioMilli,
+      templates: input.templates,
+    }),
     components: input.components,
     overridable_fields: OVERRIDABLE,
   };

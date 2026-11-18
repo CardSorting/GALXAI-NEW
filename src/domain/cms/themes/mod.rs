@@ -7,6 +7,7 @@ pub mod catalog_b;
 pub mod catalog_c;
 pub mod catalog_d;
 pub mod catalog_e;
+pub mod catalog_enrichment;
 pub mod catalog_f;
 pub mod catalog_g;
 pub mod catalog_h;
@@ -81,7 +82,7 @@ pub fn builtin_theme_catalog() -> Vec<ThemeManifest> {
             theme.marketplace.contrast_ratio_milli =
                 wcag_contrast_ratio_milli(&theme.palette.text, &theme.palette.bg).unwrap_or(7000);
         }
-        catalog_a::enrich_builtin_theme_meta(theme);
+        catalog_enrichment::enrich_builtin_theme_meta(theme);
     }
     themes
 }
@@ -96,6 +97,55 @@ pub fn resolve_tokens_with_overrides(
     let mut typ = manifest.typography.clone();
     let mut vis = manifest.visual.clone();
 
+    if let Some(ref v) = overrides.surface_mode {
+        pal.surface_mode = v.clone();
+        match v.as_str() {
+            "paper" => {
+                pal.bg = "#fbf9f5".to_string();
+                pal.surface = "#ffffff".to_string();
+                pal.surface_2 = "rgba(251,249,245,0.92)".to_string();
+                pal.border = "rgba(120,113,108,0.18)".to_string();
+                pal.text = "#1c1917".to_string();
+                pal.muted = "#57534e".to_string();
+                pal.hero_title_start = "#1c1917".to_string();
+                pal.hero_title_end = "#44403c".to_string();
+            }
+            "light" => {
+                pal.bg = "#f8fafc".to_string();
+                pal.surface = "#ffffff".to_string();
+                pal.surface_2 = "rgba(241,245,249,0.9)".to_string();
+                pal.border = "rgba(15,23,42,0.12)".to_string();
+                pal.text = "#0f172a".to_string();
+                pal.muted = "#475569".to_string();
+                pal.hero_title_start = "#0f172a".to_string();
+                pal.hero_title_end = "#334155".to_string();
+            }
+            "dark" => {
+                pal.bg = "#080c14".to_string();
+                pal.surface = "#101726".to_string();
+                pal.surface_2 = "rgba(15,23,42,0.78)".to_string();
+                pal.border = "rgba(148,163,184,0.18)".to_string();
+                pal.text = "#f1f5f9".to_string();
+                pal.muted = "#94a3b8".to_string();
+                pal.hero_title_start = "#ffffff".to_string();
+                pal.hero_title_end = "#cbd5e1".to_string();
+            }
+            _ => {}
+        }
+    }
+    if let Some(ref v) = overrides.accent_key {
+        pal.accent_key = v.clone();
+        let (a1, a2, asol) = match v.as_str() {
+            "emerald" => ("#10b981", "#059669", "#047857"),
+            "rose" => ("#f43f5e", "#e11d48", "#be123c"),
+            "amber" => ("#f59e0b", "#d97706", "#b45309"),
+            "violet" => ("#a78bfa", "#7c3aed", "#6d28d9"),
+            _ => ("#38bdf8", "#818cf8", "#4f46e5"),
+        };
+        pal.accent = a1.to_string();
+        pal.accent_secondary = a2.to_string();
+        pal.accent_solid = asol.to_string();
+    }
     if let Some(ref v) = overrides.bg {
         pal.bg = v.clone();
     }
@@ -118,57 +168,6 @@ pub fn resolve_tokens_with_overrides(
     }
     if let Some(ref v) = overrides.accent_solid {
         pal.accent_solid = v.clone();
-    }
-    if let Some(ref v) = overrides.surface_mode {
-        pal.surface_mode = v.clone();
-        match v.as_str() {
-            "paper" if overrides.bg.is_none() => {
-                pal.bg = "#fbf9f5".to_string();
-                pal.surface = "#ffffff".to_string();
-                pal.surface_2 = "rgba(251,249,245,0.92)".to_string();
-                pal.border = "rgba(120,113,108,0.18)".to_string();
-                pal.text = "#1c1917".to_string();
-                pal.muted = "#57534e".to_string();
-                pal.hero_title_start = "#1c1917".to_string();
-                pal.hero_title_end = "#44403c".to_string();
-            }
-            "light" if overrides.bg.is_none() => {
-                pal.bg = "#f8fafc".to_string();
-                pal.surface = "#ffffff".to_string();
-                pal.surface_2 = "rgba(241,245,249,0.9)".to_string();
-                pal.border = "rgba(15,23,42,0.12)".to_string();
-                pal.text = "#0f172a".to_string();
-                pal.muted = "#475569".to_string();
-                pal.hero_title_start = "#0f172a".to_string();
-                pal.hero_title_end = "#334155".to_string();
-            }
-            "dark" if overrides.bg.is_none() => {
-                pal.bg = "#080c14".to_string();
-                pal.surface = "#101726".to_string();
-                pal.surface_2 = "rgba(15,23,42,0.78)".to_string();
-                pal.border = "rgba(148,163,184,0.18)".to_string();
-                pal.text = "#f1f5f9".to_string();
-                pal.muted = "#94a3b8".to_string();
-                pal.hero_title_start = "#ffffff".to_string();
-                pal.hero_title_end = "#cbd5e1".to_string();
-            }
-            _ => {}
-        }
-    }
-    if let Some(ref v) = overrides.accent_key {
-        pal.accent_key = v.clone();
-        if overrides.accent.is_none() {
-            let (a1, a2, asol) = match v.as_str() {
-                "emerald" => ("#10b981", "#059669", "#047857"),
-                "rose" => ("#f43f5e", "#e11d48", "#be123c"),
-                "amber" => ("#f59e0b", "#d97706", "#b45309"),
-                "violet" => ("#a78bfa", "#7c3aed", "#6d28d9"),
-                _ => ("#38bdf8", "#818cf8", "#4f46e5"),
-            };
-            pal.accent = a1.to_string();
-            pal.accent_secondary = a2.to_string();
-            pal.accent_solid = asol.to_string();
-        }
     }
     if let Some(ref v) = overrides.font_preset {
         typ.font_preset = v.clone();

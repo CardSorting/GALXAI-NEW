@@ -20,7 +20,21 @@ import {
   upsertAppFile,
 } from "@/lib/cms-hydration";
 import { publishAppWithFallback, toPublishedState } from "@/lib/cms-publish";
-import { buildAppDomain, buildAppUrl } from "@/lib/domain-utils";
+import {
+  buildAppDomain,
+  buildAppUrl,
+} from "@/lib/domain-utils";
+import type { CmsThemeManifest } from "@/lib/cms-theme-catalog";
+import {
+  applyCompletedRunToAppList,
+  applyRunEventToAppList,
+  applyTokenDeltaToAppList,
+  buildRunInputPayload,
+  createTurnMessages,
+  runApplyThemeWorkflow,
+  runCreateAppFromThemeWorkflow,
+  runRollbackThemeWorkflow,
+} from "@/lib/workspace-theme-ops";
 import {
   parseLegacyHashToPath,
   pathToSection,
@@ -29,7 +43,6 @@ import {
 import type {
   AppSettings,
   BuilderApp,
-  BuilderMessage,
   CacheStatsResponse,
   Capability,
   CasBlob,
@@ -209,7 +222,7 @@ export function useGalxaiWorkspace() {
       setCacheStats(nextCache);
       setUsages(nextUsages);
       setCasBlobs(client.listLocalCasBlobs());
-      if (conn.mode === "live" && nextCmsApps.length > 0) {
+      if (nextCmsApps.length > 0) {
         const filtered = nextCmsApps.filter((a) => !deletedAppIdsRef.current.has(a.app_id));
         if (filtered.length > 0) {
           setApps((prev) => mergeRemoteCmsApps(prev, filtered));
@@ -238,25 +251,7 @@ export function useGalxaiWorkspace() {
     attachments?: PromptAttachment[];
     knowledge?: string;
   }) => {
-    const userMsg: BuilderMessage = {
-      id: `msg_u_${Date.now()}`,
-      role: "user",
-      mode: params.mode,
-      content: params.prompt,
-      targetElement: params.targetElement,
-      attachments: params.attachments,
-      created_at: new Date().toISOString(),
-    };
-    const assistantMsgId = `msg_a_${Date.now()}`;
-    const assistantMsg: BuilderMessage = {
-      id: assistantMsgId,
-      role: "assistant",
-      mode: params.mode,
-      content: "",
-      status: "Streaming",
-      events: [],
-      created_at: new Date().toISOString(),
-    };
+    const { userMsg, assistantMsgId, assistantMsg } = createTurnMessages(params);
 
     setApps((prev) =>
       prev.map((a) =>
@@ -287,49 +282,7 @@ export function useGalxaiWorkspace() {
           )
         : null;
 
-    const attachmentContext =
-      params.attachments && params.attachments.length > 0
-        ? `\n\n[Attachments]\n${params.attachments
-            .map((att) =>
-              att.textPreview
-                ? `- ${att.name} (${att.sizeLabel}):\n\`\`\`\n${att.textPreview}\n\`\`\``
-                : att.dataUrl
-                  ? `- ${att.name} (${att.mimeType ?? "image"}, ${att.sizeLabel}, base64=${att.dataUrl.slice(0, 64)}…)`
-                  : `- ${att.name} (${att.kind}, ${att.sizeLabel})`,
-            )
-            .join("\n")}`
-        : "";
-    const targetContext = params.targetElement
-      ? `\n\n[Target Element] <${params.targetElement.tag}> selector="${params.targetElement.selector}" text="${params.targetElement.text}"`
-      : "";
-    const imageParts = (params.attachments ?? [])
-      .filter((att) => att.kind === "image" && Boolean(att.dataUrl))
-      .map((att) => ({
-        type: "image_url" as const,
-        image_url: { url: att.dataUrl! },
-      }));
-    const runInput: Array<{
-      role: "system" | "user";
-      content: string;
-      parts?: Array<
-        { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }
-      >;
-    }> = [];
-    if (params.knowledge?.trim()) {
-      runInput.push({
-        role: "system",
-        content: `Project Knowledge Instructions:\n${params.knowledge.trim()}`,
-      });
-    }
-    const userContent = `${params.prompt}${targetContext}${attachmentContext}`;
-    runInput.push({
-      role: "user",
-      content: userContent,
-      parts:
-        imageParts.length > 0
-          ? [{ type: "text", text: userContent }, ...imageParts]
-          : undefined,
-    });
+    const runInput = buildRunInputPayload(params);
 
     const failTurn = (message: string) => {
       setApps((prev) =>
@@ -365,83 +318,26 @@ export function useGalxaiWorkspace() {
         },
         {
           onEvent: (ev) => {
-            setApps((prev) =>
-              prev.map((a) =>
-                a.id === params.appId
-                  ? {
-                      ...a,
-                      messages: a.messages.map((m) =>
-                        m.id === assistantMsgId
-                          ? { ...m, events: [...(m.events ?? []), ev] }
-                          : m,
-                      ),
-                    }
-                  : a,
-              ),
-            );
+            setApps((prev) => applyRunEventToAppList(prev, params.appId, assistantMsgId, ev));
           },
           onToken: (_delta, accumulated) => {
             if (params.mode !== "build") {
               setApps((prev) =>
-                prev.map((a) =>
-                  a.id === params.appId
-                    ? {
-                        ...a,
-                        messages: a.messages.map((m) =>
-                          m.id === assistantMsgId
-                            ? { ...m, content: accumulated }
-                            : m,
-                        ),
-                      }
-                    : a,
-                ),
+                applyTokenDeltaToAppList(prev, params.appId, assistantMsgId, accumulated),
               );
             }
           },
           onComplete: (result, manifest) => {
             setApps((prev) =>
-              prev.map((a) => {
-                if (a.id !== params.appId) return a;
-                const updatedFiles = generated ? generated.files : a.files;
-                const newVersion = generated
-                  ? {
-                      version: params.nextVersion,
-                      prompt: params.prompt,
-                      files: generated.files,
-                      created_at: new Date().toISOString(),
-                      run_id: result.run_id,
-                      model: params.model,
-                      shard_id: result.shard_id,
-                    }
-                  : null;
-
-                return {
-                  ...a,
-                  status: "Succeeded",
-                  files: updatedFiles,
-                  versions: newVersion ? [...a.versions, newVersion] : a.versions,
-                  activeVersion: newVersion
-                    ? newVersion.version
-                    : a.activeVersion,
-                  updated_at: new Date().toISOString(),
-                  messages: a.messages.map((m) =>
-                    m.id === assistantMsgId
-                      ? {
-                          ...m,
-                          status: "Succeeded",
-                          content: generated ? generated.summary : m.content,
-                          fileActions: generated?.fileActions,
-                          version: newVersion?.version,
-                          run_id: result.run_id,
-                          shard_id: result.shard_id,
-                          provider: result.provider,
-                          pool_id: result.pool_id,
-                          result,
-                          manifest,
-                        }
-                      : m,
-                  ),
-                };
+              applyCompletedRunToAppList(prev, {
+                appId: params.appId,
+                assistantMsgId,
+                prompt: params.prompt,
+                model: params.model,
+                nextVersion: params.nextVersion,
+                generated,
+                result,
+                manifest,
               }),
             );
 
@@ -740,6 +636,73 @@ export function useGalxaiWorkspace() {
     }
   };
 
+  const handleCreateAppFromTheme = async (theme: CmsThemeManifest): Promise<BuilderApp> => {
+    const newApp = await runCreateAppFromThemeWorkflow({
+      theme,
+      client,
+      onAddApp: (a) => {
+        latestFilesRef.current[a.id] = a.files;
+        setApps((prev) => [a, ...prev]);
+      },
+      onSelectCreated: (id) => {
+        setActiveAppId(id);
+        navigate(sectionToPath("workspace", id));
+      },
+    });
+    toast({ title: `Created "${newApp.name}"`, description: `Started from ${theme.name}`, tone: "success" });
+    return newApp;
+  };
+
+  const handleApplyThemeToApp = async (
+    appId: string,
+    theme: CmsThemeManifest,
+    seedMissingTemplates = false,
+  ): Promise<boolean> => {
+    const existing = apps.find((a) => a.id === appId);
+    if (!existing) return false;
+    await runApplyThemeWorkflow({
+      existing,
+      theme,
+      seedMissingTemplates,
+      client,
+      onUpdatedApp: (updatedApp) => {
+        latestFilesRef.current[appId] = updatedApp.files;
+        setApps((prev) => prev.map((a) => (a.id === appId ? updatedApp : a)));
+      },
+      onSyncStatus: setMicroSyncStatus,
+    });
+    toast({ title: `Applied ${theme.name}`, description: `Updated "${existing.name}"`, tone: "success" });
+    return true;
+  };
+
+  const handleRollbackAppTheme = async (
+    appId: string,
+    targetRevision?: number,
+  ): Promise<CmsThemeManifest | null> => {
+    const existing = apps.find((a) => a.id === appId);
+    if (!existing) return null;
+    try {
+      const manifest = await runRollbackThemeWorkflow({
+        existing,
+        targetRevision,
+        client,
+        onUpdatedApp: (updatedApp) => {
+          latestFilesRef.current[appId] = updatedApp.files;
+          setApps((prev) => prev.map((a) => (a.id === appId ? updatedApp : a)));
+        },
+      });
+      toast({
+        title: "Rolled back theme",
+        description: manifest ? `Restored "${manifest.name}"` : "Restored prior checkpoint",
+        tone: "info",
+      });
+      return manifest;
+    } catch (err) {
+      toast({ title: "Rollback unavailable", description: err instanceof Error ? err.message : "No checkpoint found", tone: "error" });
+      return null;
+    }
+  };
+
   const toggleResolvedTheme = () =>
     updateSettings({
       ...settings,
@@ -775,6 +738,9 @@ export function useGalxaiWorkspace() {
     client,
     refreshAll,
     handleCreateApp,
+    handleCreateAppFromTheme,
+    handleApplyThemeToApp,
+    handleRollbackAppTheme,
     handleIterateApp,
     handleDuplicateApp,
     handleUpdateRouting,

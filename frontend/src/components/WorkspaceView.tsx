@@ -1,36 +1,14 @@
 // [LAYER: UI]
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Code2,
-  ExternalLink,
-  Eye,
-  GitBranch,
-  LayoutTemplate,
-  MessageSquare,
-  MousePointerClick,
-  RefreshCw,
-  X,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Code2, ExternalLink, Eye, GitBranch, LayoutTemplate, MessageSquare, MousePointerClick, RefreshCw, X } from "lucide-react";
 import { resolveBackendPath } from "@/lib/site-urls";
 import { useToast } from "@/components/ui/Toast";
 import { BuilderChatPane } from "@/components/workspace/BuilderChatPane";
-import {
-  CmsStudioPane,
-  type StudioSection,
-} from "@/components/workspace/CmsStudioPane";
+import { CmsStudioPane, type StudioSection } from "@/components/workspace/CmsStudioPane";
 import { CodeEditorPane } from "@/components/workspace/CodeEditorPane";
-import {
-  PreviewConsole,
-  type ConsoleEntry,
-} from "@/components/workspace/PreviewConsole";
-import {
-  PreviewToolbar,
-  type ViewportSize,
-  type WorkbenchTab,
-} from "@/components/workspace/PreviewToolbar";
+import { PreviewConsole, type ConsoleEntry } from "@/components/workspace/PreviewConsole";
+import { PreviewToolbar, type ViewportSize, type WorkbenchTab } from "@/components/workspace/PreviewToolbar";
 import { TracePanel } from "@/components/workspace/TracePanel";
 import { WorkspaceDialogs } from "@/components/workspace/WorkspaceDialogs";
 import { WorkspaceEmptyView } from "@/components/workspace/WorkspaceEmptyView";
@@ -753,6 +731,8 @@ export function WorkspaceView({
                 previewLocale={previewLocale}
                 availableLocales={availableLocales}
                 onSelectPreviewLocale={setPreviewLocale}
+                activeThemeLabel={themeMeta?.themeId || themeMeta?.layout || "Theme"}
+                onOpenThemes={() => openCmsTab("themes")}
               />
             )}
 

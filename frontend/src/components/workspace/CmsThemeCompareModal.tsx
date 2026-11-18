@@ -1,5 +1,7 @@
 // [LAYER: UI]
+import { useEffect } from "react";
 import { Check, Eye, ShieldCheck, X } from "lucide-react";
+import { ThemeWireframeMini } from "@/components/marketplace/ThemeCommunityWidgets";
 import { THEME_CATEGORY_LABELS, type CmsThemeManifest } from "@/lib/cms-theme-catalog";
 
 interface CmsThemeCompareModalProps {
@@ -19,6 +21,18 @@ export function CmsThemeCompareModal({
   onApply,
   onRemove,
 }: CmsThemeCompareModalProps) {
+  useEffect(() => {
+    if (themes.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [themes.length, onClose]);
+
   if (themes.length === 0) return null;
 
   return (
@@ -95,7 +109,10 @@ export function CmsThemeCompareModal({
                         {t.name}
                       </div>
                       <div className="mt-1 text-[11px] opacity-80 line-clamp-2">{t.tagline}</div>
-                      <div className="mt-3 flex items-center gap-1.5">
+                      <div className="mt-2.5 overflow-hidden rounded-lg border border-black/15">
+                        <ThemeWireframeMini theme={t} />
+                      </div>
+                      <div className="mt-2.5 flex items-center gap-1.5">
                         {[
                           t.palette.bg,
                           t.palette.surface,

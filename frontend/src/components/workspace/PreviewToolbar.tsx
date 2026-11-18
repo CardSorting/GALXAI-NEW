@@ -12,6 +12,7 @@ import {
   Minimize2,
   Monitor,
   MousePointerClick,
+  Palette,
   RefreshCw,
   Smartphone,
   Tablet,
@@ -42,6 +43,8 @@ interface PreviewToolbarProps {
   previewLocale?: string;
   availableLocales?: string[];
   onSelectPreviewLocale?: (locale: string) => void;
+  activeThemeLabel?: string;
+  onOpenThemes?: () => void;
 }
 
 export function PreviewToolbar({
@@ -63,6 +66,8 @@ export function PreviewToolbar({
   previewLocale,
   availableLocales,
   onSelectPreviewLocale,
+  activeThemeLabel,
+  onOpenThemes,
 }: PreviewToolbarProps) {
   return (
     <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3 bg-background-lighter/80">
@@ -117,6 +122,18 @@ export function PreviewToolbar({
       </div>
 
       <div className="flex items-center gap-1.5">
+        {activeTab === "preview" && activeThemeLabel && onOpenThemes && (
+          <button
+            type="button"
+            onClick={onOpenThemes}
+            title="Switch or customize active site theme"
+            className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:border-primary/40 transition-colors cursor-pointer"
+          >
+            <Palette className="h-3 w-3 text-primary shrink-0" />
+            <span className="max-w-[110px] truncate">{activeThemeLabel}</span>
+          </button>
+        )}
+
         {activeTab === "preview" && (
           <button
             type="button"
